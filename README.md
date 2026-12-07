@@ -271,9 +271,16 @@ inside the app for per-shop values (tax rate, hourly rate, mail, supplier accoun
 
 **Currency and number format are per-shop settings too** (Settings → Shop). Pick an ISO currency
 code and a locale, and every screen, PDF, email, customer page and the assistant write money and
-dates that way — `£1,234.50` and `28 Aug` for a shop in Manchester, `1.234,50 €` in Berlin. The
-default is USD / en-US, which is what the app always did, so an existing install changes nothing.
-One shop, one currency; per-customer currencies are deliberately out of scope.
+dates that way — `£1,234.50` and `28 Aug` for a shop in Manchester, `1.234,50 €` in Berlin,
+`Rs 1,23,456.78` for a shop in Kathmandu, which groups by the lakh and writes the rupee the way
+its invoices do. The default is USD / en-US, which is what the app always did, so an existing
+install changes nothing. One shop, one currency; per-customer currencies are deliberately out of
+scope.
+
+A currency that is not the shop's current one still previews correctly in the picker, and picking
+one repaints the labels on the same page (`Shop rate (Rs/hr)`) before anything is saved. On the
+server, `npm run admin -- set-currency <slug|email|--all> NPR` does the same thing from the shell
+for an install whose owner cannot sign in.
 
 Secrets stored in settings are redacted out of any response sent to the browser.
 

@@ -499,6 +499,23 @@ sudo -u printshopcrm npm run admin -- reset-password owner@yourshop.com
 That prints a new password immediately — no email involved. `npm run admin` on its own lists every
 command (there's also `list-users` and `promote`, for when the only owner has left the business).
 
+**The shop's money is in the wrong currency**
+
+Settings → Shop changes it, and every screen, PDF, email and customer page follows immediately —
+no restart. If nobody can sign in, or the shop has been quoting in the wrong currency since before
+the picker offered the right one (a new install keeps whatever row it was created with), set it
+from the shell. Same validation as the Settings form, so a typo cannot be written into the row
+every invoice is formatted through:
+
+```bash
+sudo -u printshopcrm npm run admin -- set-currency --all NPR
+sudo -u printshopcrm npm run admin -- set-currency owner@yourshop.com NPR en-IN
+```
+
+NPR writes money the Nepali way — `Rs 1,23,456.78`, lakh grouping, and Latin digits so the PDF's
+built-in font can draw them. The format is printed with the result; leave the third argument off
+to take the currency's own.
+
 Set `PSC_DB` if your database isn't at the default path:
 
 ```bash

@@ -52,8 +52,55 @@ export function isLocale(tag) {
  */
 export const CURRENCY_CHOICES = [
   'USD', 'CAD', 'GBP', 'EUR', 'AUD', 'NZD', 'MXN', 'JPY', 'CHF', 'SEK', 'NOK', 'DKK', 'PLN', 'CZK',
-  'ZAR', 'INR', 'BRL', 'SGD', 'HKD', 'AED', 'PHP', 'THB', 'MYR', 'IDR', 'KRW', 'TRY', 'ILS',
+  'ZAR', 'INR', 'NPR', 'BRL', 'SGD', 'HKD', 'AED', 'PHP', 'THB', 'MYR', 'IDR', 'KRW', 'TRY', 'ILS',
 ]
+
+/**
+ * How a currency is written when the shop has not chosen a locale for it.
+ *
+ * Every other entry in the picker already reads correctly from en-US ("$1,234.50", "€1,234.50").
+ * Nepali rupees did not: without a locale, NPR came out as the ISO code — "NPR 1,23,456.78". The
+ * grouping was right (the lakh pattern Nepal uses) but a shop that had just picked NPR in the
+ * dropdown was shown a code where every other row showed a sign, and a code on an invoice reads
+ * as a placeholder. So a currency with a home market carries that market's own conventions:
+ *
+ *   NPR  →  en-IN + narrowSymbol  →  "Rs 1,23,456.78"
+ *
+ * en-IN is where ICU carries the `Rs` narrow symbol for NPR — ne-NP narrowSymbol is रू, which the
+ * PDF's Helvetica cannot draw and which would print as "NPR 1,23,456.78" in a document but
+ * "रू 1,23,456.78" on screen. Same money written two ways is worse than either. It also groups
+ * amounts the lakh way and writes dates "28 Aug", so a Nepali shop's estimate lines up with how
+ * its suppliers and banks write the same numbers. It is a DISPLAY default only: the locale
+ * setting still wins wherever the shop has chosen one, and `narrowSymbol` is only applied when it
+ * actually yields a drawable sign.
+ *
+ * Only NPR needs an entry so far; this is a table, not a special case.
+ */
+export const CURRENCY_DEFAULT_LOCALE = { NPR: 'en-IN' }
+
+/**
+ * What to call a currency's home-market format in the Settings dropdown. Only used to label the
+ * row the shop is on when that row came from the currency rather than from picking a language —
+ * "English (India)" is a strange thing to tell a shop in Kathmandu that its rupees are written the
+ * Nepali way. A shop that picks any other row still sees that row's own name.
+ */
+export const CURRENCY_LOCALE_LABEL = { NPR: 'Nepal — Rs, lakh grouping' }
+
+/** Currencies whose default display is the short local sign ("Rs") rather than the ISO code. */
+const NARROW_SYMBOL = new Set(['NPR'])
+
+/**
+ * The locale to write a currency in when the shop has not chosen one: the currency's own home
+ * locale where that matters, otherwise the app's default.
+ *
+ * The tag is always one this runtime can format (`isLocale()`), so a currency in this table whose
+ * locale the build lacks falls back to the app default rather than handing Intl a tag it will
+ * silently ignore.
+ */
+export function defaultLocaleFor(currency) {
+  const tag = CURRENCY_DEFAULT_LOCALE[String(currency || '')]
+  return tag && isLocale(tag) ? tag : DEFAULT_LOCALE
+}
 
 /** Locales offered in the Settings picker, as [tag, label]. Any BCP 47 tag works; these are the common ones. */
 export const LOCALE_CHOICES = [
@@ -77,15 +124,26 @@ export const LOCALE_CHOICES = [
   ['pl-PL', 'Polski'],
   ['ja-JP', '日本語'],
   ['en-IN', 'English (India)'],
+  // Nepali money is written "Rs 1,23,456.78" with lakh grouping on screen and in PDFs. The
+  // `u-nu-latn` numbering system is deliberate: without it Intl prints Devanagari digits
+  // (१,२३,४५६), which the PDF font cannot draw and no quantity column beside it uses.
+  ['ne-NP-u-nu-latn', 'नेपाली (Nepal)'],
   ['en-ZA', 'English (South Africa)'],
   ['en-SG', 'English (Singapore)'],
 ]
 
 // Every character the PDF renderer can draw: Helvetica with WinAnsiEncoding, emitted as latin-1,
 // plus the euro sign, which WinAnsi carries at 0x80 and lib/pdf.mjs maps there. A currency symbol
-// outside this set (₹, ₩, ₪, zł) would print as '?', so the PDF formatter spells those currencies
-// by ISO code instead — "INR 1,234.50" is honest; "? 1,234.50" is a document the shop cannot send.
+// outside this set (₹, ₩, ₪, zł, रू) would print as '?', so the PDF formatter spells those
+// currencies by ISO code instead — "INR 1,234.50" is honest; "? 1,234.50" is a document the shop
+// cannot send.
 const LATIN1_PLUS_EURO = /^[\x20-\x7E\xA0-\xFF€]*$/
+
+// Nepali (and other Devanagari) locales are formatted in their own numbering system by default,
+// which the PDF font cannot draw at all — a Nepali shop would get "? १,२३,४५६.७८" where the
+// digits are unreadable boxes. The PDF asks for Latin digits explicitly for those locales; the
+// lakh grouping and the Rs sign are unaffected, so the document still reads the Nepali way.
+const LATIN_DIGITS_FOR = /^(ne|hi|mr|bn)(-|$)/
 
 const CACHE = new Map()
 
@@ -93,7 +151,7 @@ const CACHE = new Map()
  * The formatter for a shop. `currency` and `locale` come from its settings; both are optional and
  * both are validated here, so callers pass whatever the settings row holds and never think about it.
  *
- *   money(n)       → "$1,234.50"    "-$40.00"    "1.234,50 €"    "£1,234.50"    "¥1,235"
+ *   money(n)       → "$1,234.50"    "-$40.00"    "1.234,50 €"    "£1,234.50"    "¥1,235"    "Rs 1,23,456.78"
  *   money0(n)      → "$1,235"       whole units, for dashboards and tiles
  *   moneyShort(n)  → "$2" / "$2.50" up to the currency's own precision, for compact labels
  *   number(n)      → "1,234"        a plain count in the same locale
@@ -107,24 +165,40 @@ const CACHE = new Map()
  */
 export function moneyFormatter({ currency, locale, charset } = {}) {
   const cur = isCurrencyCode(currency) ? currency : DEFAULT_CURRENCY
-  const loc = isLocale(locale) ? locale : DEFAULT_LOCALE
-  const key = `${loc}|${cur}|${charset || ''}`
+  // An unusable or unset locale follows the currency (see defaultLocaleFor) — not the US default
+  // it used to follow regardless. A Nepali shop that picks NPR in the picker therefore gets
+  // "Rs 1,23,456.78" on every screen without also having to find the locale dropdown, and a shop
+  // that already chose en-US keeps en-US and reads "NPR 123,456.78", exactly as before.
+  const loc = isLocale(locale) ? locale : defaultLocaleFor(cur)
+  // Ask Intl for Latin digits, once, in a tag it still accepts: `ne-NP` → `ne-NP-u-nu-latn`.
+  const digits = charset === 'latin1' && LATIN_DIGITS_FOR.test(loc) && !loc.includes('-u-') ? `${loc}-u-nu-latn` : loc
+  const key = `${digits}|${cur}|${charset || ''}`
   const hit = CACHE.get(key)
   if (hit) return hit
 
   const base = { style: 'currency', currency: cur }
-  let full = new Intl.NumberFormat(loc, base)
+  // "Rs 1,23,456.78" not "NPR 1,23,456.78" — but only when Intl's short sign for this currency in
+  // this locale is itself drawable in the PDF (Rs is WinAnsi; रू is not).
+  if (NARROW_SYMBOL.has(cur)) {
+    const narrow = new Intl.NumberFormat(digits, { ...base, currencyDisplay: 'narrowSymbol' })
+      .formatToParts(0).find((p) => p.type === 'currency')?.value ?? ''
+    if (charset !== 'latin1' || LATIN1_PLUS_EURO.test(narrow)) base.currencyDisplay = 'narrowSymbol'
+  }
+  // Every formatter below is built from `digits`, never from the raw tag: a construction site that
+  // says `loc` hands the PDF Devanagari numerals again for one of the four formats and not the
+  // other three, which is exactly how a total and a quantity end up in different scripts.
+  let full = new Intl.NumberFormat(digits, base)
   const symbolOf = (f) => f.formatToParts(0).find((p) => p.type === 'currency')?.value ?? cur
   if (charset === 'latin1' && !LATIN1_PLUS_EURO.test(symbolOf(full))) {
     base.currencyDisplay = 'code'
-    full = new Intl.NumberFormat(loc, base)
+    full = new Intl.NumberFormat(digits, base)
   }
-  const digits = full.resolvedOptions().maximumFractionDigits
-  const whole = new Intl.NumberFormat(loc, { ...base, minimumFractionDigits: 0, maximumFractionDigits: 0 })
-  const plain = new Intl.NumberFormat(loc)
+  const places = full.resolvedOptions().maximumFractionDigits
+  const whole = new Intl.NumberFormat(digits, { ...base, minimumFractionDigits: 0, maximumFractionDigits: 0 })
+  const plain = new Intl.NumberFormat(digits)
   // Planning prices use cent increments even in currencies whose ordinary display
   // drops decimals. A price floor must never be displayed below its computed value.
-  const model = new Intl.NumberFormat(loc, { ...base, minimumFractionDigits: Math.max(2, digits), maximumFractionDigits: Math.max(2, digits) })
+  const model = new Intl.NumberFormat(digits, { ...base, minimumFractionDigits: Math.max(2, places), maximumFractionDigits: Math.max(2, places) })
 
   // Never NaN, never Infinity, and never negative zero: `-$0.00` on a paid-in-full invoice is the
   // kind of thing a customer phones about.
