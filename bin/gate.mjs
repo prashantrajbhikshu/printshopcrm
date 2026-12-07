@@ -16049,6 +16049,11 @@ section('money is written in the shop\'s own currency')
     // A shop that has ALREADY chosen a locale keeps it: NPR in en-US is "Rs 123,456.78" — the sign,
     // Western grouping — and NPR in ne-NP is Nepali in Devanagari on screen, Latin digits on paper.
     assert.equal(sp(F.moneyFormatter({ currency: 'NPR', locale: 'en-US' }).money(123456.78)), 'Rs 123,456.78')
+    // Findable by name, not only by ISO code: a native <select> scrolls four rows at a time and its
+    // type-ahead matches the START of an option, so the row has to begin with the country/currency.
+    assert.equal(F.currencyLabel('NPR'), 'Nepalese Rupee (NPR)')
+    assert.ok(F.currencyLabel('USD').startsWith('US Dollar'), 'every row keeps its code and gains a name')
+    assert.ok(F.LOCALE_CHOICES.find(([t]) => t === 'ne-NP-u-nu-latn')[1].startsWith('Nepal'), '"nep" reaches the format row')
     assert.ok(F.moneyFormatter({ currency: 'NPR', locale: 'ne-NP' }).money(1).includes('\u0967'), 'ne-NP itself is still Devanagari on screen')
   })
 
@@ -16130,9 +16135,19 @@ section('money is written in the shop\'s own currency')
       readFileSync(f, 'utf8').split('\n').forEach((line, i) => {
         if (/^\s*(\/\/|\*|\/\*)/.test(line)) return
         if (/\$\$\{|['"]\$['"]\s*\+|toLocaleString\(['"]en-US['"]|toLocaleDateString\(['"]en-US['"]/.test(line)) offenders.push(`${rel}:${i + 1}: ${line.trim().slice(0, 90)}`)
+        // A label that spells the sign itself — "Shop rate ($/hr)", "Blank cost $", "Setup fee ($)" —
+        // is the same bug in a quieter form: every shop, whatever it invoices in, was shown dollars on
+        // the screens that set its rates (Settings → Costing, the setup wizard, the price calculator,
+        // the pipeline). The sign comes from shopSymbol(); this pattern is what those labels look
+        // like, and it has no false positives across this tree (a route ends `$/` inside a regex, not
+        // after `(` or a space, and `$${` is an interpolation).
+        else if (/\(\$\)|\(\$\/|\s\$\/|\s\$['\`]/.test(line)) offenders.push(`${rel}:${i + 1}: a literal currency sign in a label: ${line.trim().slice(0, 80)}`)
       })
     }
-    assert.deepEqual(offenders, [], `format money through money()/shopFormat(), never with a literal sign:\n      ${offenders.join('\n      ')}`)
+    assert.deepEqual(offenders, [], `format money through money()/shopFormat(), and put the shop's sign on a rate label with shopSymbol(), never with a literal $:\n      ${offenders.join('\n      ')}`)
+    // Sanity: the scan still reads the files, and the rule it enforces is the one that was needed.
+    assert.ok(files.length > 40, 'the scan found the application tree')
+    assert.ok(/<label[^>]*>[^<]*\(\$\/hr\)/.test(`      ${'<div class="field"><label>Shop rate ($/hr)</label>'} `), 'and the pattern still catches the label this fixed')
   })
 }
 

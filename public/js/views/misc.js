@@ -1,6 +1,6 @@
 import { api, $, $$, esc, icon, fmtDate, relTime, pill, setPage, empty, toast, go, on, modal, closeModal, confirmModal, formData, onOnce, copyText, guardLeave, promptModal, announce, setShopFormat, shopSymbol, shopCurrency } from '../core.js'
 import { DEFAULT_UPCHARGES, SIZES } from '../shared/pricing.js'
-import { CURRENCY_CHOICES, CURRENCY_LOCALE_LABEL, LOCALE_CHOICES, moneyFormatter, defaultLocaleFor } from '../shared/format.js'
+import { CURRENCY_CHOICES, CURRENCY_LOCALE_LABEL, LOCALE_CHOICES, currencyLabel, moneyFormatter, defaultLocaleFor } from '../shared/format.js'
 
 // Lives out here, not inside settingsView(), because the beforeunload listener that reads it is
 // bound once per page load and would otherwise capture only the first render's copy. See the note
@@ -371,6 +371,13 @@ export async function settingsView({ draft } = {}) {
   // than a language the shop picked, call it what it is ("Nepal — Rs, lakh grouping") instead of
   // naming the language ICU happens to carry the conventions under ("English (India)").
   const labelOf = (tag, fallback) => (cur && tag === defaultLocaleFor(cur) && CURRENCY_LOCALE_LABEL[cur]) || fallback
+  // The line under the picker, in the shop's own money: "A 1,234.50 invoice prints as Rs 1,234.50".
+  // The dropdown row shows the amount too, but a native select clips its text and scrolls four rows
+  // at a time, so the one thing a shop is choosing — what its invoices will say — is also stated.
+  const currencyHelp = (c, l) => {
+    const f = moneyFormatter({ currency: c, locale: l || '' })
+    return ` A ${f.number(1234.5)} invoice prints as <strong style="color:var(--txt-2)">${esc(f.money(1234.5))}</strong>.`
+  }
   // "Today" on the server is the shop's date in this zone. Blank (never chosen) prefills from this
   // browser, which is almost always sitting in the shop; the current value is kept even if this
   // browser's list lacks it, so saving an unrelated field never silently changes the zone.
@@ -430,10 +437,10 @@ export async function settingsView({ draft } = {}) {
       <div class="grid2">${f('tax_rate', 'Default tax rate (%)', '', 'number')}${window.__EDITION === 'lite' ? '' : f('brand_name', 'Product name', 'What the sidebar says')}</div>
       <div class="grid2">
         <div class="field"><label for="fs-currency">Currency</label>
-          <select class="input" id="fs-currency" name="currency">${[...new Set([cur, ...CURRENCY_CHOICES])].map((c) => `<option value="${esc(c)}" ${c === cur ? 'selected' : ''}>${esc(c)} — ${esc(preview(c).money(1234.5))}</option>`).join('')}</select>
-          <div class="dim" style="font-size:11px;margin-top:4px">Every screen, PDF, email and customer page writes money this way.</div></div>
+          <select class="input" id="fs-currency" name="currency">${[...new Set([cur, ...CURRENCY_CHOICES])].map((c) => `<option value="${esc(c)}" ${c === cur ? 'selected' : ''}>${esc(currencyLabel(c))} · ${esc(preview(c).money(1234.5))}</option>`).join('')}</select>
+          <div class="dim" style="font-size:11px;margin-top:4px" id="fs-currency-example">Every screen, PDF, email and customer page writes money this way.${currencyHelp(cur, loc)}</div></div>
         <div class="field"><label for="fs-locale">Number &amp; date format</label>
-          <select class="input" id="fs-locale" name="locale">${[...(LOCALE_CHOICES.some(([t]) => t === loc) ? [] : [[loc, loc]]), ...LOCALE_CHOICES].map(([t, label]) => `<option value="${esc(t)}" ${t === loc ? 'selected' : ''}>${esc(labelOf(t, label))} — ${esc(moneyFormatter({ currency: cur, locale: t }).number(1234.5))} · ${esc(new Date(2026, 7, 28, 12).toLocaleDateString(t, { month: 'short', day: 'numeric' }))}</option>`).join('')}</select>
+          <select class="input" id="fs-locale" name="locale">${[...(LOCALE_CHOICES.some(([t]) => t === loc) ? [] : [[loc, loc]]), ...LOCALE_CHOICES].map(([t, label]) => `<option value="${esc(t)}" ${t === loc ? 'selected' : ''}>${esc(labelOf(t, label))} · ${esc(new Date(2026, 7, 28, 12).toLocaleDateString(t, { month: 'short', day: 'numeric' }))} · ${esc(moneyFormatter({ currency: cur, locale: t }).number(1234.5))}</option>`).join('')}</select>
           <div class="dim" style="font-size:11px;margin-top:4px">How thousands, decimals and dates are written. Tax stays the rate above.</div></div>
       </div>
       <div class="field"><label for="fs-timezone">Time zone</label>
@@ -574,8 +581,8 @@ export async function settingsView({ draft } = {}) {
       <div class="card-b" id="online">
         <p class="dim" style="font-size:12.5px;margin-bottom:14px;line-height:1.6">Let your customers build their own DTF gang sheets on <strong style="color:var(--txt-2)">your</strong> website and pay through <strong style="color:var(--txt-2)">your</strong> payment provider — the money lands in your account, we never touch it. Without online payments, orders still come in as quotes you follow up on.</p>
         <div class="grid2">
-          ${f('dtf_price_per_inch', 'DTF price per linear inch ($)', 'What you charge per inch of roll used', 'number')}
-          ${f('dtf_min_charge', 'Minimum charge ($)', 'Floor price for any sheet', 'number')}
+          ${f('dtf_price_per_inch', `DTF price per linear inch (${esc(sym)})`, 'What you charge per inch of roll used', 'number')}
+          ${f('dtf_min_charge', `Minimum charge (${esc(sym)})`, 'Floor price for any sheet', 'number')}
         </div>
         ${f('dtf_sheet_width', 'Roll width (in)', 'Your DTF printer roll width — usually 22"', 'number')}
 
@@ -728,6 +735,36 @@ export async function settingsView({ draft } = {}) {
     $('#settings-savebar-go').onclick = () => $('#save')?.click()
   }
   const markSettingsDirty = () => { settingsDirty = true; showSaveBar() }
+  /* A repaint inside the same route, as the currency change does, must not lose the section the
+   * shop was looking at: runRouter() treats the route as unchanged and leaves the hash alone, but
+   * `#/settings?section=costing` is this view's own state (jumpTo above reads it), and a stale one
+   * would silently close the drawer they were working in. */
+  const syncSettingsUrl = () => {
+    const at = ['shop', 'costing', 'delivery', 'ai', 'slack', 'modes'].find((s) => document.getElementById(s)?.closest('details')?.open)
+    const hash = at ? `#/settings?section=${at}` : '#/settings'
+    if (location.hash !== hash) history.replaceState(null, '', hash)
+  }
+  /**
+   * Put the shop's own unsaved answers back into the freshly rendered fields.
+   *
+   * settingsView({ draft }) already renders from them, and for every <input> that is the whole
+   * story. Two kinds of field it cannot: the extended-size upcharge grid, whose inputs are written
+   * from settings.size_upcharges by UPCHARGE_SIZES (a key the shop just typed into the map is not in
+   * the draft's array yet — and a cleared box would come back as the old number), and the four
+   * number-with-a-range settings the save path expects as strings. Targeted, not a blind loop: a
+   * blind one would mark the form dirty all over again on a repaint that is meant to be honest.
+   */
+  const writeDraft = (held) => {
+    for (const [name, value] of Object.entries(held)) {
+      if (value === undefined) continue
+      for (const el of $$(`#view [name="${CSS.escape(name)}"]`)) {
+        if (el === document.activeElement) continue   // never overwrite the field being edited
+        if (el.tagName === 'SELECT') { if (el.value !== String(value)) el.value = String(value) }
+        else if (el.type === 'number' || el.type === 'text' || el.type === 'email') { if (String(el.value) !== String(value ?? '')) el.value = value ?? '' }
+      }
+    }
+    for (const el of $$('#view [data-up]')) { if (held.size_upcharges && typeof held.size_upcharges === 'object' && el.dataset.up in held.size_upcharges) el.value = held.size_upcharges[el.dataset.up] }
+  }
   /* Choosing a currency repaints the page, because half of it is written in that currency: the
    * "Shop rate ($/hr)" and "Screen fee ($)" labels, the size-upcharge grid, every preview under
    * the two dropdowns, and the "format" dropdown itself — which is where a currency with its own
@@ -741,15 +778,34 @@ export async function settingsView({ draft } = {}) {
     const nextCurrency = currencySel.value
     const held = formData($('#view'))
     held.currency = nextCurrency
-    // A format that is just "whatever this currency's default is" (or the historical en-US) follows
-    // the new currency; a format the shop deliberately picked — USD in English (India), say — is the
-    // shop's choice and is left exactly alone.
-    const followsCurrency = loc === defaultLocaleFor(cur) || loc === 'en-US'
+    // The extended-size upcharges carry no `name` (the grid is data-up), so formData() above does
+    // not see them — and the repaint rebuilds them from the SAVED map. A shop that had just typed
+    // +$3.50 on a 2XL and then chose its currency would watch the number revert, and save the old
+    // one. Read them here and hand them to the repaint (writeDraft puts them back).
+    const up = {}
+    for (const el of $$('#view [data-up]')) up[el.dataset.up] = Number(el.value) || 0
+    if (Object.keys(up).length) {
+      let stored = {}
+      try { const v = JSON.parse(s.size_upcharges); stored = v && typeof v === 'object' && !Array.isArray(v) ? v : {} } catch { stored = {} }
+      held.size_upcharges = { ...stored, ...up }
+    }
+    // Whether the format dropdown should follow the currency is a question about what is IN IT now,
+    // not about what this render put there: a shop that picked "Nepali (Nepal)" a second ago and
+    // then changed its mind about the currency means to keep the Nepali format. A format that is
+    // only the previous currency's default (or the historical en-US) follows the new one.
+    const chosenLocale = $('#fs-locale')?.value ?? loc
+    const followsCurrency = !chosenLocale || chosenLocale === defaultLocaleFor(cur) || chosenLocale === 'en-US'
     if (followsCurrency) held.locale = defaultLocaleFor(nextCurrency)
     // The draft is painting with unsaved numbers, so say so: this render happens after the one that
     // cleared the flag, and without this a shop that had typed a new address would see its save bar
     // vanish and could leave the page without the guard saying a word.
-    settingsView({ draft: held }).then(() => { if (settingsDirty) showSaveBar() }).catch((e) => console.error('settings repaint failed', e))
+    // …and the form IS unsaved after this unless they picked back the currency they started on:
+    // the repaint clears the flag, so without this a shop could choose NPR, navigate away, and lose
+    // it with the leave-guard staying silent.
+    const changed = nextCurrency !== cur || String(held.locale) !== String(loc)
+    settingsView({ draft: held })
+      .then(() => { syncSettingsUrl(); writeDraft(held); if (changed) { settingsDirty = true; showSaveBar() } })
+      .catch((e) => console.error('settings repaint failed', e))
   }
   // .role-sel saves itself the moment it changes; counting it as an unsaved edit raised a false
   // "Leave without saving?" after a role change that had already been stored.

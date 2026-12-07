@@ -277,10 +277,12 @@ its invoices do. The default is USD / en-US, which is what the app always did, s
 install changes nothing. One shop, one currency; per-customer currencies are deliberately out of
 scope.
 
-A currency that is not the shop's current one still previews correctly in the picker, and picking
-one repaints the labels on the same page (`Shop rate (Rs/hr)`) before anything is saved. On the
-server, `npm run admin -- set-currency <slug|email|--all> NPR` does the same thing from the shell
-for an install whose owner cannot sign in.
+Both dropdowns are named in full — "Nepalese Rupee (NPR)", "Nepali (Nepal)" — so the list can be
+scanned or type-ahead'ed for the country, not only the three-letter code. Every currency previews
+in its own conventions, and picking one repaints the labels on the same page (`Shop rate (Rs/hr)`)
+before anything is saved, keeping whatever else was typed. On the server,
+`npm run admin -- set-currency <slug|email|--all> NPR` does the same thing from the shell for an
+install whose owner cannot sign in.
 
 Secrets stored in settings are redacted out of any response sent to the browser.
 

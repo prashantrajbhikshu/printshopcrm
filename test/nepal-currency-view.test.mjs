@@ -44,20 +44,44 @@ test('the money NPR is written with is the money a Nepali shop reads', async () 
   assert.equal(sp(F.moneyFormatter({ currency: 'NPR', locale: 'en-US' }).money(123456.78)), 'Rs 123,456.78')
 })
 
+test('Nepal is findable by name in both dropdowns, not only by ISO code', async () => {
+  const F = await import('../public/js/shared/format.js')
+  // "Nepal" has to be a word in the picker: a native <select> scrolls four rows at a time and
+  // matches type-ahead on the text an option STARTS with, so `NPR — Rs 1,234.50` as the only
+  // labelling is a row nobody can scan for or type to.
+  assert.equal(F.currencyLabel('NPR'), 'Nepalese Rupee (NPR)')
+  assert.ok(/^Nepal/.test(F.LOCALE_CHOICES.find(([t]) => t === 'ne-NP-u-nu-latn')[1]), 'the format row starts with "Nepal" so typing "nep" reaches it')
+  const misc = read('../public/js/views/misc.js')
+  assert.match(misc, /\$\{esc\(currencyLabel\(c\)\)\} · \$\{esc\(preview\(c\)\.money\(1234\.5\)\)\}/)
+  // …and the line under the picker says what an invoice will actually print.
+  assert.match(misc, /invoice prints as/)
+})
+
 test('Settings → Shop writes NPR the Nepali way, and moves the format dropdown with it', () => {
   const misc = read('../public/js/views/misc.js')
   // The dropdown row for each currency is previewed in that currency's own conventions. It used to
-  // be previewed in the SHOP's locale, so every NRs row read "NPR 1,234.50" — a code in a list of
+  // be previewed in the SHOP's locale, so every NPR row read "NPR 1,234.50" — a code in a list of
   // signs, which is exactly the "I do not see Nepalese currency here" this is fixing.
   assert.match(misc, /const preview = \(c\) => moneyFormatter\(\{ currency: c, locale: s\.currency && c === cur \? loc : defaultLocaleFor\(c\) \}\)/)
-  assert.match(misc, /\$\{esc\(preview\(c\)\.money\(1234\.5\)\)\}/)
   // Picking a currency repaints the page, because half of it is labelled in that currency: the
   // "Shop rate (Rs/hr)" label, the screen fee, the upcharge grid, the previews and the format list.
   const shop = misc.slice(misc.indexOf('id="shop"'), misc.indexOf('id="costing"'))
   assert.ok(shop.includes('id="fs-currency"') && shop.includes('name="currency"'), 'inside #shop, so the one Save button submits it')
   assert.match(misc, /const currencySel = \$\('#fs-currency'\)\s*\n\s*if \(currencySel\) currencySel\.onchange = \(\) => \{/)
   assert.match(misc, /settingsView\(\{ draft: held \}\)/, 'repaints from the form\'s own answers, so nothing typed is lost')
-  assert.match(misc, /const followsCurrency = loc === defaultLocaleFor\(cur\) \|\| loc === 'en-US'/)
+  // Driven in a real DOM: the extended-size grid carries no `name`, so formData() cannot see it and
+  // the repaint would resurrect the SAVED upcharge over one the shop had just typed — and then save
+  // that. It is read by hand and written back by writeDraft().
+  assert.match(misc, /for \(const el of \$\$\('#view \[data-up\]'\)\) up\[el\.dataset\.up\] = Number\(el\.value\) \|\| 0/)
+  assert.match(misc, /held\.size_upcharges = \{ \.\.\.stored, \.\.\.up \}/)
+  assert.match(misc, /if \(held\.size_upcharges && typeof held\.size_upcharges === 'object'/)
+  // …and whether the format follows the currency is decided by what is in the dropdown NOW, not by
+  // what the render put there — otherwise explicitly choosing Nepali and then changing the currency
+  // silently threw the Nepali format away.
+  assert.match(misc, /const chosenLocale = \$\('#fs-locale'\)\?\.value \?\? loc/)
+  assert.match(misc, /const followsCurrency = !chosenLocale \|\| chosenLocale === defaultLocaleFor\(cur\) \|\| chosenLocale === 'en-US'/)
+  // The repaint is an unsaved edit, so the leave-guard has to know.
+  assert.match(misc, /if \(changed\) \{ settingsDirty = true; showSaveBar\(\) \}/)
   // The sign on "Shop rate (…/hr)" comes from the form's currency, not from the last saved one.
   assert.match(misc, /const sym = cur === shopCurrency\(\) \? shopSymbol\(\) : preview\(cur\)\.symbol/)
   assert.match(read('../public/js/core.js'), /export const shopCurrency = \(\) => fmt\.currency/)

@@ -1,4 +1,4 @@
-import { api, $, $$, esc, money, money0, relTime, initials, setPage, empty, toast, undoable, on, go, modal, closeModal, confirmModal, formData } from '../core.js'
+import { api, $, $$, esc, money, money0, relTime, initials, setPage, empty, toast, undoable, on, go, modal, closeModal, confirmModal, formData, shopSymbol } from '../core.js'
 import { contactForm } from './contacts.js'
 
 /**
@@ -164,7 +164,7 @@ function oppForm(o) {
           <button class="btn ghost sm" id="add-contact" type="button" style="margin-top:7px">+ Add your first customer</button>`}</div>
         <div class="grid2">
           <div class="field"><label>Title</label><input class="input" name="title" value="${esc(o?.title || '')}" placeholder="Fall spirit wear"></div>
-          <div class="field"><label>Value ($)</label><input class="input" name="value" type="number" min="0" value="${esc(o?.value || '')}"></div>
+          <div class="field"><label>Value (${esc(shopSymbol())})</label><input class="input" name="value" type="number" min="0" value="${esc(o?.value || '')}"></div>
         </div>
         <div class="field"><label>Notes</label><textarea class="input" name="notes" placeholder="Where it came from, next step…">${esc(o?.notes || '')}</textarea></div>
         ${o ? `<div class="field"><label for="opp-stage">Stage</label>
