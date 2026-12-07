@@ -1973,6 +1973,43 @@ try {
     chk('clearing both fields means "back to the default", and the rest of the suite is in dollars again', `${cs.currency}/${cs.locale}`, '^USD/en-US$')
   }
 
+  /* ---------- a shop in Kathmandu quotes in nepalese rupees ----------
+   * NPR was not in the picker and no Nepali locale was offered, so a Nepali shop had no way to say
+   * what its money is. Worse, the rupee sign and the Devanagari digits ICU prints for Nepal are not
+   * in the PDF's Helvetica, so "fixing" it with ne-NP alone would have put boxes on every invoice.
+   * This drives the real settings route and the real PDF: Rs, lakh grouping, Latin digits. */
+  {
+    // Exactly what Settings → Shop sends when a shop picks NPR: the currency, plus the format the
+    // picker shows for it (en-IN carries the drawable Rs sign and the lakh grouping that no other
+    // locale has for NPR). A shop that has already saved its own format keeps it — the route does
+    // not overwrite a locale it was not given.
+    r = await req('PUT', '/api/settings', { body: { currency: 'NPR', locale: 'en-IN' } })
+    chk('NPR is accepted as a shop currency', String(r.status), '^200$')
+    let np = (await req('GET', '/api/settings')).json?.settings || {}
+    chk('…and stored with the format Nepal writes money in', `${np.currency}/${np.locale}`, '^NPR/en-IN$')
+
+    const nx = await req('POST', '/api/contacts', { body: { name: 'Sita Sharma', email: 'sita@e2e.test' } })
+    const ne = await req('POST', '/api/estimates', { body: {
+      contact_id: nx.json?.id, tax_rate: 0,
+      items: [{ description: 'Tees', sizes: { M: 100 }, unit_price: 1234.56 }],
+    } })
+    chk('a 100 × Rs 1,234.56 estimate totals in plain numbers', String(ne.json?.total), '^123456$')
+    const nv = await req('POST', `/api/estimates/${ne.json?.id}/convert`)
+    const nInv = nv.json?.invoice?.id ?? nv.json?.invoice_id ?? nv.json?.id
+    const npdf = await fetch(`${BASE}/api/invoices/${nInv}/pdf`, { headers: { Cookie: cookieHeader() } })
+    const npdfBytes = Buffer.from(await npdf.arrayBuffer()).toString('latin1')
+    chk('the Nepali invoice PDF renders', String(npdf.status), '^200$')
+    // NBSP between the sign and the number, as Intl emits it (the euro case above does the same).
+    chk('…with the rupees written the Nepali way, lakh grouping and all', String(npdfBytes.includes('Rs\xa01,23,456.00')), '^true$')
+    chk('…and no dollar sign anywhere on it', String(/\$[0-9]/.test(npdfBytes)), '^false$')
+    chk('…and no question mark where a sign should be (रू has no glyph in the font)', String(/\?\s*1,23,456/.test(npdfBytes)), '^false$')
+    chk('…and no Devanagari digits, which the font cannot draw at all', String(/[\u0966-\u096F]/.test(Buffer.from(await (await fetch(`${BASE}/api/invoices/${nInv}/pdf`, { headers: { Cookie: cookieHeader() } })).arrayBuffer()).toString('utf8'))), '^false$')
+
+    r = await req('PUT', '/api/settings', { body: { currency: '', locale: '' } })
+    np = (await req('GET', '/api/settings')).json?.settings || {}
+    chk('clearing it puts the suite back in dollars', `${np.currency}/${np.locale}`, '^USD/en-US$')
+  }
+
   /* ---------- a documented filter must actually filter ----------
    * docs/API.md has documented `?invoice_id=` on GET /api/v1/payments since the endpoint shipped.
    * The handler ignored it, so an integration reconciling ONE invoice was handed every payment in

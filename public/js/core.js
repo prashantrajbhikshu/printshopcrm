@@ -92,6 +92,8 @@ let fmt = moneyFormatter({})
 export const setShopFormat = ({ currency, locale } = {}) => { fmt = moneyFormatter({ currency, locale }); setMoneyDigits(currencyDigits(fmt.currency)) }
 export const shopLocale = () => fmt.locale
 export const shopSymbol = () => fmt.symbol
+/** The currency those three are currently writing in — Settings compares against it mid-edit. */
+export const shopCurrency = () => fmt.currency
 
 // Negatives read as -$40.00, not $-40.00 — a discount line is a signed credit.
 export const money = (n) => fmt.money(n)

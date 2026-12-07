@@ -6,6 +6,7 @@
  *   node bin/admin.mjs list-users <shop-slug>
  *   node bin/admin.mjs reset-password <email> [new-password]
  *   node bin/admin.mjs promote <email>
+ *   node bin/admin.mjs set-currency <shop-slug|email|--all> <ISO-4217> [locale]
  *
  * This exists because password reset goes out by email, and a fresh self-hosted install has no
  * email configured. Without an offline path, an owner who forgets their password on day two is
@@ -43,6 +44,12 @@ function usage() {
 
     node bin/admin.mjs promote <email>
         Make an existing member an owner. For when the only owner has left.
+
+    node bin/admin.mjs set-currency <shop-slug|owner-email|--all> <ISO-4217> [locale]
+        Set a shop's currency (and number/date format) where every screen and PDF read it.
+        For a shop that has been invoicing in the wrong currency: Settings → Shop does the same
+        thing once someone can sign in. NPR picks Nepal's own format (Rs, lakh grouping) unless
+        a locale is given.  e.g.  set-currency rebel-ink-press NPR
 
     node bin/admin.mjs create-shop <shop-name> <email> [password]
         Make a shop from the shell. The public signup form REFUSES the address in
@@ -149,6 +156,56 @@ switch (cmd) {
     ok(`Created ${t.shop_name}  (slug: ${t.slug})`)
     ok(`Owner:    ${email}`)
     ok(`Password: ${pw}`)
+    console.log()
+    break
+  }
+
+  case 'set-currency': {
+    /**
+     * The one settings change that cannot be made by seeding.
+     *
+     * SETTING_DEFAULTS is INSERT OR IGNORE, so an existing shop keeps the USD row it was created
+     * with for ever — correct for an upgrade, and the reason a shop that has quoted in the wrong
+     * currency has no way out of it from the shell. Settings → Shop fixes it for anyone who can
+     * sign in; this is for the install whose owner wants it done on the box, and it validates
+     * exactly what PUT /api/settings validates, so a typo cannot land in the row every invoice is
+     * formatted through.
+     */
+    const target = (args[0] || '').trim() || die('Which shop? A slug, an owner email, or --all. Run list-shops to see the slugs.')
+    const currency = (args[1] || '').trim() || die('Which currency? An ISO 4217 code, e.g. NPR.')
+    const locale = (args[2] || '').trim()
+    const dbm = await import('../lib/db.mjs')
+    const all = T.activeTenantSlugs().map((slug) => T.getTenantBySlug(slug)).filter(Boolean)
+    const shops = target === '--all' ? all : [T.getTenantBySlug(target) || T.getTenantByEmail(target)].filter(Boolean)
+    // A plain self-hosted install has no multi-tenant registry at all — one shop, one database, no
+    // PSC_AUTH. `--all` there means "the shop this database is", not "nothing found".
+    if (!shops.length) {
+      if (!all.length && target === '--all') {
+        let done
+        try { done = dbm.setShopMoney({ currency, locale }) }
+        catch (e) { die(String(e && e.message)) }
+        console.log()
+        ok(`This install's shop → ${done.currency} / ${done.locale}   (${dbm.DB_PATH})`)
+        ok('')
+        ok('Every screen, PDF, email and customer page now writes money this way. Restart is not needed.')
+        console.log()
+        break
+      }
+      die(`No shop matches "${target}". Run list-shops to see the slugs and owners.`)
+    }
+    console.log()
+    for (const t of shops) {
+      let done
+      try {
+        done = T.withTenant(t.slug, () => dbm.setShopMoney({ currency, locale }))
+      } catch (e) {
+        // Never leave the operator thinking it worked because the loop moved on.
+        die(`${t.slug}: ${String(e && e.message)}`)
+      }
+      ok(`${String(t.slug).padEnd(24)} ${String(t.shop_name || '').padEnd(28)} → ${done.currency} / ${done.locale}`)
+    }
+    ok('')
+    ok('Every screen, PDF, email and customer page now writes money this way. Restart is not needed.')
     console.log()
     break
   }

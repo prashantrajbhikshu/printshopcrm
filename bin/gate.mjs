@@ -16024,6 +16024,55 @@ section('money is written in the shop\'s own currency')
     assert.equal(F.moneyFormatter({ charset: 'latin1' }).money(5), '$5.00')
   })
 
+  /* Nepali rupees were missing from the product entirely: NPR was not in the picker, no Nepali
+   * locale was offered, and a shop that typed NPR into the API was formatted by en-US — "NPR
+   * 123,456.78", the ISO code where every other currency shows a sign, grouped the Western way.
+   * Nepal groups by the lakh (1,23,456.78) and writes the rupee as Rs. Two things had to be true
+   * at once: the sign has to be drawable on a PDF (₹ and रू are not in WinAnsi Helvetica), and the
+   * digits have to be the same script as the quantity beside them. */
+  await t('Nepali rupees are written the Nepali way, on screen and on the PDF', () => {
+    const onScreen = F.moneyFormatter({ currency: 'NPR' })
+    assert.equal(sp(onScreen.money(123456.78)), 'Rs 1,23,456.78', 'lakh grouping, and Rs rather than the ISO code')
+    assert.equal(sp(onScreen.money(1234.5)), 'Rs 1,234.50')
+    assert.equal(sp(onScreen.money(15000000)), 'Rs 1,50,00,000.00', 'crore grouping, not 15,000,000')
+    assert.equal(onScreen.symbol, 'Rs')
+    assert.equal(onScreen.currency, 'NPR')
+    // The PDF cannot draw रू or Devanagari digits, so it asks Intl for Latin digits and keeps the
+    // lakh grouping — a Nepali shop's invoice, not an ISO-code stub.
+    const pdf = F.moneyFormatter({ currency: 'NPR', charset: 'latin1' })
+    assert.equal(sp(pdf.money(123456.78)), 'Rs 1,23,456.78')
+    assert.equal(pdf.symbol, 'Rs')
+    for (const s of [pdf.money(123456.78), pdf.money0(1234567.6), pdf.moneyShort(2.5), pdf.number(1234567), pdf.moneyModel(1234.5)]) {
+      assert.ok(!/[^\x20-\x7E\xA0-\xFF€]/.test(s), `nothing the font cannot draw: ${s}`)
+    }
+    assert.equal(pdf.number(1234567), '12,34,567', 'counts group the Nepali way too')
+    // A shop that has ALREADY chosen a locale keeps it: NPR in en-US is "Rs 123,456.78" — the sign,
+    // Western grouping — and NPR in ne-NP is Nepali in Devanagari on screen, Latin digits on paper.
+    assert.equal(sp(F.moneyFormatter({ currency: 'NPR', locale: 'en-US' }).money(123456.78)), 'Rs 123,456.78')
+    assert.ok(F.moneyFormatter({ currency: 'NPR', locale: 'ne-NP' }).money(1).includes('\u0967'), 'ne-NP itself is still Devanagari on screen')
+  })
+
+  await t('…and the settings a Nepali shop saves reach the server and the PDF', async () => {
+    const { DatabaseSync } = await import('node:sqlite')
+    const dbm = await import('../lib/db.mjs')
+    const db = new DatabaseSync(':memory:')
+    dbm.initDb(db)
+    const prev = dbm.getDb(); dbm.setDefaultDb(db)
+    try {
+      dbm.applySettingsPatch({ currency: 'NPR', locale: '' })
+      assert.equal(sp(dbm.shopFormat().money(1234.5)), 'Rs 1,234.50', 'saved NPR, blank locale, read by the server')
+      // The shell path for an install that already has a currency row (INSERT OR IGNORE would
+      // never move it): same validation as PUT /api/settings, and the locale follows the currency.
+      assert.deepEqual(dbm.setShopMoney({ currency: 'npr' }), { currency: 'NPR', locale: 'en-IN' })
+      assert.equal(sp(dbm.shopFormat().money(123456.78)), 'Rs 1,23,456.78')
+      assert.deepEqual(dbm.setShopMoney({ currency: 'NPR', locale: 'ne-NP' }), { currency: 'NPR', locale: 'ne-NP' })
+      for (const bad of [{ currency: 'US$' }, { currency: 'NPRU' }, { currency: '' }, { currency: 'NPR', locale: 'nepali' }]) {
+        assert.throws(() => dbm.setShopMoney(bad), /not a/, JSON.stringify(bad))
+      }
+      assert.equal(dbm.getSettings().currency, 'NPR', 'a refused value leaves the good one in place')
+    } finally { dbm.setDefaultDb(prev); db.close() }
+  })
+
   await t('…and an estimate in euros carries the euro byte, not a question mark', async () => {
     const pdf = await import('../lib/pdf.mjs')
     const settings = { shop_name: 'Druckerei Nord', shop_email: 'o@x.test', shop_address: 'Hafenstraße 1', shop_phone: '', currency: 'EUR', locale: 'de-DE' }
