@@ -28,7 +28,16 @@ const decoOptions = (cur) => {
   return list.map((d) => `<option ${d === (cur || 'Screen Print') ? 'selected' : ''}>${esc(d)}</option>`).join('')
 }
 
-const boardState = { filter: 'all', assignee: 'all' }
+/* "My jobs | Everyone". Remembered on this device, not in the shop's settings: a person on the
+ * floor wants their own work every time they open the board, and the owner wants everyone's — one
+ * shared default would be wrong for one of them, and a per-device one is right for both. Saved as
+ * a string so the absence of the key (a first visit) is distinguishable from "chose Everyone". */
+const MINE_KEY = 'psc-board-mine'
+const boardState = {
+  filter: 'all',
+  assignee: 'all',
+  mine: store.get(MINE_KEY) === '1',
+}
 
 export async function boardView() {
   setPage('Job Board', `<a class="btn ghost" href="#/calendar">Calendar</a><button class="btn primary" id="new-job">+ New job</button>`)
@@ -45,24 +54,57 @@ export async function boardView() {
     : null
   // runRouter() paints the loading skeleton on entry; a realtime re-run keeps #board on screen.
   const nav = routeToken()
-  const d = await api.get(`/api/board?filter=${boardState.filter}&assignee=${encodeURIComponent(boardState.assignee)}`)
+  // `me` is resolved against the signed-in member on the server: jobs.assigned_to is free text, and
+  // the person's name and sign-in email are both spellings a shop uses for the same employee.
+  const assignee = boardState.mine ? 'me' : boardState.assignee
+  const d = await api.get(`/api/board?filter=${boardState.filter}&assignee=${encodeURIComponent(assignee)}`)
   // The user left while this was in flight (a realtime repaint, then a sidebar click): painting
   // now would put the board over the screen they went to and throw on #new-job.
   if (!routeIsCurrent(nav)) return
 
   const chip = (k, label, n) => `<button type="button" data-f="${k}" class="${boardState.filter === k ? 'on' : ''}" aria-pressed="${boardState.filter === k}">${label}${n != null ? ` <span>${n}</span>` : ''}</button>`
+  /* Who this screen is for. A shop with staff logins gets "My jobs | Everyone": the first is the
+   * offered only when the shop has more than one person on it, and the screen opens on "Everyone"
+   * unless this person has work of their own — an owner with no jobs of their own staring at an
+   * empty board would think it was broken. Until the first assignment is made, the hint stands where
+   * the toggle will be: a shop that has never used the field needs to know it exists. */
+  const someone = !!d.me
+  const myCount = d.mine || 0
+  const jobsOnBoard = d.columns.reduce((t, c) => t + c.jobs.length, 0)
+  // Not "this person has none" — the whole shop has none, so the field has never been used. That is
+  // the shop that needs to be told the field exists, and it is the same hint whether the board is
+  // empty because the shop is new or full because nobody has claimed anything.
+  const nothingAssigned = (d.unassigned || 0) === jobsOnBoard
+  // Only a shop with more than one person: in a one-person shop "My jobs" and "Everyone" are the
+  // same board, and a toggle that does nothing is worse than no toggle.
+  const showMine = someone && (d.staffed || 0) > 1
+  const mine = showMine && boardState.mine
+  const who = d.me ? String(d.me.name || '').split(' ')[0] : ''
+  // Which cards are mine. Matched the way the server matches it, so the highlight and the filter
+  // can never disagree about whether a card belongs to this person.
+  const myKey = d.me ? [d.me.name, d.me.email].filter(Boolean).map((v) => String(v).trim().toLowerCase()) : []
+  // The server already folds one person's spellings into one name and leaves the signed-in person
+  // out of the list (they are the "My jobs" tab), so this is just what is left to look at.
+  const otherPeople = d.assignees || []
 
   $('#view').innerHTML = `<div class="boardbar">
+      ${showMine ? `<div class="tabs mine" id="bmine" role="group" aria-label="Whose jobs">
+        <button type="button" data-mine="1" class="${mine ? 'on' : ''}" aria-pressed="${mine}"${myCount ? '' : ' title="Nothing is assigned to you yet"'}>My jobs${myCount ? ` <span>${myCount}</span>` : ''}</button>
+        <button type="button" data-mine="0" class="${mine ? '' : 'on'}" aria-pressed="${!mine}">Everyone</button>
+      </div>` : ''}
       <div class="tabs" id="bfilter" role="group" aria-label="Filter the board">
         ${chip('all', 'All', d.counts.all)}${chip('week', 'This week')}${chip('rush', 'Rush', d.counts.rush)}
         ${chip('late', 'Late', d.counts.late)}${chip('unpaid', 'Unpaid', d.counts.unpaid)}
       </div>
-      <select class="input" id="bassign" aria-label="Show jobs assigned to" style="max-width:170px">
+      ${otherPeople.length ? `<select class="input" id="bassign" aria-label="Show jobs assigned to" style="max-width:170px"${mine ? ' disabled title="Showing only your jobs — switch to Everyone to pick someone else"' : ''}>
         <option value="all">Everyone</option>
-        ${d.assignees.map((a) => `<option ${a === boardState.assignee ? 'selected' : ''}>${esc(a)}</option>`).join('')}
-      </select>
+        ${otherPeople.map((a) => `<option value="${esc(a)}"${a === boardState.assignee && !mine ? ' selected' : ''}>${esc(a)}</option>`).join('')}
+      </select>` : ''}
       <div class="sp"></div>
-      <span class="dim" style="font-size:12px">${d.columns.reduce((t, c) => t + c.pieces, 0)} pieces on the floor</span>
+      ${someone && nothingAssigned ? `<span class="dim" id="bassign-hint" style="font-size:12px">Nothing is assigned yet — set <strong>Assigned to</strong> when you create or edit a job, and it shows up here as yours.</span>` : ''}
+      <span class="dim" style="font-size:12px">${mine
+        ? `${jobsOnBoard} job${jobsOnBoard === 1 ? '' : 's'} assigned to ${esc(who)}`
+        : `${d.columns.reduce((t, c) => t + c.pieces, 0)} pieces on the floor${d.unassigned ? ` · <span title="No one is assigned to these yet">${d.unassigned} unassigned</span>` : ''}`}</span>
     </div>
     <div class="board" id="board">
     ${d.columns.map((c) => `<div class="col" data-stage="${c.key}">
@@ -70,12 +112,18 @@ export async function boardView() {
         <div class="nm">${esc(c.label)}</div>
         ${c.pieces ? `<span class="pcs" title="${c.pieces} pieces in this stage">${c.pieces >= 1000 ? `${(c.pieces / 1000).toFixed(1)}k` : c.pieces} pc</span>` : ''}
         <div class="ct">${c.jobs.length}</div></div>
-      <div class="col-b" data-drop="${c.key}">${c.jobs.map(card).join('') || '<div class="col-empty">Drop a job here</div>'}</div>
+      <div class="col-b" data-drop="${c.key}">${c.jobs.map((j) => card(j, myKey)).join('') || '<div class="col-empty">Drop a job here</div>'}</div>
     </div>`).join('')}
   </div>`
 
   on($('#bfilter'), '[data-f]', (_e, t) => { boardState.filter = t.dataset.f; boardView() })
-  $('#bassign').onchange = (e) => { boardState.assignee = e.target.value; boardView() }
+  // Remembered, because the person this is for is not the person who changes it back every time.
+  on($('#bmine'), '[data-mine]', (_e, t) => {
+    boardState.mine = t.dataset.mine === '1'
+    store.set(MINE_KEY, boardState.mine ? '1' : '0')
+    boardView()
+  })
+  if ($('#bassign')) $('#bassign').onchange = (e) => { boardState.assignee = e.target.value; boardState.mine = false; store.set(MINE_KEY, '0'); boardView() }
   if (keep) { const back = $(keep); if (back) { back.focus?.(); back.scrollIntoView?.({ block: 'nearest' }) } }
 
   wireDnd()
@@ -87,13 +135,18 @@ export async function boardView() {
   if (new URLSearchParams(location.hash.split('?')[1] || '').get('new')) { history.replaceState(null, '', location.hash.split('?')[0]); jobForm(null, boardView) }
 }
 
-function card(j) {
+function card(j, myNames = []) {
   const late = daysOut(j.due_date) < 0
+  // Is this card the signed-in person's work? The board's whole point on a shop floor is "what do
+  // I do next", and a 7-column board of 40 cards answered that with a small grey name in the
+  // corner. A card that is yours is marked, whether or not the filter is on.
+  const mine = myNames.length > 0 && myNames.includes(String(j.assigned_to || '').trim().toLowerCase())
   const artPill = j.art_status === 'sent' ? '<span class="pill amber">proof sent</span>'
     : j.art_status === 'approved' ? '<span class="pill green">art ok</span>'
     : j.art_status === 'rejected' ? '<span class="pill red">changes</span>'
     : j.art_count ? '<span class="pill gray">art</span>' : ''
-  return `<div class="jcard ${j.rush ? 'rush' : ''}" data-id="${j.id}">
+  return `<div class="jcard ${j.rush ? 'rush' : ''}${mine ? ' mine' : ''}" data-id="${j.id}"${mine ? ' data-mine="1"' : ''}>
+    ${mine ? '<div class="mineb" title="Assigned to you">YOUR JOB</div>' : ''}
     ${j.rush ? '<div class="rushb">RUSH</div>' : ''}
     <div class="jn">${esc(j.job_number)}</div>
     <div class="ti">${esc(j.title)}</div>
@@ -104,7 +157,7 @@ function card(j) {
       <div class="sp"></div>
       ${artPill}
       ${j.invoice_status === 'paid' ? '<span class="pill green">paid</span>' : j.invoice_status === 'partial' ? '<span class="pill blue">part</span>' : j.invoice_status ? '<span class="pill gray">unpaid</span>' : ''}
-      ${j.assigned_to ? `<span class="jassign">${esc(j.assigned_to)}</span>` : ''}
+      ${j.assigned_to ? `<span class="jassign${mine ? ' own' : ''}">${mine ? 'You' : esc(j.assigned_to)}</span>` : '<span class="jassign none">Unassigned</span>'}
     </div>
   </div>`
 }
@@ -227,8 +280,49 @@ export const recount = () => $$('.col').forEach((c) => {
 
 /* ---------- job form ---------- */
 
+/**
+ * The Assigned-to dropdown's options.
+ *
+ * jobs.assigned_to is free text and that is not going to change here (the work ticket, the TV
+ * wallboard and the automation engine all read the string). But typing a name by hand was the ONLY
+ * way to assign a job, so "Marco" and "marco" and "M" were three different people to the board's
+ * name filter, and nothing on the screen knew who actually works here.
+ *
+ * The select offers the shop's real people, and carries any name already on this job as its own
+ * selected option — the same shape decoOptions() uses above, for the same reason: a list that
+ * silently drops the stored value rewrites it on save.
+ */
+export function assigneeOptions(members, current = '', knownNames = []) {
+  const cur = String(current || '').trim()
+  // Staff logins win when the shop has them; otherwise it is the names already on the board. Both
+  // are merged so a shop midway through adding logins does not lose the names it has been using.
+  const names = [...members.map((m) => String(m.name || '').trim()), ...knownNames.map((n) => String(n || '').trim())]
+    .filter(Boolean)
+    .filter((n, i, all) => all.findIndex((o) => o.toLowerCase() === n.toLowerCase()) === i)
+    .sort((a, b) => a.localeCompare(b))
+  const stored = cur && !names.some((n) => n.toLowerCase() === cur.toLowerCase())
+  return `<option value="">Unassigned</option>`
+    + (stored ? `<option value="${esc(cur)}" selected>${esc(cur)}</option>` : '')
+    + names.map((n) => `<option value="${esc(n)}"${n.toLowerCase() === cur.toLowerCase() ? ' selected' : ''}>${esc(n)}</option>`).join('')
+    // A shop with names on the board but no logins yet cannot add a person from this list, so the
+    // last answer offers to type one instead — the same free text field, one choice away.
+    + (members.length ? '' : `<option value="__new">+ Someone else…</option>`)
+}
+
 export async function jobForm(job, after) {
-  const { contacts } = await api.get('/api/contacts')
+  // Who works here, for the Assigned-to dropdown. Fetched alongside the customers so the form opens
+  // in one round trip; a failure here must not stop a job being created, so it degrades to the
+  // typed-name field the form had before.
+  const [{ contacts }, staff] = await Promise.all([
+    api.get('/api/contacts'),
+    api.get('/api/staff').catch(() => ({ members: [], auth: false, me: null })),
+  ])
+  const members = staff?.members || []
+  const knownNames = staff?.known || []
+  // The dropdown appears as soon as there is anyone to pick: staff logins, or a name already on the
+  // board. With neither there is exactly one person and no list, so the field stays the free-text
+  // input it has always been rather than a select with a single option in it.
+  const namesOnOffer = members.length > 0 || knownNames.length > 0
   // The garment is what the purchase order buys. A job typed onto the board had no field for it
   // anywhere in the product, so its PO came back with no SKU and no cost and could never be
   // submitted. The datalist is the shop's own catalogue, and the style number has to stay ahead
@@ -255,7 +349,14 @@ export async function jobForm(job, after) {
         <div class="dim" style="font-size:11.5px;margin-top:4px">What the purchase order buys. Keep the style number first.</div></div>
       <div class="grid2">
         <div class="field"><label>Due date</label><input class="input" name="due_date" type="date" value="${esc(job?.due_date || '')}"></div>
-        <div class="field"><label>Assigned to</label><input class="input" name="assigned_to" value="${esc(job?.assigned_to || '')}" placeholder="Press 1 / Marco"></div>
+        <div class="field"><label for="job-assigned">Assigned to</label>${namesOnOffer
+          ? `<select class="input" id="job-assigned" name="assigned_to">${assigneeOptions(members, job?.assigned_to || '', knownNames)}</select>
+             <input class="input" id="job-assigned-new" maxlength="80" placeholder="Their name" hidden style="margin-top:6px" aria-label="New employee name">
+             <div class="dim" style="font-size:11px;margin-top:4px">Who on the floor picks this up. They see it highlighted on the board, and “My jobs” shows it alone.${members.length ? '' : ' <a href="#/settings">Add logins in Settings</a> so each person can sign in and see only their own.'}</div>`
+          // A shop that has never assigned anything and has no logins: one person, no list. A select
+          // with a single option is worse than the plain field this has always been.
+          : `<input class="input" id="job-assigned" name="assigned_to" maxlength="80" value="${esc(job?.assigned_to || '')}" placeholder="Press 1 / Marco">
+             <div class="dim" style="font-size:11px;margin-top:4px">Nobody has been assigned yet, so this is a free-text name. <a href="#/settings">Add your team in Settings</a> and it becomes a list.</div>`}</div>
       </div>
       <div class="field"><label for="job-shipping-address">Shipping address</label><textarea class="input" id="job-shipping-address" name="shipping_address" rows="4" maxlength="600">${esc(job?.shipping_address || '')}</textarea>
         <div class="dim" style="font-size:12px;margin-top:4px">Up to 8 lines. Prints on the packing slip. Saved for this job; invoice addresses are edited separately.</div></div>
@@ -263,6 +364,18 @@ export async function jobForm(job, after) {
       <label class="row" style="gap:7px;cursor:pointer"><input type="checkbox" name="rush" ${job?.rush ? 'checked' : ''}> <span style="font-size:13px">Rush job</span></label>`,
     footer: `<button class="btn ghost" data-close>Cancel</button><button class="btn" id="save">${job ? 'Save' : 'Create job'}</button>`,
     onMount: (bg) => {
+      // "+ Someone else…" is not a value — it turns the field back into the free text it has always
+      // been for one name, and that typed name is what gets saved.
+      const pick = $('#job-assigned', bg), addNew = $('#job-assigned-new', bg)
+      if (pick && addNew) {
+        const sync = () => {
+          const adding = pick.value === '__new'
+          addNew.hidden = !adding
+          if (adding) { addNew.focus(); pick.setCustomValidity('') } else addNew.value = ''
+        }
+        pick.addEventListener('change', sync)
+        sync()
+      }
       if (!job) $('[name="contact_id"]', bg)?.addEventListener('change', event => {
         const contact = contacts.find(c => c.id === +event.target.value)
         $('#job-shipping-address', bg).value = contact?.shipping_address || contact?.billing_address || ''
@@ -272,7 +385,10 @@ export async function jobForm(job, after) {
       $('#add-contact', bg)?.addEventListener('click', () => contactForm(null, () => jobForm(job, after)))
       onceClick($('#save', bg), job ? 'Saving…' : 'Creating…', async () => {
         const d = formData(bg)
+        if (d.assigned_to === '__new') d.assigned_to = String($('#job-assigned-new', bg)?.value || '').trim()
         if (!d.title?.trim()) return toast('Job title is required', true)
+        // The dropdown's "+ Someone else…" needs a name; an empty one would save the sentinel.
+        if (!d.assigned_to) delete d.assigned_to
         if (!job && !d.contact_id) return toast(contacts.length ? 'Choose a customer for this job first' : 'Add a customer first', true)
         if (job) d.contact_id = job.contact_id
         try {

@@ -4366,6 +4366,32 @@ app.get('/api/tv', wrap((req, res) => {
   res.json(tvSnapshot({ includeMoney: hasRole(req, 'manager') && req.query.money !== '0' }))
 }))
 
+/**
+ * Who works here — names only.
+ *
+ * The board needs this to turn an assignment into "me", and the job form needs it for the
+ * Assigned-to dropdown. `/api/members` cannot serve either: it is manager-only (staffGuard), it
+ * lists ROLE fields, and a shop running without PSC_AUTH answers 400 because staff logins do not
+ * exist in that mode. The production queue already hands every member the same {id,name,status}
+ * list, so a staff account can read names here that it can already read there.
+ *
+ * Single-tenant has no members table: the shop's operator is the one person, and the dropdown says
+ * so honestly rather than rendering an empty list beside a field that still accepts free text.
+ */
+app.get('/api/staff', wrap((req, res) => {
+  const members = AUTH_ENABLED && req.tenant
+    ? listMembers(req.tenant.id).filter((m) => m.status === 'active').map(({ id, name }) => ({ id, name }))
+    : []
+  // A single-tenant shop has no logins to list, and its board still has names on it — every name
+  // ever typed into Assigned to. Those are the dropdown, so even that shop picks from a list
+  // instead of retyping "Marco" as "marco" and splitting one person into two.
+  const known = all("SELECT DISTINCT assigned_to AS name FROM jobs WHERE TRIM(COALESCE(assigned_to,'')) <> '' ORDER BY assigned_to").map((r) => r.name)
+  res.json({
+    members, known, auth: AUTH_ENABLED,
+    me: req.member ? { id: req.member.id, name: req.member.name, email: req.member.email } : null,
+  })
+}))
+
 app.get('/api/board', wrap((req, res) => {
   const jobs = all(`SELECT j.*, c.name AS contact_name, c.company,
       (SELECT COUNT(*) FROM art_versions a WHERE a.job_id = j.id) AS art_count,
@@ -4375,11 +4401,51 @@ app.get('/api/board', wrap((req, res) => {
     WHERE j.status = 'active' ORDER BY j.rush DESC, j.due_date IS NULL, j.due_date, j.sort_order, j.id`)
     .map((j) => ({ ...j, pieces: sizeTotal(parse(j.sizes, {})) }))
 
-  // Filters are applied server-side so the counts in the column headers stay honest.
+  /* Filters are applied server-side so the counts in the column headers stay honest.
+   *
+   * `assignee=me` is resolved HERE, against the signed-in member, rather than sent up as a literal
+   * name. jobs.assigned_to is free text (it predates staff logins and the job form still accepts a
+   * typed name), so "assigned to me" has to match both spellings of the same person: the member's
+   * name, and their sign-in email — because that is what a shop types when it has no better list
+   * to choose from, and every job created that way is still this person's work. */
   const { assignee, filter } = req.query
   const today = todayIso()
+  const me = req.member
+    ? [String(req.member.name || '').trim(), String(req.member.email || '').trim()].filter(Boolean).map((v) => v.toLowerCase())
+    : []
+  const mineJobs = me.length ? jobs.filter((j) => me.includes(String(j.assigned_to || '').trim().toLowerCase())) : []
+  /* The people picker is keyed by NAME, not by the raw string in the column. One person can be on
+   * the board two ways — hired as "Marco Rossi" and on the board as "marco@shop.test" from before
+   * the dropdown existed — and listing both under a picker called "Show jobs assigned to" offers to
+   * split one employee's work into two half-boards. Anyone signed in hides behind "My jobs"; their
+   * name is not a choice in their own list. Matching is case-insensitive for the same reason. */
+  const staffList = AUTH_ENABLED && req.tenant ? listMembers(req.tenant.id).filter((m) => m.status === 'active') : []
+  const folded = (v) => String(v || '').trim().toLowerCase()
+  const staffMatch = (name) => staffList.find((m) => [m.name, m.email].some((v) => v && folded(v) === folded(name)))
+  const people = new Map() // display name -> variants of the raw column value
+  for (const name of jobs.map((j) => String(j.assigned_to || '').trim()).filter(Boolean)) {
+    if (me.includes(folded(name))) continue // this is the person looking at the screen
+    const m = staffMatch(name)
+    const display = m ? String(m.name).trim() : name
+    const key = display.toLowerCase()
+    if (!people.has(key)) people.set(key, { name: display, variants: new Set() })
+    people.get(key).variants.add(name)
+  }
   let shown = jobs
-  if (assignee && assignee !== 'all') shown = shown.filter((j) => (j.assigned_to || '') === assignee)
+  if (assignee === 'me') {
+    if (!req.member) return res.status(400).json({ error: 'Sign in to see only your own jobs.', code: 'no_member' })
+    shown = mineJobs
+  } else if (assignee && assignee !== 'all') {
+    // A name from the picker covers every spelling that belongs to that person.
+    const m = staffMatch(assignee)
+    const wanted = new Set([...(people.get(folded(assignee))?.variants || new Set([assignee]))].map(folded))
+    // …whether it arrived as the name or as the address they sign in with.
+    if (m) { wanted.add(folded(m.name)); wanted.add(folded(m.email)) }
+    shown = shown.filter((j) => wanted.has(folded(j.assigned_to)))
+  }
+  // The filter chips count what the picker above them has narrowed the board to. "My jobs" showing
+  // "Rush 3" while this person has no rush work is the kind of number people stop trusting.
+  const scoped = shown
   if (filter === 'rush') shown = shown.filter((j) => j.rush)
   if (filter === 'late') shown = shown.filter((j) => j.due_date && j.due_date < today)
   if (filter === 'week') { const weekOut = isoDaysFrom(7); shown = shown.filter((j) => j.due_date && j.due_date <= weekOut) }
@@ -4391,10 +4457,20 @@ app.get('/api/board', wrap((req, res) => {
   })
   res.json({
     stages: STAGES, columns,
-    assignees: [...new Set(jobs.map((j) => j.assigned_to).filter(Boolean))].sort(),
-    counts: { all: jobs.length, rush: jobs.filter((j) => j.rush).length,
-      late: jobs.filter((j) => j.due_date && j.due_date < today).length,
-      unpaid: jobs.filter((j) => j.invoice_status && j.invoice_status !== 'paid').length },
+    assignees: [...people.values()].map((p) => p.name).sort(),
+    // What the screen needs to offer "Assigned to me" without knowing how this shop spells its
+    // own staff: who is signed in, whether anything is actually assigned to them, and the count to
+    // put on the toggle. `unassigned` is its own number because work nobody owns is exactly what a
+    // shop loses track of.
+    me: req.member ? { id: req.member.id, name: req.member.name, email: req.member.email } : null,
+    // How many people work here, so the screen can tell a one-person shop (where "My jobs" would
+    // always be the whole board) from a crew that needs the split.
+    staffed: staffList.length,
+    mine: mineJobs.length,
+    unassigned: jobs.filter((j) => !String(j.assigned_to || '').trim()).length,
+    counts: { all: scoped.length, rush: scoped.filter((j) => j.rush).length,
+      late: scoped.filter((j) => j.due_date && j.due_date < today).length,
+      unpaid: scoped.filter((j) => j.invoice_status && j.invoice_status !== 'paid').length },
   })
 }))
 

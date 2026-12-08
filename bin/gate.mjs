@@ -16253,6 +16253,102 @@ section('email is an option: no send path can mail a shop that switched it off')
   })
 }
 
+/* ---------- the employee's own jobs: highlighted, filterable, and assignable without retyping ----------
+ * The request: "on the jobs page the employee's task/job should be highlighted / have an option to
+ * toggle see their task or all task, and when creating new [job], need a drop down of the name of
+ * employee." Three things can quietly stop being true, and none of them throws:
+ *   1. the highlight decays to colour only, which is invisible to a colour-blind press operator and
+ *      to anyone glancing at a phone in sunlight;
+ *   2. the toggle's choice is kept in a variable that the next realtime repaint wipes, so it is on
+ *      "My jobs" only until somebody else in the shop moves a card;
+ *   3. the dropdown is built from /api/members — which is manager-only and carries roles and
+ *      email addresses — so a staff member opening the job form gets an empty list, or a payload
+ *      the picker has no business seeing.
+ * jobs.assigned_to is free TEXT in every one of these checks: a name that is on no member record is
+ * still a real person, and must be offered, not rewritten. */
+section('the employee\'s own jobs: marked in words, remembered, and pickable from a list')
+{
+  const { readFileSync } = await import('node:fs')
+  const { join, dirname } = await import('node:path')
+  const { fileURLToPath } = await import('node:url')
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..')
+  const src = readFileSync(join(root, 'server.mjs'), 'utf8')
+  const board = readFileSync(join(root, 'public', 'js', 'views', 'board.js'), 'utf8')
+  const doJob = readFileSync(join(root, 'public', 'js', 'views', 'do-job.js'), 'utf8')
+
+  await t('a card that is yours says so in words, not only in colour', () => {
+    assert.match(board, /YOUR JOB/, 'the mark has to survive a greyscale screen and a colour-blind eye')
+    assert.match(board, /class="jcard [^"]*mine/, 'and the class is still there for the stylesheet')
+    // The footer says "You" rather than echoing the person's own name back at them.
+    assert.match(board, /mine \? 'You' : esc\(j\.assigned_to\)/, 'the card names the assignee from the card, not the viewer')
+    // Matching is by name AND sign-in email, case-insensitively — jobs.assigned_to is free text and
+    // a shop that typed an address into it has not lost that work.
+    assert.match(board, /\[d\.me\.name, d\.me\.email\]/, 'both spellings of the same person must match the highlight')
+    assert.match(board, /trim\(\)\.toLowerCase\(\)/, 'and the comparison is case-folded')
+  })
+
+  await t('the My jobs / Everyone choice survives the repaint and the reload', () => {
+    assert.match(board, /const MINE_KEY = 'psc-board-mine'/, 'the choice is stored, not just held in memory')
+    // boardView() replaces #view.innerHTML on every realtime 'board' event; state kept in the DOM or
+    // in a local would reset itself whenever anyone else in the shop touched a card.
+    assert.match(board, /mine: store\.get\(MINE_KEY\) === '1'/, 'it is read back on load')
+    assert.match(board, /store\.set\(MINE_KEY, boardState\.mine \? '1' : '0'\)/, 'and written when it changes')
+    // The request goes up as `me`, not as a name the browser guessed: the server is the only place
+    // that knows which spellings belong to the signed-in member.
+    assert.match(board, /boardState\.mine \? 'me' : boardState\.assignee/, 'the filter is resolved server-side')
+    assert.match(src, /assignee === 'me'[\s\S]{0,300}code: 'no_member'/, 'and an unauthenticated "me" is a plain refusal')
+  })
+
+  await t('both job-creating surfaces offer the staff list, and neither asks a manager-only route', () => {
+    assert.match(src, /app\.get\('\/api\/staff'/, 'the picker needs a route any member can call')
+    const staffRoute = src.slice(src.indexOf("app.get('/api/staff'"), src.indexOf("app.get('/api/board'"))
+    assert.doesNotMatch(staffRoute, /requireRole|staffGuard/, '/api/staff must not be manager-only: the picker is for the floor')
+    // Names only: the caller's own identity may come back (the form needs to know who "you" is),
+    // but the staff list itself must not carry addresses or roles to a screen that cannot use them.
+    assert.match(staffRoute, /\.map\(\(\{ id, name \}\) => \(\{ id, name \}\)\)/, 'the list is id and name, nothing more')
+    assert.doesNotMatch(staffRoute, /members:.*\bemail\b/, 'the staff list must not hand out the shop\'s address book')
+    for (const [what, view] of [['the job form', board], ['Start a job', doJob]]) {
+      assert.match(view, /\/api\/staff/, `${what} must read the picker's own route`)
+      assert.doesNotMatch(view, /\/api\/members/, `${what} must not depend on the manager-only member screen`)
+    }
+    // The job form's list is a dropdown as soon as there is anyone to pick, and it never silently
+    // drops a name that is already stored on the job.
+    assert.match(board, /<select class="input" id="job-assigned" name="assigned_to">/, 'the form has a real <select>')
+    assert.match(board, /const stored = cur && !names\.some/, 'a stored name that is not a member keeps its place')
+    assert.match(board, /<option value="__new">\+ Someone else…<\/option>/, 'and a shop with no list yet can still type a name')
+    // "" is Unassigned everywhere else in this app's selects, so the sentinel must never be stored.
+    assert.match(board, /if \(d\.assigned_to === '__new'\)/, 'the sentinel is translated before it is saved')
+    assert.match(board, /if \(!d\.assigned_to\) delete d\.assigned_to/, 'an empty choice sends no assignee at all')
+  })
+
+  await t('a shop with no logins is not broken by any of it', () => {
+    // members [] is the single-tenant answer; the names already on the board are its list.
+    assert.match(src, /const members = AUTH_ENABLED && req\.tenant[\s\S]{0,200}: \[\]/, '/api/staff must answer, not 400, without auth')
+    assert.match(src, /SELECT DISTINCT assigned_to AS name FROM jobs/, 'the names a single-tenant shop has been using are its picker')
+    assert.match(board, /knownNames/, 'and the form reads them')
+    // A failed read must not put a broken select on an intake form; [] means the step is not drawn.
+    assert.match(doJob, /api\.get\('\/api\/staff'\)\.catch\(\(\) => \(\{ members: \[\] \}\)\)/, 'a failed staff read degrades to no step')
+    assert.match(doJob, /\$\{members\.length \? `<div class="field"><label for="dj-assigned">/, 'Start a job shows the step only when there is someone to show')
+    // staffed 0 means "no one is signed in", so the toggle cannot claim to know who "me" is.
+    assert.match(board, /someone && \(d\.staffed \|\| 0\) > 1/, 'a one-person shop gets no toggle that would do nothing')
+  })
+
+  await t('one person is one entry in the picker, whichever way their name was typed', () => {
+    // The server folds a member's name and sign-in email into a single choice, so "Show jobs
+    // assigned to" cannot offer to split one employee into two half-boards — and it never offers
+    // the person looking at the screen their own name, because that is the "My jobs" tab.
+    assert.match(src, /const staffMatch = \(name\) =>/, 'the fold is by member, not by raw string')
+    assert.match(src, /if \(me\.includes\(folded\(name\)\)\) continue/, 'the signed-in person is already a tab, not a choice')
+    assert.match(src, /assignees: \[\.\.\.people\.values\(\)\]\.map\(\(p\) => p\.name\)\.sort\(\)/, 'the picker lists people')
+    // A name the picker does send still covers every spelling on the board.
+    assert.match(src, /const wanted = new Set\(\[\.\.\.\(people\.get\(folded\(assignee\)\)\?\.variants/, 'picking a person shows all of their spellings')
+    assert.match(src, /if \(m\) \{ wanted\.add\(folded\(m\.name\)\); wanted\.add\(folded\(m\.email\)\) \}/, '…including the address they sign in with')
+    // And the chips count the board in front of you: "Rush 3" on an empty My jobs is a lie.
+    assert.match(src, /const scoped = shown/, 'the counts are scoped to the current assignee filter')
+    assert.match(src, /counts: \{ all: scoped\.length/, '…and read from it')
+  })
+}
+
 /* ---------- summary ---------- */
 // Skips are counted in the tally rather than left silent — a run that quietly covers less than the
 // last one is the thing a gate is supposed to make impossible to miss.

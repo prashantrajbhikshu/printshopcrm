@@ -1340,6 +1340,70 @@ try {
     chk('…and its free-text quantities became a real size grid (200 pieces)', String(total), '^200$')
   }
 
+  /* ---------- the employee's own jobs, on a live board ----------
+   * The request: the employee's work is highlighted on the jobs page, with a toggle for their own
+   * tasks or everyone's, and a dropdown of employee names when a job is created. The parts that can
+   * fail silently are all in what the SERVER answers, because the browser only paints it:
+   *   • /api/staff must be readable by a staff account — the picker is on the job form that the
+   *     floor uses all day — and must not hand out the member admin payload (emails, roles);
+   *   • `assignee=me` must resolve against BOTH the member's name and their sign-in email, because
+   *     jobs.assigned_to is free text and a shop has been typing addresses into it;
+   *   • one person typed two ways must be ONE choice in the picker, and one board when picked;
+   *   • a shop with no login at all must still get a list, from the names on its board. */
+  {
+    const ownerJar = new Map(jar)
+    const cid = (await req('POST', '/api/contacts', { body: { name: 'Floor Crew Co', email: 'crew@e2e.test' } })).json?.id
+    r = await req('POST', '/api/members', { body: { name: 'Gate Floorhand', email: 'floorhand@e2e.test', password: 'FloorPass-123456', role: 'staff' } })
+    chk('an employee with a login can be added for the board', String(r.status), '^200$')
+    const floorId = r.json?.id
+
+    // Two jobs for that employee, typed two different ways, plus one for somebody else.
+    const mkJob = async (title, assigned_to) => {
+      const res = await req('POST', '/api/jobs', { body: { contact_id: cid, title, quantity: 24, assigned_to } })
+      return res.json?.id
+    }
+    const byName = await mkJob('Gate aprons', 'Gate Floorhand')
+    const byEmail = await mkJob('Gate hoodies', 'floorhand@e2e.test')
+    const other = await mkJob('Gate banners', 'Gate Temp')
+    chk('a job can be assigned to a name that is on no member record (free text stays free)', String(!!other), '^true$')
+
+    r = await req('GET', '/api/staff')
+    chk('the staff picker lists everyone who works here', String(r.json?.members?.some((m) => m.name === 'Gate Floorhand')), '^true$')
+    chk('…and nothing else about them', (r.json?.members || []).every((m) => Object.keys(m).sort().join(',') === 'id,name') ? 'only id and name' : JSON.stringify(r.json?.members?.[0]), '^only id and name$')
+
+    r = await req('GET', '/api/board')
+    chk('the board offers each person once, however their name was typed',
+      String((r.json?.assignees || []).filter((a) => /floorhand/i.test(a)).length), '^1$')
+
+    // As the employee.
+    await req('POST', '/api/auth/login', { body: { email: 'floorhand@e2e.test', password: 'FloorPass-123456' } })
+    const asFloor = { cookies: false, headers: { Cookie: cookieHeader() } }
+    r = await req('GET', '/api/staff', asFloor)
+    chk('a staff account can read the picker it fills in every day', String(r.status), '^200$')
+    chk('…and is told which of the names is them', String(r.json?.me?.id), `^${floorId}$`)
+    r = await req('GET', '/api/members', asFloor)
+    chk('…while the member admin screen is still manager-only', String(r.status), '^403$')
+
+    r = await req('GET', '/api/board?assignee=me', asFloor)
+    const shown = (r.json?.columns || []).flatMap((c) => c.jobs || []).map((j) => j.id).sort((a, b) => a - b)
+    chk('"my jobs" answers with both spellings of this person\'s work', String(JSON.stringify(shown)), `^\\[${[byName, byEmail].sort((a, b) => a - b).join(',')}\\]$`)
+    chk('…and the count the toggle shows', String(r.json?.mine), '^2$')
+    chk('…and the board keeps everyone else out of it', String(shown.includes(other)), '^false$')
+    chk('…while counts describe the filtered board, not the whole shop', String(r.json?.counts?.all), '^2$')
+    r = await req('GET', '/api/board', asFloor)
+    chk('the everyone view still says which of them are that person\'s', String(r.json?.mine), '^2$')
+    chk('…and no longer offers them their own name as a filter', String((r.json?.assignees || []).some((a) => /floorhand/i.test(a))), '^false$')
+
+    // Back to the owner: the dropdown they see lists the people, including the one they just hired.
+    // (The owner keeps "Gate Floorhand" in their assignee filter, because it is not their own name;
+    // the employee did not, because to them it is "My jobs".)
+    jar.clear(); for (const [k, v] of ownerJar) jar.set(k, v)
+    r = await req('GET', '/api/staff')
+    chk('the owner\'s job form is offered the new employee by name', String((r.json?.members || []).some((m) => m.name === 'Gate Floorhand')), '^true$')
+    r = await req('GET', '/api/board')
+    chk('…and so is their assignee filter', String((r.json?.assignees || []).includes('Gate Floorhand')), '^true$')
+  }
+
   /* ---------- a malformed cookie must not lock the user out ----------
    * parseCookies ran decodeURIComponent on every cookie value, and that throws on a malformed
    * percent-escape. A cookie is attacker-controlled and this runs before the auth gate, so a
