@@ -1394,6 +1394,23 @@ try {
     chk('the everyone view still says which of them are that person\'s', String(r.json?.mine), '^2$')
     chk('…and no longer offers them their own name as a filter', String((r.json?.assignees || []).some((a) => /floorhand/i.test(a))), '^false$')
 
+    // A picker left on somebody who is not on the board: refused, not answered with an empty board.
+    r = await req('GET', '/api/board?assignee=Ghost%20Employee', asFloor)
+    chk('a stale assignee is refused rather than shown as an empty board', String(r.status), '^400$')
+    chk('…and says which name so the screen can drop it', String(r.json?.code), '^unknown_assignee$')
+
+    // The picker's names come from jobs still on a board, so the dropdown does not grow with every
+    // job the shop has ever closed.
+    const retire = await req('POST', '/api/jobs', { body: { contact_id: cid, title: 'Gate retiree', quantity: 1, assigned_to: 'Retired Hand' } })
+    const retireId = retire.json?.id
+    chk('a job for somebody who has left can still be created', String(!!retireId), '^true$')
+    r = await req('GET', '/api/staff')
+    chk('…and they are offered while the work is live', String((r.json?.known || []).includes('Retired Hand')), '^true$')
+    const fin = await req('PATCH', `/api/jobs/${retireId}/stage`, { body: { stage: 'complete' } })
+    chk('the job is completed', String(fin.status), '^200$')
+    r = await req('GET', '/api/staff')
+    chk('…and is no longer offered once it is off the board', String((r.json?.known || []).includes('Retired Hand')), '^false$')
+
     // Back to the owner: the dropdown they see lists the people, including the one they just hired.
     // (The owner keeps "Gate Floorhand" in their assignee filter, because it is not their own name;
     // the employee did not, because to them it is "My jobs".)

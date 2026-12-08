@@ -16292,11 +16292,18 @@ section('the employee\'s own jobs: marked in words, remembered, and pickable fro
     // boardView() replaces #view.innerHTML on every realtime 'board' event; state kept in the DOM or
     // in a local would reset itself whenever anyone else in the shop touched a card.
     assert.match(board, /mine: store\.get\(MINE_KEY\) === '1'/, 'it is read back on load')
-    assert.match(board, /store\.set\(MINE_KEY, boardState\.mine \? '1' : '0'\)/, 'and written when it changes')
+    assert.match(board, /store\.set\(MINE_KEY, next \? '1' : '0'\)/, 'and written when it changes')
+    // …and only when it actually changes: a re-render for the tab you are already on is wasted work
+    // that also throws away keyboard focus on the card you were tabbing through.
+    assert.match(board, /if \(next === boardState\.mine\) return/, 'a click on the current tab is a no-op')
     // The request goes up as `me`, not as a name the browser guessed: the server is the only place
     // that knows which spellings belong to the signed-in member.
     assert.match(board, /boardState\.mine \? 'me' : boardState\.assignee/, 'the filter is resolved server-side')
     assert.match(src, /assignee === 'me'[\s\S]{0,300}code: 'no_member'/, 'and an unauthenticated "me" is a plain refusal')
+    // A stale pick — someone who left, a bookmark from before a rename — used to answer a plausible
+    // empty board with "Everyone" in the picker above it. Refuse, and let the screen fall back.
+    assert.match(src, /code: 'unknown_assignee'/, 'an assignee nobody on the board answers to is refused')
+    assert.match(board, /err\?\.data\?\.code !== 'unknown_assignee'/, 'and the screen falls back to Everyone once')
   })
 
   await t('both job-creating surfaces offer the staff list, and neither asks a manager-only route', () => {
@@ -16314,6 +16321,10 @@ section('the employee\'s own jobs: marked in words, remembered, and pickable fro
     // The job form's list is a dropdown as soon as there is anyone to pick, and it never silently
     // drops a name that is already stored on the job.
     assert.match(board, /<select class="input" id="job-assigned" name="assigned_to">/, 'the form has a real <select>')
+    // Everything the form needs is in ONE Promise.all. /api/products used to be a third await after
+    // the pair resolved — a second network wait in series on the path to every "New job".
+    assert.match(board, /const \[\{ contacts \}, staff, \{ garments = \[\] \}\] = await Promise\.all\(/, 'the form fetches once, in parallel')
+    assert.doesNotMatch(board, /garments = \[\] \} = await api\.get\('\/api\/products'\)/, 'and not twice')
     assert.match(board, /const stored = cur && !names\.some/, 'a stored name that is not a member keeps its place')
     assert.match(board, /<option value="__new">\+ Someone else…<\/option>/, 'and a shop with no list yet can still type a name')
     // "" is Unassigned everywhere else in this app's selects, so the sentinel must never be stored.
@@ -16324,7 +16335,25 @@ section('the employee\'s own jobs: marked in words, remembered, and pickable fro
   await t('a shop with no logins is not broken by any of it', () => {
     // members [] is the single-tenant answer; the names already on the board are its list.
     assert.match(src, /const members = AUTH_ENABLED && req\.tenant[\s\S]{0,200}: \[\]/, '/api/staff must answer, not 400, without auth')
-    assert.match(src, /SELECT DISTINCT assigned_to AS name FROM jobs/, 'the names a single-tenant shop has been using are its picker')
+    assert.match(src, /SELECT DISTINCT assigned_to AS name FROM jobs WHERE status = 'active'/, 'the names a single-tenant shop has been using are its picker')
+    // …and only from work that is still on a board: this list fills a dropdown, and scanning every
+    // completed job a shop has ever closed grows without bound to answer a question about today.
+    assert.match(src, /const activeStaff = \(tenantId\)/, 'the member read is shared between /api/staff and /api/board')
+    assert.match(src, /AUTH_ENABLED && req\.tenant \? activeStaff\(req\.tenant\.id\)/, 'and the board uses it too')
+    // Cached, but never stale: a time-to-live was tried and the e2e gate caught it — a manager adds
+    // an employee and the person they just created is missing from the dropdown. Every write to a
+    // member clears it instead, and there is no other code path that writes one.
+    assert.doesNotMatch(src, /now - staffCache\.at < \d+/, 'no time-to-live on the staff cache')
+    for (const [what, anchor] of [
+      ['hiring somebody', 'await addMember\('],
+      ['renaming or deactivating somebody', 'updateMember\('],
+      ['removing somebody', 'deleteMember\('],
+    ]) {
+      const i = src.indexOf(anchor)
+      assert.ok(i > 0, `${anchor} should still exist`)
+      const body = src.slice(i, i + 700)
+      assert.match(body, /invalidateStaff\(/, `${what} must not leave the pickers offering a stale list`)
+    }
     assert.match(board, /knownNames/, 'and the form reads them')
     // A failed read must not put a broken select on an intake form; [] means the step is not drawn.
     assert.match(doJob, /api\.get\('\/api\/staff'\)\.catch\(\(\) => \(\{ members: \[\] \}\)\)/, 'a failed staff read degrades to no step')

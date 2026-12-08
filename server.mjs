@@ -4367,6 +4367,33 @@ app.get('/api/tv', wrap((req, res) => {
 }))
 
 /**
+ * The shop's active staff, for the screens that list people.
+ *
+ * /api/board needs this to fold one person's name and email into one entry, and /api/staff needs it
+ * for the job form's picker. Both run on the same screen — the board paints, then the form opens —
+ * and the read comes from the CONTROL database, a different SQLite handle from the tenant one the
+ * board also touches, so a board load paid for it twice.
+ *
+ * It is a cache with explicit invalidation, not a time-to-live. A TTL was tried first and the
+ * end-to-end gate caught it: a manager adds an employee, opens the job form, and the person they
+ * just created is not in the dropdown. Any window long enough to save a read is long enough to do
+ * that. So every write to a member clears it (`invalidateStaff`), and nothing else can go stale —
+ * there is no other code path in this app that adds, renames, deletes or deactivates one.
+ *
+ * `listMembers` returns the whole member row (email, role, and fields the pickers never need);
+ * callers map it down to {id,name}. Filtering to active here means both get the same answer.
+ */
+let staffCache = new Map() // tenant id -> active member rows
+const activeStaff = (tenantId) => {
+  const key = Number(tenantId) || 0
+  if (!key) return []
+  if (!staffCache.has(key)) staffCache.set(key, listMembers(key).filter((m) => m.status === 'active'))
+  return staffCache.get(key)
+}
+/** Called by every route that writes a member, so the next read is the truth. */
+const invalidateStaff = (tenantId) => { staffCache.delete(Number(tenantId) || 0) }
+
+/**
  * Who works here — names only.
  *
  * The board needs this to turn an assignment into "me", and the job form needs it for the
@@ -4379,13 +4406,17 @@ app.get('/api/tv', wrap((req, res) => {
  * so honestly rather than rendering an empty list beside a field that still accepts free text.
  */
 app.get('/api/staff', wrap((req, res) => {
-  const members = AUTH_ENABLED && req.tenant
-    ? listMembers(req.tenant.id).filter((m) => m.status === 'active').map(({ id, name }) => ({ id, name }))
-    : []
+  const members = AUTH_ENABLED && req.tenant ? activeStaff(req.tenant.id).map(({ id, name }) => ({ id, name })) : []
   // A single-tenant shop has no logins to list, and its board still has names on it — every name
-  // ever typed into Assigned to. Those are the dropdown, so even that shop picks from a list
-  // instead of retyping "Marco" as "marco" and splitting one person into two.
-  const known = all("SELECT DISTINCT assigned_to AS name FROM jobs WHERE TRIM(COALESCE(assigned_to,'')) <> '' ORDER BY assigned_to").map((r) => r.name)
+  // typed into Assigned to. Those are the dropdown, so even that shop picks from a list instead of
+  // retyping "Marco" as "marco" and splitting one person into two.
+  //
+  // Active jobs only. This list exists to fill a dropdown, and the board it is filling shows active
+  // work; scanning every completed job a shop has ever closed grows without bound to answer a
+  // question about the present. A name that only appears on finished jobs is still honoured when
+  // it is stored on one — the select carries it as its own selected option — it just is not offered
+  // to new work, which is the right default for somebody who has left.
+  const known = all("SELECT DISTINCT assigned_to AS name FROM jobs WHERE status = 'active' AND TRIM(COALESCE(assigned_to,'')) <> '' ORDER BY assigned_to").map((r) => r.name)
   res.json({
     members, known, auth: AUTH_ENABLED,
     me: req.member ? { id: req.member.id, name: req.member.name, email: req.member.email } : null,
@@ -4419,7 +4450,7 @@ app.get('/api/board', wrap((req, res) => {
    * the dropdown existed — and listing both under a picker called "Show jobs assigned to" offers to
    * split one employee's work into two half-boards. Anyone signed in hides behind "My jobs"; their
    * name is not a choice in their own list. Matching is case-insensitive for the same reason. */
-  const staffList = AUTH_ENABLED && req.tenant ? listMembers(req.tenant.id).filter((m) => m.status === 'active') : []
+  const staffList = AUTH_ENABLED && req.tenant ? activeStaff(req.tenant.id) : []
   const folded = (v) => String(v || '').trim().toLowerCase()
   const staffMatch = (name) => staffList.find((m) => [m.name, m.email].some((v) => v && folded(v) === folded(name)))
   const people = new Map() // display name -> variants of the raw column value
@@ -4431,6 +4462,9 @@ app.get('/api/board', wrap((req, res) => {
     if (!people.has(key)) people.set(key, { name: display, variants: new Set() })
     people.get(key).variants.add(name)
   }
+  // Is this a value the screen could have offered? Folded, so "marco rossi" still resolves, and
+  // computed after `people` is filled rather than from a separate query.
+  const known = { assignee: people.has(folded(req.query.assignee)) || !!staffMatch(req.query.assignee) }
   let shown = jobs
   if (assignee === 'me') {
     if (!req.member) return res.status(400).json({ error: 'Sign in to see only your own jobs.', code: 'no_member' })
@@ -4441,6 +4475,14 @@ app.get('/api/board', wrap((req, res) => {
     const wanted = new Set([...(people.get(folded(assignee))?.variants || new Set([assignee]))].map(folded))
     // …whether it arrived as the name or as the address they sign in with.
     if (m) { wanted.add(folded(m.name)); wanted.add(folded(m.email)) }
+    // An assignment nobody on the board answers to — a bookmark from before somebody left, or a
+    // stale picker left on a shared tablet — used to come back as a plausible empty board with no
+    // sign that anything was filtered. The screen then showed "Everyone" in the picker above zero
+    // jobs and read as broken. Say so instead; the caller can fall back to the whole board.
+    if (!known.assignee) return res.status(400).json({
+      error: `No jobs on the board are assigned to "${String(assignee).slice(0, 80)}".`,
+      code: 'unknown_assignee',
+    })
     shown = shown.filter((j) => wanted.has(folded(j.assigned_to)))
   }
   // The filter chips count what the picker above them has narrowed the board to. "My jobs" showing
@@ -9348,6 +9390,7 @@ app.post('/api/members', outboundLimit, wrap(async (req, res) => {
   if (touchesOwner(req, role)) return res.status(403).json({ error: 'Only an owner can add another owner.' })
   try {
     const member = await addMember(req.tenant.id, { name: b.name, email: b.email, password: b.password, role })
+    invalidateStaff(req.tenant.id) // the pickers must offer the person just hired
     // Fire-and-forget: hand the new member their own login. Uses the plaintext temp password the owner
     // just set (addMember only returns the hashed record), so send it before the response, not after.
     // trustedOrigin, not publicOrigin: the rule this file states at the Host-header helpers is that
@@ -9367,7 +9410,9 @@ app.patch('/api/members/:id', wrap((req, res) => {
   if (!existing || existing.tenant_id !== req.tenant.id) return res.status(404).json({ error: 'No such member' })
   if (touchesOwner(req, b.role, existing)) return res.status(403).json({ error: 'Only an owner can change an owner account.' })
   try {
-    res.json(updateMember(req.tenant.id, +req.params.id, { role: b.role, name: b.name, status: b.status }))
+    const updated = updateMember(req.tenant.id, +req.params.id, { role: b.role, name: b.name, status: b.status })
+    invalidateStaff(req.tenant.id) // renamed, re-roled, deactivated — all change what a picker offers
+    res.json(updated)
   } catch (e) { res.status(e.code === 'last_owner' ? 409 : 400).json({ error: e.message }) }
 }))
 
@@ -9378,7 +9423,7 @@ app.delete('/api/members/:id', wrap((req, res) => {
   if (existing.role === 'owner' && !hasRole(req, 'owner')) return res.status(403).json({ error: 'Only an owner can remove an owner.' })
   if (req.member && existing.id === req.member.id) return res.status(400).json({ error: "You can't remove your own account." })
   try {
-    if (deleteMember(req.tenant.id, +req.params.id)) forgetMember(existing.id)
+    if (deleteMember(req.tenant.id, +req.params.id)) { forgetMember(existing.id); invalidateStaff(req.tenant.id) }
     res.json({ ok: true })
   } catch (e) { res.status(e.code === 'last_owner' ? 409 : 400).json({ error: e.message }) }
 }))

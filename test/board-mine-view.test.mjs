@@ -78,7 +78,7 @@ function fixture({ d: board, staff }) {
     location: { hash: '#/board' }, URLSearchParams, setTimeout, clearTimeout,
   })
   vm.runInContext(source + '\n;globalThis.__board = boardView; globalThis.__form = jobForm; globalThis.__options = assigneeOptions', ctx)
-  return { ctx, view, calls, saved, bindings, modal: () => ctx.__lastModal }
+  return { ctx, view, calls, saved, bindings, api, nodes, modal: () => ctx.__lastModal }
 }
 
 const job = (over) => ({ id: 1, job_number: 'JOB-1', title: 'Tees', stage: 'production', contact_name: 'Acme', pieces: 24, due_date: '2026-12-20', pieces_: 24, ...over })
@@ -158,6 +158,60 @@ test('a one-person shop gets no toggle, and a shop with nothing assigned is told
   const onePerson = fixture({ d: board({ me: null, staffed: 0 }), staff: { members: [], known: [] } })
   await onePerson.ctx.__board()
   assert.doesNotMatch(onePerson.view.innerHTML, /id="bmine"/, 'no signed-in member, no "my jobs"')
+})
+
+test('the job form pays for one round trip, not two in series', async () => {
+  const f = fixture({ d: board(), staff: { members: [{ id: 1, name: 'Marco' }], known: [] } })
+  f.ctx.modal = () => {}
+  await f.ctx.__form(null, () => {})
+  // contacts, staff and products must all be in flight together. /api/products used to be awaited
+  // AFTER the other two resolved — a second network wait on the path to every "New job".
+  const order = f.calls.filter((c) => ['/api/contacts', '/api/staff', '/api/products'].includes(c))
+  assert.deepEqual(order.sort(), ['/api/contacts', '/api/products', '/api/staff'])
+  // Each once: a duplicate read is the same cost as a serial one and harder to notice.
+  assert.equal(order.length, 3)
+})
+
+test('clicking the tab you are already on does not refetch the board', async () => {
+  const f = fixture({ d: board(), staff: { members: [{ id: 2, name: 'Priya Shah' }] } })
+  await f.ctx.__board()
+  const handler = f.bindings.get('[data-mine]')
+  const before = f.calls.filter((c) => c.startsWith('/api/board')).length
+  handler({}, { dataset: { mine: '0' } }) // Everyone, which is already showing
+  await tick()
+  assert.equal(f.calls.filter((c) => c.startsWith('/api/board')).length, before,
+    'a repaint for a tab that is already selected is wasted work and loses focus')
+  handler({}, { dataset: { mine: '1' } }) // a real change still refetches
+  await tick()
+  assert.equal(f.calls.filter((c) => c.startsWith('/api/board')).length, before + 1)
+})
+
+test('a picker left on someone who has left the shop falls back to Everyone, once', async () => {
+  const d = board({ assignees: ['Dee', 'Ghost'] })
+  const f = fixture({ d, staff: { members: [{ id: 2, name: 'Priya Shah' }] } })
+  await f.ctx.__board()
+  // Choose Ghost from the picker, then have the server refuse: that is the real sequence when
+  // somebody is removed while a shared tablet still has them selected.
+  const realGet = f.api.get
+  let refusals = 0
+  f.api.get = async (path) => {
+    if (/assignee=Ghost/.test(path)) {
+      refusals++
+      const err = new Error('No jobs on the board are assigned to "Ghost".')
+      err.status = 400
+      err.data = { code: 'unknown_assignee' }
+      throw err
+    }
+    return realGet(path)
+  }
+  const picker = f.nodes.get('bassign')
+  assert.equal(typeof picker.onchange, 'function', 'the picker must be wired')
+  picker.onchange({ target: { value: 'Ghost' } })
+  await tick(); await tick()
+  assert.equal(refusals, 1, 'the refusal is handled, not retried in a loop')
+  assert.ok(f.view.innerHTML.includes('id="board"'), 'the board still renders afterwards')
+  const asked = f.calls.filter((c) => c.startsWith('/api/board'))
+  assert.match(asked.pop(), /assignee=all/, 'and it falls back to the whole board')
 })
 
 test('the job form offers the shop\'s employees in a dropdown, not a blank text box', async () => {

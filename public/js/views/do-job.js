@@ -8,23 +8,28 @@ import { customerPicker } from '../shared/customer-picker.js'
  */
 export async function doJobView() {
   setPage('Start a job', '', '<a href="#/">Home</a> /')
-  // Who works here — asked once, up front, so the person filling this in is not shown a list that
-  // arrives after the form. A shop without staff logins answers [] and the step simply does not
-  // appear; the job is created unassigned rather than assigned to a fiction.
+  // Who works here. Not awaited: this is an intake form on a phone on the shop floor, and the first
+  // step ("who is it for") does not depend on the staff list at all. So the form paints first and
+  // the optional assignee select appears when the answer does — a slow or failed read costs the
+  // optional step, never the form.
   //
   // The select starts on unassigned, even for the person filling it in. Starting on "yourself"
   // reads as a suggestion and is easy to skip past, and whoever takes the order on the phone is
   // usually not whoever runs the press — their board would fill with other people's work, and the
   // "your job" mark on that board would say a job is theirs when it is not.
-  const staff = await api.get('/api/staff').catch(() => ({ members: [] }))
-  const members = staff?.members || []
-  const me = staff?.me || null
+  const staffLater = api.get('/api/staff').catch(() => ({ members: [] }))
   $('#view').innerHTML = `<div class="guide">
     <ol class="guide-steps" aria-label="Steps"><li class="on" aria-current="step" id="dj-s1"><span class="gs-n">1</span>Who is it for?</li><li id="dj-s2"><span class="gs-n">2</span>What and when?</li></ol>
     <section class="guide-card" style="max-width:760px" id="dj-body"></section>
   </div>`
   const body = $('#dj-body')
-  const ask = (c) => {
+  const ask = async (c) => {
+    // The picker does not need the staff list, but the optional assignee select does — so it is
+    // awaited HERE, behind "who is it for", where the customer has already been chosen and the
+    // wait is invisible. On a fast network it has long since resolved.
+    const staff = await staffLater
+    const members = staff?.members || []
+    const me = staff?.me || null
     $('#dj-s1').className = 'done'; $('#dj-s1').removeAttribute('aria-current'); $('#dj-s1 .gs-n').textContent = '✓'
     $('#dj-s2').className = 'on'; $('#dj-s2').setAttribute('aria-current', 'step')
     const due = new Date(); due.setDate(due.getDate() + 14)

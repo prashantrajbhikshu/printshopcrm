@@ -119,6 +119,35 @@ test('staff list and "my jobs" over HTTP: free-text assignment, both spellings, 
     r = await call(marco, '/api/board?assignee=me')
     assert.deepEqual(jobs(r.json).map((j) => j.id).sort(), [byName, byEmail, byTemp].sort(), 'case and padding must not hide someone\'s own work')
 
+    // A picker left on somebody who has since left the shop, or a stale bookmark: refuse plainly
+    // rather than answering a plausible empty board. The screen falls back to Everyone.
+    r = await call(owner, '/api/board?assignee=Nobody%20Here')
+    assert.equal(r.status, 400)
+    assert.equal(r.json.code, 'unknown_assignee')
+    assert.match(r.json.error, /Nobody Here/)
+    // …and a name the screen COULD have offered is answered normally. "This person has nothing for
+    // you today" is a real answer; "nobody here is called that" is the refusal above.
+    r = await call(owner, '/api/board?assignee=Priya%20Shah')
+    assert.equal(r.status, 200)
+    assert.deepEqual(jobs(r.json).map((j) => j.id), [byOther])
+    // A staff member the board does not show today is still a real person, so filtering by them is
+    // an empty board, not a refusal — the picker is built from assignments, the staff list is not.
+    r = await call(owner, '/api/board?assignee=Ollie%20Owner')
+    assert.equal(r.status, 200)
+    assert.equal(jobs(r.json).length, 0)
+
+    // The picker's names come from jobs that are still on a board: a name that only appears on
+    // finished work is not offered for new work, and the dropdown does not grow with closed jobs.
+    const done = await mk('Completed run', 'Ghost')
+    assert.equal((await call(owner, '/api/board')).status, 200)
+    assert.ok((await call(owner, '/api/staff')).json.known.includes('Ghost'), 'it is on an active job, so it is offered')
+    // Completing a job is a stage change, not a status field on the edit form.
+    const fin = await call(owner, `/api/jobs/${done}/stage`, { stage: 'complete' }, 'PATCH')
+    assert.equal(fin.status, 200, JSON.stringify(fin.json))
+    const after = (await call(owner, '/api/staff')).json
+    assert.equal(after.known.includes('Ghost'), false, 'a name that only appears on finished jobs is not offered')
+    assert.ok(after.members.some((m) => m.name === 'Marco Rossi'), 'the staff list itself is unaffected')
+
     // Someone with no work of their own gets a board that is empty but not broken — the client needs
     // mine:0 to say "nothing yet" instead of an error.
     const priya = await session('/api/auth/login', { email: 'priya@example.test', password: 'fixture-pass-3' })

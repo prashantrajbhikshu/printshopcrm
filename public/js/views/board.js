@@ -58,6 +58,14 @@ export async function boardView() {
   // the person's name and sign-in email are both spellings a shop uses for the same employee.
   const assignee = boardState.mine ? 'me' : boardState.assignee
   const d = await api.get(`/api/board?filter=${boardState.filter}&assignee=${encodeURIComponent(assignee)}`)
+    // The picker was left on somebody who has since left the shop, or a stored value survived a
+    // rename. The server refuses rather than showing a plausible empty board, so fall back to
+    // everyone once — and forget the pick, or every later render repeats the refusal.
+    .catch((err) => {
+      if (err?.data?.code !== 'unknown_assignee') throw err
+      boardState.assignee = 'all'
+      return api.get(`/api/board?filter=${boardState.filter}&assignee=all`)
+    })
   // The user left while this was in flight (a realtime repaint, then a sidebar click): painting
   // now would put the board over the screen they went to and throw on #new-job.
   if (!routeIsCurrent(nav)) return
@@ -119,11 +127,21 @@ export async function boardView() {
   on($('#bfilter'), '[data-f]', (_e, t) => { boardState.filter = t.dataset.f; boardView() })
   // Remembered, because the person this is for is not the person who changes it back every time.
   on($('#bmine'), '[data-mine]', (_e, t) => {
-    boardState.mine = t.dataset.mine === '1'
-    store.set(MINE_KEY, boardState.mine ? '1' : '0')
+    const next = t.dataset.mine === '1'
+    // The tab you are already on is not a change. Re-fetching the board for it threw away focus and
+    // rebound the drag handlers for nothing.
+    if (next === boardState.mine) return
+    boardState.mine = next
+    store.set(MINE_KEY, next ? '1' : '0')
     boardView()
   })
-  if ($('#bassign')) $('#bassign').onchange = (e) => { boardState.assignee = e.target.value; boardState.mine = false; store.set(MINE_KEY, '0'); boardView() }
+  if ($('#bassign')) $('#bassign').onchange = (e) => {
+    if (e.target.value === boardState.assignee && !boardState.mine) return // already what is shown
+    boardState.assignee = e.target.value
+    boardState.mine = false
+    store.set(MINE_KEY, '0')
+    boardView()
+  }
   if (keep) { const back = $(keep); if (back) { back.focus?.(); back.scrollIntoView?.({ block: 'nearest' }) } }
 
   wireDnd()
@@ -313,9 +331,13 @@ export async function jobForm(job, after) {
   // Who works here, for the Assigned-to dropdown. Fetched alongside the customers so the form opens
   // in one round trip; a failure here must not stop a job being created, so it degrades to the
   // typed-name field the form had before.
-  const [{ contacts }, staff] = await Promise.all([
+  //
+  // /api/products is in the SAME round trip. It used to be a third await after these two resolved —
+  // a second network wait, in series, on the path to every "New job".
+  const [{ contacts }, staff, { garments = [] }] = await Promise.all([
     api.get('/api/contacts'),
     api.get('/api/staff').catch(() => ({ members: [], auth: false, me: null })),
+    api.get('/api/products').catch(() => ({ garments: [] })),
   ])
   const members = staff?.members || []
   const knownNames = staff?.known || []
@@ -326,8 +348,7 @@ export async function jobForm(job, after) {
   // The garment is what the purchase order buys. A job typed onto the board had no field for it
   // anywhere in the product, so its PO came back with no SKU and no cost and could never be
   // submitted. The datalist is the shop's own catalogue, and the style number has to stay ahead
-  // of the first em-dash because that is what costFor() reads.
-  const { garments = [] } = await api.get('/api/products').catch(() => ({ garments: [] }))
+  // of the first em-dash because that is what costFor() reads. (Fetched above, with the rest.)
   modal({
     title: job ? `Edit ${job.job_number}` : 'New job',
     body: `<div class="field"><label>Customer *</label>${job || contacts.length
