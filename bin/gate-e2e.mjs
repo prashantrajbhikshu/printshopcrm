@@ -1340,6 +1340,87 @@ try {
     chk('…and its free-text quantities became a real size grid (200 pieces)', String(total), '^200$')
   }
 
+  /* ---------- the employee's own jobs, on a live board ----------
+   * The request: the employee's work is highlighted on the jobs page, with a toggle for their own
+   * tasks or everyone's, and a dropdown of employee names when a job is created. The parts that can
+   * fail silently are all in what the SERVER answers, because the browser only paints it:
+   *   • /api/staff must be readable by a staff account — the picker is on the job form that the
+   *     floor uses all day — and must not hand out the member admin payload (emails, roles);
+   *   • `assignee=me` must resolve against BOTH the member's name and their sign-in email, because
+   *     jobs.assigned_to is free text and a shop has been typing addresses into it;
+   *   • one person typed two ways must be ONE choice in the picker, and one board when picked;
+   *   • a shop with no login at all must still get a list, from the names on its board. */
+  {
+    const ownerJar = new Map(jar)
+    const cid = (await req('POST', '/api/contacts', { body: { name: 'Floor Crew Co', email: 'crew@e2e.test' } })).json?.id
+    r = await req('POST', '/api/members', { body: { name: 'Gate Floorhand', email: 'floorhand@e2e.test', password: 'FloorPass-123456', role: 'staff' } })
+    chk('an employee with a login can be added for the board', String(r.status), '^200$')
+    const floorId = r.json?.id
+
+    // Two jobs for that employee, typed two different ways, plus one for somebody else.
+    const mkJob = async (title, assigned_to) => {
+      const res = await req('POST', '/api/jobs', { body: { contact_id: cid, title, quantity: 24, assigned_to } })
+      return res.json?.id
+    }
+    const byName = await mkJob('Gate aprons', 'Gate Floorhand')
+    const byEmail = await mkJob('Gate hoodies', 'floorhand@e2e.test')
+    const other = await mkJob('Gate banners', 'Gate Temp')
+    chk('a job can be assigned to a name that is on no member record (free text stays free)', String(!!other), '^true$')
+
+    r = await req('GET', '/api/staff')
+    chk('the staff picker lists everyone who works here', String(r.json?.members?.some((m) => m.name === 'Gate Floorhand')), '^true$')
+    chk('…and nothing else about them', (r.json?.members || []).every((m) => Object.keys(m).sort().join(',') === 'id,name') ? 'only id and name' : JSON.stringify(r.json?.members?.[0]), '^only id and name$')
+
+    r = await req('GET', '/api/board')
+    chk('the board offers each person once, however their name was typed',
+      String((r.json?.assignees || []).filter((a) => /floorhand/i.test(a)).length), '^1$')
+
+    // As the employee.
+    await req('POST', '/api/auth/login', { body: { email: 'floorhand@e2e.test', password: 'FloorPass-123456' } })
+    const asFloor = { cookies: false, headers: { Cookie: cookieHeader() } }
+    r = await req('GET', '/api/staff', asFloor)
+    chk('a staff account can read the picker it fills in every day', String(r.status), '^200$')
+    chk('…and is told which of the names is them', String(r.json?.me?.id), `^${floorId}$`)
+    r = await req('GET', '/api/members', asFloor)
+    chk('…while the member admin screen is still manager-only', String(r.status), '^403$')
+
+    r = await req('GET', '/api/board?assignee=me', asFloor)
+    const shown = (r.json?.columns || []).flatMap((c) => c.jobs || []).map((j) => j.id).sort((a, b) => a - b)
+    chk('"my jobs" answers with both spellings of this person\'s work', String(JSON.stringify(shown)), `^\\[${[byName, byEmail].sort((a, b) => a - b).join(',')}\\]$`)
+    chk('…and the count the toggle shows', String(r.json?.mine), '^2$')
+    chk('…and the board keeps everyone else out of it', String(shown.includes(other)), '^false$')
+    chk('…while counts describe the filtered board, not the whole shop', String(r.json?.counts?.all), '^2$')
+    r = await req('GET', '/api/board', asFloor)
+    chk('the everyone view still says which of them are that person\'s', String(r.json?.mine), '^2$')
+    chk('…and no longer offers them their own name as a filter', String((r.json?.assignees || []).some((a) => /floorhand/i.test(a))), '^false$')
+
+    // A picker left on somebody who is not on the board: refused, not answered with an empty board.
+    r = await req('GET', '/api/board?assignee=Ghost%20Employee', asFloor)
+    chk('a stale assignee is refused rather than shown as an empty board', String(r.status), '^400$')
+    chk('…and says which name so the screen can drop it', String(r.json?.code), '^unknown_assignee$')
+
+    // The picker's names come from jobs still on a board, so the dropdown does not grow with every
+    // job the shop has ever closed.
+    const retire = await req('POST', '/api/jobs', { body: { contact_id: cid, title: 'Gate retiree', quantity: 1, assigned_to: 'Retired Hand' } })
+    const retireId = retire.json?.id
+    chk('a job for somebody who has left can still be created', String(!!retireId), '^true$')
+    r = await req('GET', '/api/staff')
+    chk('…and they are offered while the work is live', String((r.json?.known || []).includes('Retired Hand')), '^true$')
+    const fin = await req('PATCH', `/api/jobs/${retireId}/stage`, { body: { stage: 'complete' } })
+    chk('the job is completed', String(fin.status), '^200$')
+    r = await req('GET', '/api/staff')
+    chk('…and is no longer offered once it is off the board', String((r.json?.known || []).includes('Retired Hand')), '^false$')
+
+    // Back to the owner: the dropdown they see lists the people, including the one they just hired.
+    // (The owner keeps "Gate Floorhand" in their assignee filter, because it is not their own name;
+    // the employee did not, because to them it is "My jobs".)
+    jar.clear(); for (const [k, v] of ownerJar) jar.set(k, v)
+    r = await req('GET', '/api/staff')
+    chk('the owner\'s job form is offered the new employee by name', String((r.json?.members || []).some((m) => m.name === 'Gate Floorhand')), '^true$')
+    r = await req('GET', '/api/board')
+    chk('…and so is their assignee filter', String((r.json?.assignees || []).includes('Gate Floorhand')), '^true$')
+  }
+
   /* ---------- a malformed cookie must not lock the user out ----------
    * parseCookies ran decodeURIComponent on every cookie value, and that throws on a malformed
    * percent-escape. A cookie is attacker-controlled and this runs before the auth gate, so a
@@ -3047,6 +3128,37 @@ try {
     }
     chk('…and nothing was written to the Outbox claiming otherwise', String(await outboxLen()), `^${before}$`)
 
+    /* …and the same four sends on a shop that has switched email off, which is the other half of
+     * the feature and the reason the guard exists in this shape. Nothing is mailed, the customer's
+     * address is nobody's business, and each button still does its real job: the quote records that
+     * it went out, the invoice records the demand, the reminder records the chase, the pay link is
+     * built and handed back. Measured on the same phone-only customer, immediately after. */
+    await req('PUT', '/api/settings', { body: { send_email: 'log' } })
+    const beforeIds = new Set(((await req('GET', '/api/outbox')).json?.rows || []).map((x) => x.id))
+    const logged = []
+    for (const [what, path] of [
+      ['emailing the invoice', `/api/invoices/${nmInv}/send`],
+      ['chasing it', `/api/invoices/${nmInv}/nudge`],
+      ['following up the quote', `/api/estimates/${nmEst}/nudge`],
+      ['sending a payment link', `/api/invoices/${nmInv}/request-payment`],
+    ]) {
+      const out = await req('POST', path)
+      logged.push([what, out])
+      chk(`with email off, ${what} works for a customer with no address`, String(out.status), '^200$')
+      chk(`…and does not claim a delivery (${what})`, String(out.json?.delivered), '^false$')
+    }
+    chk('…the pay link is still built, which is what the shop needs to hand over',
+      String(/\/p\/pay\/\d+/.test(String(logged.at(-1)[1].json?.link))), '^true$')
+    // The rows ARE written — they are the shop's record of what it told the customer — but none of
+    // them is something anyone has to press Send on. A logged send that queued itself for sending
+    // would be mail the shop said it does not want, one click away.
+    const freshRows = ((await req('GET', '/api/outbox')).json?.rows || []).filter((x) => !beforeIds.has(x.id))
+    chk('…the four sends are recorded in the Outbox, as the shop’s own record', String(freshRows.length), '^4$')
+    chk('…all marked recorded, none of them a draft', String(freshRows.every((x) => x.via === 'recorded')), '^true$')
+    const needsIds = new Set(((await req('GET', '/api/outbox?needs=1')).json?.rows || []).map((x) => x.id))
+    chk('…and none of them is waiting for anyone to send it', String(freshRows.some((x) => needsIds.has(x.id))), '^false$')
+    await req('PUT', '/api/settings', { body: { send_email: 'email' } })
+
     // A customer default does not silently reroute an existing invoice. Review its recipients.
     await req('PUT', `/api/contacts/${noMailC}`, { body: { name: 'Phone Only Signs', email: 'phoneonly@e2e.test' } })
     chk('a new customer email does not override a saved blank document recipient',
@@ -3119,6 +3231,15 @@ try {
     await req('PUT', '/api/settings', { body: { slack_bot_token: '__CLEAR__' } })
     chk('…and erased deliberately, without a route per integration',
       String(((await req('GET', '/api/settings')).json?.settings || {}).slack_bot_token_set), '^false$')
+
+    /* The email switch is a setting like any other, so it has to be refused on a value that means
+     * nothing rather than coerced — a typo must not quietly turn a shop's customer mail back on. */
+    chk('an email switch value nobody defined is refused, not stored',
+      String((await req('PUT', '/api/settings', { body: { send_email: 'maybe' } })).status), '^400$')
+    chk('…and the shop is left on the setting it had',
+      String(((await req('GET', '/api/settings')).json?.settings || {}).send_email), '^email$')
+    chk('…while an empty save means the default, the way a cleared field reads',
+      String(((await req('PUT', '/api/settings', { body: { send_email: '' } })).json || {}).send_email), '^email$')
   }
 
   /* ---------- a rule that names no stage does not mail the customer at every stage ----------
@@ -6205,7 +6326,13 @@ try {
    *  · POST /api/estimates/:id/send flipped the quote to `sent` and wrote "Estimate EST-1001
    *    emailed to customer" for a contact with no address.
    *
-   * The guard already existed, with the message already written. These two just never called it. */
+   * The guard already existed, with the message already written. These two just never called it.
+   *
+   * LEFT AS IT IS, and now measured both ways: email is an OPTION. This block runs on a shop with
+   * email ON, where a missing address is still a refusal — that is the honesty rule, because Send
+   * on this shop really would mail. The next few checks flip the one setting and prove the walk-in
+   * with no address at all can be quoted, marked sent and given the link, which is what a shop
+   * that never emails needs. Both readings must keep working. */
   {
     const T12 = createE2eDirectory('nomail')
     const P12 = PORT + 17
@@ -6234,11 +6361,39 @@ try {
       const est = (await J('POST', '/api/estimates', {
         contact_id: walkIn.id, items: [{ description: 'Gildan 5000 Tee — Black', qty: 48, unit_price: 12, sizes: { M: 24, L: 24 } }],
       })).json
+      // Two answers, and the shop chooses which it gets. This one DOES email, so a missing address
+      // is still a refusal — a Send that would mail must not claim a delivery it cannot make.
       const sent = await J('POST', `/api/estimates/${est.id}/send`, {})
-      chk('sending an estimate to a customer with no email is refused', String(sent.status), '^400$')
+      chk('with email ON, sending to a customer with no address is refused', String(sent.status), '^400$')
       chk('…by name, so the shop knows what to fix', JSON.stringify(sent.json), 'no_email')
+      chk('…and the refusal names the setting that makes it optional', String(sent.json?.error), 'Log only')
       const after = (await J('GET', `/api/estimates/${est.id}`)).json
       chk('…and the quote is not left claiming it was sent', String(after?.status), '^(draft|new)$')
+
+      /* ---------- the same walk-in, on a shop that does not email at all ----------
+       * What a shop with no mail server actually needs from this product: press Send, the quote is
+       * marked sent, the customer link is on screen to text or print. One setting, and every send
+       * in the shop follows it — the estimate, the invoice, the reminders, the proof. */
+      const switched = await J('PUT', '/api/settings', { send_email: 'log' })
+      chk('the shop can switch customer email off', String(switched.status), '^200$')
+      chk('…and the setting reads back', String(switched.json?.send_email), '^log$')
+      chk('…and the API tells a screen what Send will do', String((await J('GET', '/api/notify/status')).json?.send_email), '^log$')
+
+      const sentMarked = await J('POST', `/api/estimates/${est.id}/send`, {})
+      chk('with email off, the SAME estimate sends with no address on file', String(sentMarked.status), '^200$')
+      chk('…it does not claim a delivery', String(sentMarked.json?.delivered), '^false$')
+      chk('…and it hands over the link instead', String(/^\/p\/estimate\/\d+/.test(String(sentMarked.json?.share_url))), '^true$')
+      const marked = (await J('GET', `/api/estimates/${est.id}`)).json
+      chk('…the quote is marked sent, which is the whole point', String(marked?.status), '^sent$')
+      chk('…with the date it went out', String(!!marked?.sent_at), '^true$')
+
+      // …and back on, because a shop that later wires SMTP must get its real behaviour back.
+      await J('PUT', '/api/settings', { send_email: 'email' })
+      const est2 = (await J('POST', '/api/estimates', {
+        contact_id: walkIn.id, items: [{ description: 'Gildan 5000 Tee — Black', qty: 48, unit_price: 12, sizes: { M: 24, L: 24 } }],
+      })).json
+      chk('switching email back on restores the refusal on a new quote',
+        String((await J('POST', `/api/estimates/${est2.id}/send`, {})).status), '^400$')
 
       // The proof path — the one that also parks the job in an approval-gated stage.
       const job = (await J('POST', '/api/jobs', { contact_id: walkIn.id, title: 'Wanda tees', garment: 'Gildan 5000 Tee — Black', sizes: { M: 24, L: 24 } })).json

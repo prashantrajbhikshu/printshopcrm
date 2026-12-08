@@ -1,4 +1,4 @@
-import { api, $, $$, esc, icon, money, setPage, on, go, toast, announce, empty, confirmModal, promptModal, guardLeave, onOnce } from '../core.js'
+import { api, $, $$, esc, icon, money, setPage, on, go, toast, announce, empty, confirmModal, promptModal, guardLeave, onOnce, shopSymbol } from '../core.js'
 import { importContacts, importOrders } from './contacts.js'
 
 /**
@@ -84,7 +84,7 @@ async function liteOnboarding() {
       </div>
       <div class="field" style="margin-top:14px"><label>Shop name</label><input class="input" id="lo-shop" value="${esc(s.shop_name || '')}" placeholder="Your Print Shop"></div>
       <div class="grid2" style="margin-top:12px">
-        <div class="field"><label>Your hourly rate ($/hr)</label><input class="input" id="lo-rate" type="number" min="0" value="${esc(s.shop_hourly_rate ?? 75)}"></div>
+        <div class="field"><label>Your hourly rate (${esc(shopSymbol())}/hr)</label><input class="input" id="lo-rate" type="number" min="0" value="${esc(s.shop_hourly_rate ?? 75)}"></div>
         <div class="field"><label>Sales tax (%)</label><input class="input" id="lo-tax" type="number" step="0.001" min="0" value="${esc(s.tax_rate ?? 0)}"></div>
       </div>
       <div class="wrap-row" style="margin-top:22px;justify-content:flex-end;gap:10px">
@@ -240,7 +240,7 @@ function panel(key) {
       <div class="grid2">${f('shop_name', 'Shop name', s.shop_name)}${f('shop_email', 'Email', s.shop_email, { type: 'email' })}</div>
       <div class="grid2">${f('shop_phone', 'Phone', s.shop_phone)}${f('tax_rate', 'Sales tax (%)', s.tax_rate, { type: 'number' })}</div>
       ${f('shop_address', 'Address', s.shop_address, { hint: 'Shown on estimate & invoice PDFs.' })}
-      ${f('shop_hourly_rate', 'Shop rate ($/hr)', s.shop_hourly_rate, { type: 'number', hint: 'Wages + rent + equipment ÷ productive hours.' })}
+      ${f('shop_hourly_rate', `Shop rate (${shopSymbol()}/hr)`, s.shop_hourly_rate, { type: 'number', hint: 'Wages + rent + equipment ÷ productive hours.' })}
       <details class="disc"><summary>Fine-tune costing — utilization ${esc(String(s.utilization_pct ?? 30))}% · spoilage ${esc(String(s.spoilage_pct ?? 2))}% · target margin ${esc(String(s.target_margin_pct ?? 45))}%</summary>
         <div class="disc-b">
           <p class="ob-hint" style="margin:0 0 4px">These already work at the shown defaults. They sharpen what the quote tool calls a job's real margin — <strong>utilization</strong> is the one shops get wrong: presses only actually print 24–33% of the clock.</p>
@@ -262,9 +262,9 @@ function panel(key) {
     return `<div class="ob-head"><h2>⊞ Pricing rules & blank markup</h2>
         <p>Your rules. <strong>Blank markup</strong> is what you multiply garment cost by; the <strong>per-service multipliers</strong> set what embroidery, DTF, vinyl, etc. cost relative to a screen-print base. Everything's tunable later, and the price is always an editable field on a quote.</p></div>
       <div id="ob-form" class="ob-form">
-        <div class="grid2">${f('default_markup', 'Blank markup (×)', s.default_markup, { type: 'number', hint: 'e.g. 2.0 doubles garment cost.' })}${f('screen_fee', 'Screen fee ($)', s.screen_fee, { type: 'number', hint: 'Charged per screen/color.' })}</div>
+        <div class="grid2">${f('default_markup', 'Blank markup (×)', s.default_markup, { type: 'number', hint: 'e.g. 2.0 doubles garment cost.' })}${f('screen_fee', `Screen fee (${shopSymbol()})`, s.screen_fee, { type: 'number', hint: 'Charged per screen/color.' })}</div>
         <div class="ob-svc"><div class="ob-svc-h">Per-service pricing (multiplier vs. screen print)</div>${rows}</div>
-        <div class="grid2">${f('dtf_price_per_inch', 'DTF price / inch ($)', s.dtf_price_per_inch, { type: 'number' })}${f('dtf_min_charge', 'DTF minimum ($)', s.dtf_min_charge, { type: 'number' })}</div>
+        <div class="grid2">${f('dtf_price_per_inch', `DTF price / inch (${shopSymbol()})`, s.dtf_price_per_inch, { type: 'number' })}${f('dtf_min_charge', `DTF minimum (${shopSymbol()})`, s.dtf_min_charge, { type: 'number' })}</div>
       </div>${foot()}`
   }
 

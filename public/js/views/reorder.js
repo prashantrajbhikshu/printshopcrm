@@ -85,8 +85,9 @@ function render(d) {
     t.disabled = true; t.textContent = 'Sending…'
     try {
       const r = await api.post(`/api/reorders/${t.dataset.nudge}/nudge`)
-      toast(r.delivered ? 'Reorder nudge sent' : 'Drafted to Outbox (Manual mode)')
-      const c = t.closest('.ro-card'); if (c) { c.style.opacity = '.5'; t.textContent = r.delivered ? 'Sent ✓' : 'Drafted ✓' }
+      const logOnly = r.send_email === 'log'
+      toast(r.delivered ? 'Reorder nudge sent' : logOnly ? 'Marked sent — nothing emailed' : 'Drafted to Outbox (Manual mode)')
+      const c = t.closest('.ro-card'); if (c) { c.style.opacity = '.5'; t.textContent = r.delivered ? 'Sent ✓' : logOnly ? 'Marked sent ✓' : 'Drafted ✓' }
     } catch (e) { toast(e.message, true); t.disabled = false; t.textContent = 'Send nudge' }
   })
   on($('#ro-body'), '[data-snooze]', async (_e, t) => {

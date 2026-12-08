@@ -470,6 +470,20 @@ body.dragging { cursor: grabbing; user-select: none; }
 .jcard .due.late { color: var(--red); font-weight: 600; }
 .jcard.rush { border-left: 2px solid var(--red); }
 .jcard .rushb { position: absolute; top: 9px; right: 9px; font-size: var(--fs-3xs); font-weight: 700; color: var(--red); letter-spacing: .5px; }
+/* ---------- "this one is yours" ----------
+   A staff member opening the Jobs board needs to find their own work in a wall of cards. The card
+   keeps its stage colour and gains an accent edge, a tint and a chip: colour alone would fail for
+   someone who cannot see the difference, so the word "YOUR JOB" carries the meaning and the accent
+   only reinforces it. The footer name reads "You" instead of repeating their own name back at them. */
+.jcard.mine { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); background: color-mix(in srgb, var(--accent) 7%, var(--panel)); }
+.jcard.mine::after { content: ''; position: absolute; inset: 0 auto 0 0; width: 3px; border-radius: var(--r-md) 0 0 var(--r-md); background: var(--accent); }
+.jcard.mine:hover { border-color: var(--accent); }
+.jcard .mineb { font-size: var(--fs-3xs); font-weight: 700; color: var(--accent); letter-spacing: .5px; margin-bottom: var(--sp-2); }
+.jassign.own { color: var(--accent); font-weight: 700; }
+.jassign.none { color: var(--txt-3); opacity: .75; text-transform: none; letter-spacing: 0; }
+/* The two-way switch sits before the filter chips: who, then what. It is visually joined so it reads
+   as one control rather than two more chips in the row. */
+.boardbar .tabs.mine button.on { background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--txt); }
 
 /* ---------- modal ---------- */
 

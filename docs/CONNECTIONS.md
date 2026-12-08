@@ -2,6 +2,17 @@
 
 Open **Setup & connections** from the sidebar. Every core workflow works without an AI model or model API key. Staff can work from Today; owners and managers connect services.
 
+## Email is optional
+
+**Settings → Customer documents → Sending customer documents** decides what every Send button does. Nothing in the product requires a customer email address; this is the only switch that decides whether one is used.
+
+- **Log only — mark it sent, copy the link** (what most shops that invoice over the counter want). Pressing Send on an estimate, invoice, proof, mockup, follow-up, payment link, reorder nudge or tracking notice does everything except send: the document moves to `sent`, the timeline records it, the message is written into the Outbox marked *recorded — email off*, and the customer's link is on screen to copy, text or print. No customer needs an address, and nothing is ever handed to a mail server.
+- **Email it to the customer** (the default, and what the app has always done). Send emails the address saved on the document. If there is no address, the send is refused with a `no_email` code and a message naming this setting — the app will not claim a delivery it did not make.
+
+Automations follow the same switch: with email off, an "email the customer" step records the message in the Outbox and logs what it did, instead of skipping the rule for want of an address. The Outbox's *Send* button is the one control that means "mail this one now", so it answers `email_off` rather than trying.
+
+The value is stored as the `send_email` setting (`email` | `log`), so it travels with a backup and can be set by `PUT /api/settings`.
+
 ## Email on your domain
 
 Use the email wizard to choose Google Workspace or enter your mailbox provider’s SMTP settings. Enter an authorized From address and supported SMTP/app password. Google presets fill the server, port and TLS settings; other providers use the advanced server section. Save and send a test to your own shop or sign-in email. Saving credentials alone does not verify delivery.

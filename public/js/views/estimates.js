@@ -959,7 +959,8 @@ export async function estimateDetailView(id) {
         t.disabled = true; t.textContent = 'Sending…'
         try {
           const r = await api.post(`/api/mockups/${t.dataset.mksend}/send`, {})
-          toast(r.email_live && r.emailed_to ? `Sent to ${r.emailed_to}` : 'Marked sent. Copy the link and send it yourself')
+          toast(r.delivered !== undefined ? (r.delivered ? `Sent to ${r.emailed_to}` : 'Marked sent. Copy the approval link and send it yourself')
+            : r.email_live && r.emailed_to ? `Sent to ${r.emailed_to}` : 'Marked sent. Copy the link and send it yourself')
           estimateDetailView(id)
         } catch (ex) { toast(ex.message, true); t.disabled = false; t.textContent = 'Send for approval' }
       })
@@ -975,8 +976,11 @@ export async function estimateDetailView(id) {
   bindRecipientEditor(e,'estimate',()=>estimateDetailView(id))
   onceClick($('#send'), 'Sending…', async () => {
     const r = await api.post(`/api/estimates/${id}/send`,{recipient_revision:e.recipient_revision})
-    // Tell the truth: with no email connected, nothing was sent, so the shop hands over the link.
-    toast(r.email_live && r.emailed_to ? `Emailed to ${r.emailed_to}` : 'Marked sent. No email connected yet, copy the customer link to send it')
+    // Tell the truth: when nothing was mailed the shop hands over the link. `delivered` is the
+    // server's own answer, so this reads the same whether email is off in Settings or simply not
+    // connected yet.
+    toast(r.delivered !== undefined ? (r.delivered ? `Emailed to ${r.emailed_to}` : 'Marked sent. Copy the customer link to send it yourself')
+      : r.email_live && r.emailed_to ? `Emailed to ${r.emailed_to}` : 'Marked sent. Copy the customer link to send it yourself')
     estimateDetailView(id)
   })
   $('#approve')?.addEventListener('click', async () => {

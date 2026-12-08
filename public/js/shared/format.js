@@ -86,6 +86,28 @@ export const CURRENCY_DEFAULT_LOCALE = { NPR: 'en-IN' }
  */
 export const CURRENCY_LOCALE_LABEL = { NPR: 'Nepal — Rs, lakh grouping' }
 
+/**
+ * "Nepalese Rupees (NPR)" — the currency's name, then its ISO code.
+ *
+ * The picker listed `NPR — Rs 1,234.50` and nothing else, so the thirty-second row in a box that
+ * scrolls four rows at a time had no word in it that a person looking for Nepal would scan for,
+ * and a native <select> matches type-ahead on the text an option STARTS with. Name first makes the
+ * list findable by "nep", "pound" or "euro" as well as by code, and the codes are still all there.
+ * Falls back to the bare code where Intl.DisplayNames does not exist (any current browser has it).
+ */
+let CURRENCY_NAMES = null
+function currencyName(code) {
+  if (CURRENCY_NAMES === null) {
+    try { const d = new Intl.DisplayNames('en', { type: 'currency' }); CURRENCY_NAMES = (c) => String(d.of(c) || '') } catch { CURRENCY_NAMES = () => '' }
+  }
+  return CURRENCY_NAMES(code)
+}
+/** The row text for a currency in the Settings picker: "Nepalese Rupees (NPR)" or just "NPR". */
+export function currencyLabel(code) {
+  const name = currencyName(code)
+  return name && name !== code ? `${name} (${code})` : code
+}
+
 /** Currencies whose default display is the short local sign ("Rs") rather than the ISO code. */
 const NARROW_SYMBOL = new Set(['NPR'])
 
@@ -127,7 +149,11 @@ export const LOCALE_CHOICES = [
   // Nepali money is written "Rs 1,23,456.78" with lakh grouping on screen and in PDFs. The
   // `u-nu-latn` numbering system is deliberate: without it Intl prints Devanagari digits
   // (१,२३,४५६), which the PDF font cannot draw and no quantity column beside it uses.
-  ['ne-NP-u-nu-latn', 'नेपाली (Nepal)'],
+  //
+  // Labelled in Latin script, and first: a native <select> jumps to an option by the TEXT IT
+  // STARTS WITH, so a row beginning "नेपाली" is unreachable to anyone typing "nep" — which is
+  // everyone looking for it in an English screen.
+  ['ne-NP-u-nu-latn', 'Nepali (Nepal)'],
   ['en-ZA', 'English (South Africa)'],
   ['en-SG', 'English (Singapore)'],
 ]

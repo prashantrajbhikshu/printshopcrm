@@ -8,12 +8,28 @@ import { customerPicker } from '../shared/customer-picker.js'
  */
 export async function doJobView() {
   setPage('Start a job', '', '<a href="#/">Home</a> /')
+  // Who works here. Not awaited: this is an intake form on a phone on the shop floor, and the first
+  // step ("who is it for") does not depend on the staff list at all. So the form paints first and
+  // the optional assignee select appears when the answer does — a slow or failed read costs the
+  // optional step, never the form.
+  //
+  // The select starts on unassigned, even for the person filling it in. Starting on "yourself"
+  // reads as a suggestion and is easy to skip past, and whoever takes the order on the phone is
+  // usually not whoever runs the press — their board would fill with other people's work, and the
+  // "your job" mark on that board would say a job is theirs when it is not.
+  const staffLater = api.get('/api/staff').catch(() => ({ members: [] }))
   $('#view').innerHTML = `<div class="guide">
     <ol class="guide-steps" aria-label="Steps"><li class="on" aria-current="step" id="dj-s1"><span class="gs-n">1</span>Who is it for?</li><li id="dj-s2"><span class="gs-n">2</span>What and when?</li></ol>
     <section class="guide-card" style="max-width:760px" id="dj-body"></section>
   </div>`
   const body = $('#dj-body')
-  const ask = (c) => {
+  const ask = async (c) => {
+    // The picker does not need the staff list, but the optional assignee select does — so it is
+    // awaited HERE, behind "who is it for", where the customer has already been chosen and the
+    // wait is invisible. On a fast network it has long since resolved.
+    const staff = await staffLater
+    const members = staff?.members || []
+    const me = staff?.me || null
     $('#dj-s1').className = 'done'; $('#dj-s1').removeAttribute('aria-current'); $('#dj-s1 .gs-n').textContent = '✓'
     $('#dj-s2').className = 'on'; $('#dj-s2').setAttribute('aria-current', 'step')
     const due = new Date(); due.setDate(due.getDate() + 14)
@@ -25,6 +41,12 @@ export async function doJobView() {
         <div class="field"><label for="dj-garment">Item (optional)</label><input class="input" id="dj-garment" autocomplete="off" placeholder="Gildan 5000 Black"></div>
         <div class="field"><label for="dj-due">Due date</label><input class="input" id="dj-due" type="date" value="${localDay(due)}"></div>
       </div>
+      ${members.length ? `<div class="field"><label for="dj-assigned">Who is doing it? <span class="dim" style="font-weight:400">(optional)</span></label>
+        <select class="input" id="dj-assigned" name="assigned_to">
+          <option value="">Anybody — leave it unassigned</option>
+          ${members.map((m) => `<option value="${esc(m.name)}">${esc(m.name)}${me && m.id === me.id ? ' (you)' : ''}</option>`).join('')}
+        </select>
+        <div class="dim" style="font-size:11.5px;margin-top:4px">They get it on their board, highlighted, and under “My jobs”.</div></div>` : ''}
       <div class="field"><label for="dj-notes">Notes for the shop (optional)</label><textarea class="input" id="dj-notes" rows="3" placeholder="Sizes, ink colors, where it prints…"></textarea></div>
       <button class="btn primary big" type="submit" id="dj-go">Put it on the board →</button>
     </form>`
@@ -36,7 +58,7 @@ export async function doJobView() {
       if (!title) { toast('Give the job a short name', true); $('#dj-title').focus(); return }
       const btn = $('#dj-go'); btn.disabled = true; btn.textContent = 'Starting…'
       try {
-        const job = await api.post('/api/jobs', { contact_id: c.id, title, garment: $('#dj-garment').value.trim(), due_date: $('#dj-due').value || null, notes: $('#dj-notes').value.trim() })
+        const job = await api.post('/api/jobs', { contact_id: c.id, title, garment: $('#dj-garment').value.trim(), due_date: $('#dj-due').value || null, notes: $('#dj-notes').value.trim(), assigned_to: $('#dj-assigned')?.value || '' })
         toast(`${job.job_number} is on the board`)
         go(`/jobs/${job.id}`)
       } catch (err) { toast(err.message, true); btn.disabled = false; btn.textContent = 'Put it on the board →' }

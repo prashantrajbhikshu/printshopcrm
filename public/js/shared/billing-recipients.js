@@ -16,10 +16,14 @@ export function recipientsPanel(doc,type,canEdit) {
   let s;try{s=JSON.parse(doc.recipient_snapshot)}catch{s={}}
   // Collapsed and below the document: who gets the email is admin detail, and it used to open
   // every estimate and invoice — the first phone screen — ahead of the lines and the total.
-  const billing = s?.billing_mode==='none' ? 'no invoice emails' : (s?.billing_email || s?.buyer_email || 'no email saved')
+  // "No email saved" reads as a problem to fix, and for a shop that logs sends rather than emailing
+  // it is a normal state — so say which it is, from the one switch that decides.
+  const logOnly = window.__sendEmail === 'log'
+  const none = logOnly ? 'not emailed — link only' : 'no email saved'
+  const billing = s?.billing_mode==='none' ? (logOnly ? 'not emailed — link only' : 'no invoice emails') : (s?.billing_email || s?.buyer_email || none)
   return `<details class="card" id="document-recipients" style="margin-top:var(--sp-6)"><summary class="card-h fold-sum"><h3>Delivery contacts</h3><span class="dim" style="font-size:12px;margin-left:8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(billing)}</span></summary><div class="card-b">
-    <p><strong>Buyer / quote approval:</strong> ${esc(s?.buyer_name || '—')} · ${esc(s?.buyer_email || 'No email saved')}</p>
-    <p><strong>Invoice emails:</strong> ${s?.billing_mode==='none'?'Disabled':`${esc(s?.billing_name || '—')} · ${esc(s?.billing_email || 'No email saved')}`}</p>
+    <p><strong>Buyer / quote approval:</strong> ${esc(s?.buyer_name || '—')} · ${esc(s?.buyer_email || (logOnly ? 'Not emailed — you hand over the link' : 'No email saved'))}</p>
+    <p><strong>Invoice emails:</strong> ${s?.billing_mode==='none'?(logOnly ? 'Not emailed — you hand over the pay link' : 'Disabled'):`${esc(s?.billing_name || '—')} · ${esc(s?.billing_email || (logOnly ? 'Not emailed — you hand over the link' : 'No email saved'))}`}</p>
     <p class="dim">${type==='invoice'?'Invoice, payment-link and reminder emails use the saved billing contact.':'Quote emails use the saved buyer. An invoice inherits these delivery contacts.'} Customer default changes apply to new documents.</p>
     ${doc.recipient_source==='legacy_migration'?'<p class="dim">Saved from the customer details known at upgrade; earlier exact recipients are unknown.</p>':''}
     ${canEdit?'<button class="btn ghost sm" id="edit-recipients">Edit recipients</button>':''}</div></details>`

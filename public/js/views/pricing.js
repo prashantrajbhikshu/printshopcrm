@@ -1,4 +1,4 @@
-import { api, $, $$, esc, money, setPage, toast, on, go, modal, closeModal, onOnce, announce, confirmModal, guardLeave } from '../core.js'
+import { api, $, $$, esc, money, setPage, toast, on, go, modal, closeModal, onOnce, announce, confirmModal, guardLeave, shopSymbol } from '../core.js'
 
 /* Pricing Matrix + margin-floor guard — the shop's whole price grid, generated from its own
    costing inputs, with the real margin of every cell and a hard flag on anything that loses money. */
@@ -65,15 +65,15 @@ function serviceCard(s) {
     <div class="card-b">
       <p class="dim" style="font-size:12px;margin-bottom:12px">${esc(AXIS_HELP[s.axis] || '')} Prices below are per piece at 48 pieces; bigger runs get the quantity break automatically.</p>
       <div class="grid2">
-        <div class="field"><label>Base rate ($/piece)</label>
+        <div class="field"><label>Base rate (${esc(shopSymbol())}/piece)</label>
           <input class="input" data-f="base" type="number" step="0.01" value="${n(s.base)}"></div>
-        <div class="field"><label>${s.axis === 'stitches' ? 'Per 1,000 stitches ($)' : s.axis === 'area' ? 'Per sq inch ($)' : s.axis === 'colors' ? 'Each extra color ($)' : 'Per extra unit ($)'}</label>
+        <div class="field"><label>${s.axis === 'stitches' ? `Per 1,000 stitches (${esc(shopSymbol())})` : s.axis === 'area' ? `Per sq inch (${esc(shopSymbol())})` : s.axis === 'colors' ? `Each extra color (${esc(shopSymbol())})` : `Per extra unit (${esc(shopSymbol())})`}</label>
           <input class="input" data-f="perUnit" type="number" step="0.01" value="${n(s.perUnit)}"></div>
       </div>
       <div class="grid2">
-        <div class="field"><label>Minimum per piece ($)</label>
+        <div class="field"><label>Minimum per piece (${esc(shopSymbol())})</label>
           <input class="input" data-f="minPerPiece" type="number" step="0.01" value="${n(s.minPerPiece)}"></div>
-        <div class="field"><label>Setup fee ($)</label>
+        <div class="field"><label>Setup fee (${esc(shopSymbol())})</label>
           <input class="input" data-f="setupFee" type="number" step="0.01" value="${n(su.fee)}"></div>
       </div>
       <div class="grid2">
@@ -117,8 +117,8 @@ function renderBook(b) {
           </select></div>
         </div>
         <div class="grid2">
-          <div class="field"><label>Base rate ($/piece)</label><input class="input" id="pb-new-base" type="number" step="0.01" value="5.00"></div>
-          <div class="field"><label>Setup fee ($)</label><input class="input" id="pb-new-fee" type="number" step="0.01" value="0"></div>
+          <div class="field"><label>Base rate (${esc(shopSymbol())}/piece)</label><input class="input" id="pb-new-base" type="number" step="0.01" value="5.00"></div>
+          <div class="field"><label>Setup fee (${esc(shopSymbol())})</label><input class="input" id="pb-new-fee" type="number" step="0.01" value="0"></div>
         </div>
         <button class="btn sm" id="pb-add" type="button">Add service</button>
       </div></div>
@@ -400,16 +400,19 @@ function wireTabs() {
  */
 function renderChart(m) {
   const emb = m.kind === 'embroidery'
+  // The shop's own sign, so an estimator in Kathmandu prices a blank in rupees. A label only: the
+  // number a shop types here is already in its own currency everywhere else in the product.
+  const sym = esc(shopSymbol())
   const cols = emb ? m.stitchCounts.map((s) => `${(s / 1000).toLocaleString()}k`) : m.sizes.map((z) => z.label)
   const controls = emb
-    ? [num('garment', 'Blank cost $', 'per piece'), num('markup', 'Markup ×', 'on the blank'),
-       num('rate_1k', 'Per 1,000 stitches $', 'your stitch rate', '0.05'),
-       num('min_charge', 'Minimum $', 'per piece floor', '0.5'),
-       num('digitizing', 'Digitizing $', 'one-time setup', '1')]
-    : [num('garment', 'Blank cost $', 'per piece'), num('markup', 'Markup ×', 'on the blank'),
-       num('per_sq_in', 'Price / sq inch $', 'printed film', '0.005'),
-       num('press_fee', 'Pressing $', 'per piece labor', '0.25'),
-       num('min_charge', 'Minimum $', 'per piece floor', '0.5')]
+    ? [num('garment', `Blank cost ${sym}`, 'per piece'), num('markup', 'Markup ×', 'on the blank'),
+       num('rate_1k', `Per 1,000 stitches ${sym}`, 'your stitch rate', '0.05'),
+       num('min_charge', `Minimum ${sym}`, 'per piece floor', '0.5'),
+       num('digitizing', `Digitizing ${sym}`, 'one-time setup', '1')]
+    : [num('garment', `Blank cost ${sym}`, 'per piece'), num('markup', 'Markup ×', 'on the blank'),
+       num('per_sq_in', `Price / sq inch ${sym}`, 'printed film', '0.005'),
+       num('press_fee', `Pressing ${sym}`, 'per piece labor', '0.25'),
+       num('min_charge', `Minimum ${sym}`, 'per piece floor', '0.5')]
 
   $('#view').innerHTML = `<div class="stack" style="max-width:1040px">
     ${chartTabs()}
@@ -478,11 +481,11 @@ function render(matrix, defaults) {
           <div class="pm-input"><label>Decoration</label>
             <select class="input" name="deco">${DECOS.map((d) => `<option ${state.deco === d ? 'selected' : ''}>${d}</option>`).join('')}</select>
             <div class="pm-hint">changes cost basis</div></div>
-          ${num('garment', 'Blank cost $', 'per piece')}
+          ${num('garment', `Blank cost ${esc(shopSymbol())}`, 'per piece')}
           ${num('markup', 'Markup ×', 'on the blank')}
-          ${num('rate', 'Shop rate $/hr', 'loaded')}
+          ${num('rate', `Shop rate ${esc(shopSymbol())}/hr`, 'loaded')}
           ${num('util', 'Utilization %', 'press-on time', '1')}
-          ${num('screen_fee', 'Screen fee $', 'per color', '1')}
+          ${num('screen_fee', `Screen fee ${esc(shopSymbol())}`, 'per color', '1')}
           ${num('target', 'Margin floor %', 'flag below', '1')}
         </div>
       </div>

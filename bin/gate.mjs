@@ -1519,7 +1519,10 @@ await t('the two Follow-ups buttons obey the same switch the automation engine d
     const i = src.indexOf(route)
     assert.ok(i > 0, `${route} should still be there`)
     const body = src.slice(i, src.indexOf('\n}))', i))
-    assert.match(body, /const deliver = s\.mode_followups !== 'manual'/, `${what} ignores the shop's Manual follow-up mode`)
+    // Two switches decide whether mail leaves: the shop's Manual follow-up mode AND the one
+    // setting that says whether this shop emails at all (Settings → Customer documents). A route
+    // that reads only the first mails a customer on a log-only shop.
+    assert.match(body, /const deliver = emailMode\(s\) && s\.mode_followups !== 'manual'/, `${what} ignores the shop's Manual follow-up mode`)
     assert.match(body, /vars: \{[^}]*\},(?: origin: publicOrigin\(req\),)? deliver \}\)/, `${what} computes deliver and then does not pass it`)
     assert.match(body, /delivered: deliver/, `${what} must tell the screen which of the two things happened`)
     assert.match(body, /\$\{deliver \? '(?:sent|queued)' : 'drafted'\}/, '…and the customer timeline must distinguish a delivery request from an unsent draft')
@@ -1532,12 +1535,19 @@ await t('…and the button asks first, and reports what actually happened', asyn
   const root = join(dirname(fileURLToPath(import.meta.url)), '..')
   const fu = readFileSync(join(root, 'public/js/views/followups.js'), 'utf8')
   assert.match(fu, /confirmModal\(title,/, 'both buttons mail a live customer with no confirm and no undo')
+  // …on a shop that emails. Where it logs sends and hands over the link, the stock copy would be a
+  // lie in the opposite direction — warning about mail that is not going anywhere.
   assert.match(fu, /There is no way to unsend it/, '…and the copy has to say so')
+  assert.match(fu, /confirmModal\(title, emailOff\s*\n\s*\? `This records the [^`]*Nothing is emailed/, '…while a log-only shop is told what will really happen')
   // The un-awaited post is the half that made the toast a lie.
   assert.doesNotMatch(fu, /await api\.post\(`\/api\/estimates\/\$\{t\.dataset\.nudgeEst\}\/nudge`\)\n\s*toast\('Follow-up sent/,
     'a rejected send became an unhandled rejection while the toast said it had gone')
   assert.match(fu, /catch \(err\) \{ toast\(err\.message, true\); t\.disabled = false \}/, 'a failure has to be shown and the button given back')
-  assert.match(fu, /r\.delivered === false \? `Drafted to the Outbox/, 'in Manual mode the toast must not claim a send')
+  assert.match(fu, /r\.delivered === false/, 'in Manual mode the toast must not claim a send')
+  // Three outcomes now, and the toast has to distinguish them: emailed, a draft waiting for a
+  // person, and a log-only send nothing will ever mail. Each gets its own words.
+  assert.match(fu, /Drafted to the Outbox — \$\{verb\} are on Manual/, '…nor may a draft be reported as a send')
+  assert.match(fu, /Marked sent for \$\{who\} — nothing emailed/, '…and a log-only send must say nothing was emailed')
 })
 
 section('receptionist: one long message cannot become an unbounded prompt, forever')
@@ -16049,6 +16059,11 @@ section('money is written in the shop\'s own currency')
     // A shop that has ALREADY chosen a locale keeps it: NPR in en-US is "Rs 123,456.78" — the sign,
     // Western grouping — and NPR in ne-NP is Nepali in Devanagari on screen, Latin digits on paper.
     assert.equal(sp(F.moneyFormatter({ currency: 'NPR', locale: 'en-US' }).money(123456.78)), 'Rs 123,456.78')
+    // Findable by name, not only by ISO code: a native <select> scrolls four rows at a time and its
+    // type-ahead matches the START of an option, so the row has to begin with the country/currency.
+    assert.equal(F.currencyLabel('NPR'), 'Nepalese Rupee (NPR)')
+    assert.ok(F.currencyLabel('USD').startsWith('US Dollar'), 'every row keeps its code and gains a name')
+    assert.ok(F.LOCALE_CHOICES.find(([t]) => t === 'ne-NP-u-nu-latn')[1].startsWith('Nepal'), '"nep" reaches the format row')
     assert.ok(F.moneyFormatter({ currency: 'NPR', locale: 'ne-NP' }).money(1).includes('\u0967'), 'ne-NP itself is still Devanagari on screen')
   })
 
@@ -16130,9 +16145,236 @@ section('money is written in the shop\'s own currency')
       readFileSync(f, 'utf8').split('\n').forEach((line, i) => {
         if (/^\s*(\/\/|\*|\/\*)/.test(line)) return
         if (/\$\$\{|['"]\$['"]\s*\+|toLocaleString\(['"]en-US['"]|toLocaleDateString\(['"]en-US['"]/.test(line)) offenders.push(`${rel}:${i + 1}: ${line.trim().slice(0, 90)}`)
+        // A label that spells the sign itself — "Shop rate ($/hr)", "Blank cost $", "Setup fee ($)" —
+        // is the same bug in a quieter form: every shop, whatever it invoices in, was shown dollars on
+        // the screens that set its rates (Settings → Costing, the setup wizard, the price calculator,
+        // the pipeline). The sign comes from shopSymbol(); this pattern is what those labels look
+        // like, and it has no false positives across this tree (a route ends `$/` inside a regex, not
+        // after `(` or a space, and `$${` is an interpolation).
+        else if (/\(\$\)|\(\$\/|\s\$\/|\s\$['\`]/.test(line)) offenders.push(`${rel}:${i + 1}: a literal currency sign in a label: ${line.trim().slice(0, 80)}`)
       })
     }
-    assert.deepEqual(offenders, [], `format money through money()/shopFormat(), never with a literal sign:\n      ${offenders.join('\n      ')}`)
+    assert.deepEqual(offenders, [], `format money through money()/shopFormat(), and put the shop's sign on a rate label with shopSymbol(), never with a literal $:\n      ${offenders.join('\n      ')}`)
+    // Sanity: the scan still reads the files, and the rule it enforces is the one that was needed.
+    assert.ok(files.length > 40, 'the scan found the application tree')
+    assert.ok(/<label[^>]*>[^<]*\(\$\/hr\)/.test(`      ${'<div class="field"><label>Shop rate ($/hr)</label>'} `), 'and the pattern still catches the label this fixed')
+  })
+}
+
+/* ---------- email is an option, and every send agrees about it ----------
+ * The complaint: "I will not actually send it to the customer. I just need it to change the status
+ * to sent as a mark — turn off everything with email actions, make it an option rather than a
+ * must-have." That is ONE setting (Settings → Customer documents → `send_email`), and the way it
+ * fails is not a crash: it is a route that was written before the setting existed and still calls
+ * queueEmail with its default `deliver: true`. That route mails a customer on a shop that has
+ * switched email off, and nothing anywhere says so.
+ *
+ * Two static rules, because a run-time test only covers the routes it happens to call:
+ *   1. every route whose body queues a customer email passes `deliver` explicitly, and it reads
+ *      the shop's switch;
+ *   2. no screen invents the outcome from SMTP being configured — the server answers `delivered`,
+ *      and a log-only shop is a different answer from a shop with no mail server yet. */
+section('email is an option: no send path can mail a shop that switched it off')
+{
+  const { readFileSync } = await import('node:fs')
+  const { join, dirname } = await import('node:path')
+  const { fileURLToPath } = await import('node:url')
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..')
+  const src = readFileSync(join(root, 'server.mjs'), 'utf8')
+
+  await t('the switch exists, defaults to the way the app always behaved, and is validated', async () => {
+    const dbm = await import('../lib/db.mjs')
+    const { DatabaseSync } = await import('node:sqlite')
+    const db = new DatabaseSync(':memory:')
+    dbm.initDb(db)
+    const prev = dbm.getDb(); dbm.setDefaultDb(db)
+    try {
+      assert.equal(dbm.getSettings().send_email, 'email', 'an existing shop must not be silently switched off by an upgrade')
+      dbm.applySettingsPatch({ send_email: 'log' })
+      assert.equal(dbm.getSettings().send_email, 'log', 'and the choice is live on the next send, no restart')
+    } finally { dbm.setDefaultDb(prev); db.close() }
+    assert.match(src, /if \('send_email' in patch\)[\s\S]{0,600}code: 'send_email_invalid'/,
+      'a value that means nothing must be refused, not stored — a typo cannot turn mail back on')
+  })
+
+  await t('every route that queues a customer email passes deliver, and reads the shop switch', () => {
+    const routes = [...src.matchAll(/^app\.(?:post|put)\('([^']+)'/gm)]
+    const missing = []
+    for (const m of routes) {
+      const start = m.index, body = src.slice(start, src.indexOf('\n})', start))
+      // queueEmail CALLS only: the function definition and the injected automation deps are
+      // elsewhere. Matched by position rather than by a closing brace, because the call carries a
+      // `vars: {...}` object of its own — which is exactly where a brace-matching regex stops, and
+      // that truncation is what would let a route with no `deliver` look like one that has it.
+      for (const call of body.matchAll(/queueEmail\(\{/g)) {
+        const window = body.slice(call.index, call.index + 900).split('\n})')[0]
+        if (!/\bdeliver\b/.test(window)) { missing.push(`${m[1]} queues a customer email with no deliver — queueEmail defaults to true, so it mails a log-only shop`); continue }
+        // `deliver: emailOn` / `, deliver }` are fine as long as the value itself came from the switch.
+        if (!/deliver:\s*(emailMode\(\w+\)|emailMode\(\)|emailOn)|, deliver \}/.test(window)
+          || (/deliver:\s*emailOn\b|, deliver \}/.test(window) && !/const emailOn = emailMode\(s\)|const deliver = emailMode\(s\) &&|deliver: emailMode\(/.test(body)))
+          missing.push(`${m[1]} passes a deliver it did not take from the shop's setting`)
+      }
+    }
+    assert.deepEqual(missing, [], missing.join('\n'))
+    // Sanity: the scan finds them at all, so a refactor that renames queueEmail cannot pass by silence.
+    assert.ok((src.match(/queueEmail\(\{/g) || []).length >= 8, 'the scan found the call sites')
+  })
+
+  await t('…and no email guard can answer no_email when the shop does not email', () => {
+    // One test, one place: the guard asks whether THIS shop can reach THIS customer the way it
+    // delivers, not whether an address exists.
+    assert.match(src, /const undeliverable = \(s, hasAddress\) => emailMode\(s\) && !hasAddress/, 'the guards must consult the setting')
+    for (const [what, guard] of [['customer', 'requireCustomerEmail'], ['document', 'requireDocumentEmail']]) {
+      const i = src.indexOf(`const ${guard} = `)
+      assert.ok(i > 0, `${guard} should still exist`)
+      const fn = src.slice(i, src.indexOf('\n}', i))
+      assert.match(fn, /undeliverable\(|emailMode\(/, `${what}: ${guard} must not refuse on a missing address when email is off`)
+    }
+    // And the truth: a logged send is not a pending one. Sending it later would be mail the shop
+    // said it does not want, so it never enters the sendable queue.
+    assert.match(src, /: 'recorded',now\(\)/, 'a log-only send must be recorded, not logged-as-sendable')
+  })
+
+  await t('every screen reads the server\'s answer instead of guessing from SMTP', () => {
+    // A screen that shows a Send button either reads the switch before it words the button, or it
+    // takes the server's answer after. Either is honest; guessing from `email_live` alone is not,
+    // because that says whether SMTP is wired, not whether this shop wants mail at all.
+    const views = ['do-estimate.js', 'do-invoice.js', 'estimates.js', 'invoices.js', 'board.js', 'reorder.js']
+    for (const f of views) {
+      const src = readFileSync(join(root, 'public', 'js', 'views', f), 'utf8')
+      assert.match(src, /delivered|send_email|__sendEmail/,
+        `${f} must take the server's answer (or the switch) before it words a confirmation`)
+    }
+    const board = readFileSync(join(root, 'public', 'js', 'views', 'board.js'), 'utf8')
+    assert.doesNotMatch(board, /toast\('Proof emailed to customer'\)/,
+      'the proof screen claimed a delivery it had not been told about')
+    assert.match(board, /r\?\.delivered \? 'Proof emailed to the customer' : 'Marked sent/,
+      '…and now says which of the two happened')
+  })
+}
+
+/* ---------- the employee's own jobs: highlighted, filterable, and assignable without retyping ----------
+ * The request: "on the jobs page the employee's task/job should be highlighted / have an option to
+ * toggle see their task or all task, and when creating new [job], need a drop down of the name of
+ * employee." Three things can quietly stop being true, and none of them throws:
+ *   1. the highlight decays to colour only, which is invisible to a colour-blind press operator and
+ *      to anyone glancing at a phone in sunlight;
+ *   2. the toggle's choice is kept in a variable that the next realtime repaint wipes, so it is on
+ *      "My jobs" only until somebody else in the shop moves a card;
+ *   3. the dropdown is built from /api/members — which is manager-only and carries roles and
+ *      email addresses — so a staff member opening the job form gets an empty list, or a payload
+ *      the picker has no business seeing.
+ * jobs.assigned_to is free TEXT in every one of these checks: a name that is on no member record is
+ * still a real person, and must be offered, not rewritten. */
+section('the employee\'s own jobs: marked in words, remembered, and pickable from a list')
+{
+  const { readFileSync } = await import('node:fs')
+  const { join, dirname } = await import('node:path')
+  const { fileURLToPath } = await import('node:url')
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..')
+  const src = readFileSync(join(root, 'server.mjs'), 'utf8')
+  const board = readFileSync(join(root, 'public', 'js', 'views', 'board.js'), 'utf8')
+  const doJob = readFileSync(join(root, 'public', 'js', 'views', 'do-job.js'), 'utf8')
+
+  await t('a card that is yours says so in words, not only in colour', () => {
+    assert.match(board, /YOUR JOB/, 'the mark has to survive a greyscale screen and a colour-blind eye')
+    assert.match(board, /class="jcard [^"]*mine/, 'and the class is still there for the stylesheet')
+    // The footer says "You" rather than echoing the person's own name back at them.
+    assert.match(board, /mine \? 'You' : esc\(j\.assigned_to\)/, 'the card names the assignee from the card, not the viewer')
+    // Matching is by name AND sign-in email, case-insensitively — jobs.assigned_to is free text and
+    // a shop that typed an address into it has not lost that work.
+    assert.match(board, /\[d\.me\.name, d\.me\.email\]/, 'both spellings of the same person must match the highlight')
+    assert.match(board, /trim\(\)\.toLowerCase\(\)/, 'and the comparison is case-folded')
+  })
+
+  await t('the My jobs / Everyone choice survives the repaint and the reload', () => {
+    assert.match(board, /const MINE_KEY = 'psc-board-mine'/, 'the choice is stored, not just held in memory')
+    // boardView() replaces #view.innerHTML on every realtime 'board' event; state kept in the DOM or
+    // in a local would reset itself whenever anyone else in the shop touched a card.
+    assert.match(board, /mine: store\.get\(MINE_KEY\) === '1'/, 'it is read back on load')
+    assert.match(board, /store\.set\(MINE_KEY, next \? '1' : '0'\)/, 'and written when it changes')
+    // …and only when it actually changes: a re-render for the tab you are already on is wasted work
+    // that also throws away keyboard focus on the card you were tabbing through.
+    assert.match(board, /if \(next === boardState\.mine\) return/, 'a click on the current tab is a no-op')
+    // The request goes up as `me`, not as a name the browser guessed: the server is the only place
+    // that knows which spellings belong to the signed-in member.
+    assert.match(board, /boardState\.mine \? 'me' : boardState\.assignee/, 'the filter is resolved server-side')
+    assert.match(src, /assignee === 'me'[\s\S]{0,300}code: 'no_member'/, 'and an unauthenticated "me" is a plain refusal')
+    // A stale pick — someone who left, a bookmark from before a rename — used to answer a plausible
+    // empty board with "Everyone" in the picker above it. Refuse, and let the screen fall back.
+    assert.match(src, /code: 'unknown_assignee'/, 'an assignee nobody on the board answers to is refused')
+    assert.match(board, /err\?\.data\?\.code !== 'unknown_assignee'/, 'and the screen falls back to Everyone once')
+  })
+
+  await t('both job-creating surfaces offer the staff list, and neither asks a manager-only route', () => {
+    assert.match(src, /app\.get\('\/api\/staff'/, 'the picker needs a route any member can call')
+    const staffRoute = src.slice(src.indexOf("app.get('/api/staff'"), src.indexOf("app.get('/api/board'"))
+    assert.doesNotMatch(staffRoute, /requireRole|staffGuard/, '/api/staff must not be manager-only: the picker is for the floor')
+    // Names only: the caller's own identity may come back (the form needs to know who "you" is),
+    // but the staff list itself must not carry addresses or roles to a screen that cannot use them.
+    assert.match(staffRoute, /\.map\(\(\{ id, name \}\) => \(\{ id, name \}\)\)/, 'the list is id and name, nothing more')
+    assert.doesNotMatch(staffRoute, /members:.*\bemail\b/, 'the staff list must not hand out the shop\'s address book')
+    for (const [what, view] of [['the job form', board], ['Start a job', doJob]]) {
+      assert.match(view, /\/api\/staff/, `${what} must read the picker's own route`)
+      assert.doesNotMatch(view, /\/api\/members/, `${what} must not depend on the manager-only member screen`)
+    }
+    // The job form's list is a dropdown as soon as there is anyone to pick, and it never silently
+    // drops a name that is already stored on the job.
+    assert.match(board, /<select class="input" id="job-assigned" name="assigned_to">/, 'the form has a real <select>')
+    // Everything the form needs is in ONE Promise.all. /api/products used to be a third await after
+    // the pair resolved — a second network wait in series on the path to every "New job".
+    assert.match(board, /const \[\{ contacts \}, staff, \{ garments = \[\] \}\] = await Promise\.all\(/, 'the form fetches once, in parallel')
+    assert.doesNotMatch(board, /garments = \[\] \} = await api\.get\('\/api\/products'\)/, 'and not twice')
+    assert.match(board, /const stored = cur && !names\.some/, 'a stored name that is not a member keeps its place')
+    assert.match(board, /<option value="__new">\+ Someone else…<\/option>/, 'and a shop with no list yet can still type a name')
+    // "" is Unassigned everywhere else in this app's selects, so the sentinel must never be stored.
+    assert.match(board, /if \(d\.assigned_to === '__new'\)/, 'the sentinel is translated before it is saved')
+    assert.match(board, /if \(!d\.assigned_to\) delete d\.assigned_to/, 'an empty choice sends no assignee at all')
+  })
+
+  await t('a shop with no logins is not broken by any of it', () => {
+    // members [] is the single-tenant answer; the names already on the board are its list.
+    assert.match(src, /const members = AUTH_ENABLED && req\.tenant[\s\S]{0,200}: \[\]/, '/api/staff must answer, not 400, without auth')
+    assert.match(src, /SELECT DISTINCT assigned_to AS name FROM jobs WHERE status = 'active'/, 'the names a single-tenant shop has been using are its picker')
+    // …and only from work that is still on a board: this list fills a dropdown, and scanning every
+    // completed job a shop has ever closed grows without bound to answer a question about today.
+    assert.match(src, /const activeStaff = \(tenantId\)/, 'the member read is shared between /api/staff and /api/board')
+    assert.match(src, /AUTH_ENABLED && req\.tenant \? activeStaff\(req\.tenant\.id\)/, 'and the board uses it too')
+    // Cached, but never stale: a time-to-live was tried and the e2e gate caught it — a manager adds
+    // an employee and the person they just created is missing from the dropdown. Every write to a
+    // member clears it instead, and there is no other code path that writes one.
+    assert.doesNotMatch(src, /now - staffCache\.at < \d+/, 'no time-to-live on the staff cache')
+    for (const [what, anchor] of [
+      ['hiring somebody', 'await addMember\('],
+      ['renaming or deactivating somebody', 'updateMember\('],
+      ['removing somebody', 'deleteMember\('],
+    ]) {
+      const i = src.indexOf(anchor)
+      assert.ok(i > 0, `${anchor} should still exist`)
+      const body = src.slice(i, i + 700)
+      assert.match(body, /invalidateStaff\(/, `${what} must not leave the pickers offering a stale list`)
+    }
+    assert.match(board, /knownNames/, 'and the form reads them')
+    // A failed read must not put a broken select on an intake form; [] means the step is not drawn.
+    assert.match(doJob, /api\.get\('\/api\/staff'\)\.catch\(\(\) => \(\{ members: \[\] \}\)\)/, 'a failed staff read degrades to no step')
+    assert.match(doJob, /\$\{members\.length \? `<div class="field"><label for="dj-assigned">/, 'Start a job shows the step only when there is someone to show')
+    // staffed 0 means "no one is signed in", so the toggle cannot claim to know who "me" is.
+    assert.match(board, /someone && \(d\.staffed \|\| 0\) > 1/, 'a one-person shop gets no toggle that would do nothing')
+  })
+
+  await t('one person is one entry in the picker, whichever way their name was typed', () => {
+    // The server folds a member's name and sign-in email into a single choice, so "Show jobs
+    // assigned to" cannot offer to split one employee into two half-boards — and it never offers
+    // the person looking at the screen their own name, because that is the "My jobs" tab.
+    assert.match(src, /const staffMatch = \(name\) =>/, 'the fold is by member, not by raw string')
+    assert.match(src, /if \(me\.includes\(folded\(name\)\)\) continue/, 'the signed-in person is already a tab, not a choice')
+    assert.match(src, /assignees: \[\.\.\.people\.values\(\)\]\.map\(\(p\) => p\.name\)\.sort\(\)/, 'the picker lists people')
+    // A name the picker does send still covers every spelling on the board.
+    assert.match(src, /const wanted = new Set\(\[\.\.\.\(people\.get\(folded\(assignee\)\)\?\.variants/, 'picking a person shows all of their spellings')
+    assert.match(src, /if \(m\) \{ wanted\.add\(folded\(m\.name\)\); wanted\.add\(folded\(m\.email\)\) \}/, '…including the address they sign in with')
+    // And the chips count the board in front of you: "Rush 3" on an empty My jobs is a lie.
+    assert.match(src, /const scoped = shown/, 'the counts are scoped to the current assignee filter')
+    assert.match(src, /counts: \{ all: scoped\.length/, '…and read from it')
   })
 }
 
