@@ -584,8 +584,10 @@ export async function jobDetailView(id) {
   on($('#art-list'), '[data-send]', async (_e, t) => {
     t.disabled = true
     try {
-      await api.post(`/api/art/${t.dataset.send}/send`)
-      toast('Proof emailed to customer')
+      // Claims delivery only when the server says it delivered. With email off in Settings — or
+      // simply not connected — this records that the proof went out and hands over the link.
+      const r = await api.post(`/api/art/${t.dataset.send}/send`)
+      toast(r?.delivered ? 'Proof emailed to the customer' : 'Marked sent — nothing emailed. Copy the approval link to send it yourself')
       jobDetailView(id)
     } catch (e) { toast(e.message, true); t.disabled = false }
   })

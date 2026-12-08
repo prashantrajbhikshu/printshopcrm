@@ -978,13 +978,28 @@ function queueEmail({ contact, subject, template, vars, kind, invoice_id=null, e
   const doc=type?documentForRecipient(type,invoice_id || estimate_id):null
   if(doc && doc.contact_id!==contact?.id) throw Object.assign(new Error('Document customer changed. Reload before sending.'),{status:409,expose:true})
   const recipient=doc?documentRecipient(doc,type):{name:contact?.name || '',email:contact?.email || ''}
-  if(doc && (recipient.blocked || (recipient_revision!==undefined && recipient_revision!==recipient.revision)))
-    throw Object.assign(new Error(recipient.blocked || 'Document recipients changed. Create a fresh message.'),{status:409,expose:true,code:'recipient_review'})
+  // `recipient.blocked` is about DELIVERY — no address, or a billing contact the shop switched off.
+  // It only stops a message that would actually be mailed. On a log-only shop the row is the
+  // shop's record of a send it made and never claimed to deliver, so it is filed as usual; the
+  // revision check below still holds either way, because it decides WHICH recipient the row is for.
+  if(doc && ((recipient.blocked && deliver) || (recipient_revision!==undefined && recipient_revision!==recipient.revision)))
+    throw Object.assign(new Error((deliver && recipient.blocked) || 'Document recipients changed. Create a fresh message.'),{status:409,expose:true,code:'recipient_review'})
   const merged = { ...vars, link, first_name: String(recipient.name).split(' ')[0], recipient_name:recipient.name, recipient_first_name:String(recipient.name).split(' ')[0] }
   const body = withDocumentLink(String(template || '').replace(/\{\{(\w+)\}\}/g, (_, k) => templateValue(k, merged, s)), kind === 'reply' || kind === 'chat' ? '' : link)
   const to = recipient.email
   const rowId = Number(run('INSERT INTO email_log (contact_id,to_email,subject,body,kind,via,created_at,invoice_id,estimate_id,recipient_name,recipient_revision,sending_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
-    contact?.id ?? null,to,subject,body,kind,deliver?'logged':'draft',now(),invoice_id,estimate_id,recipient.name,doc?recipient.revision:null,deliver&&to?now():null).lastInsertRowid)
+    // The `via` states mean different things to a person reading the Outbox, and the difference is
+    // what they are being asked to do:
+    //   'recorded' — email is off in Settings. The shop made the send and this is the record of it;
+    //                there is nothing to press, and mailing it anyway would be mail the shop said
+    //                it does not want.
+    //   'draft'    — waiting for a human because Follow-ups are on Ask-me-first. Sendable.
+    //   'logged'   — the shop DOES email and this could not leave (no SMTP yet). Sendable, and the
+    //                card above the list says so.
+    //   a delivered row, written by markDelivery.
+    // So 'logged' is never written for a shop set to log only: it is precisely the state the
+    // Outbox offers to send.
+    contact?.id ?? null,to,subject,body,kind,emailMode(s) ? (deliver?'logged':'draft') : 'recorded',now(),invoice_id,estimate_id,recipient.name,doc?recipient.revision:null,deliver&&to?now():null).lastInsertRowid)
   recordMessage({ contact_id: contact?.id, direction: 'out', channel: 'email', subject, body, kind,recipient_name:recipient.name,recipient_email:to })
   return {to,body,rowId}
   })
@@ -1024,7 +1039,7 @@ function fireWebhook(rawUrl, payload) {
 
 const autoDeps = {
   fireWebhook,
-  queueEmail: (o) => queueEmail({ ...o, deliver: getSettings().mode_followups !== 'manual' }),
+  queueEmail: (o) => queueEmail({ ...o, deliver: emailMode() && getSettings().mode_followups !== 'manual' }),
   queueSms: (o) => queueSms({ ...o, deliver: getSettings().mode_followups !== 'manual' }),
 }
 
@@ -2649,14 +2664,16 @@ app.get('/api/reorders', wrap((_req, res) => res.json(reorderRadar())))
 app.post('/api/reorders/:id/nudge', outboundLimit, wrap((req, res) => {
   const c = get('SELECT * FROM contacts WHERE id = ?', +req.params.id)
   if (!c) return res.status(404).json({ error: 'Customer not found' })
-  if (!c.email) return res.status(400).json({ error: 'No email on file for this customer' })
   const s = getSettings()
+  if (requireCustomerEmail(c, res, 'reorder nudge', s)) return
   const last = get('SELECT title FROM jobs WHERE contact_id = ? ORDER BY created_at DESC LIMIT 1', c.id)
-  const deliver = s.mode_followups !== 'manual'
+  const deliver = emailMode(s) && s.mode_followups !== 'manual'
   queueEmail({ contact: c, kind: 'reorder', subject: `Time for a reorder from ${s.shop_name}?`,
     template: s.email_template_reorder, vars: { last_order: last?.title || 'your last order', shop_name: s.shop_name }, deliver })
-  logActivity('note', `Reorder nudge ${deliver ? 'sent' : 'drafted'} to ${c.name}`, { contact_id: c.id })
-  res.json({ ok: true, delivered: deliver })
+  logActivity('note', emailMode(s)
+    ? `Reorder nudge ${deliver ? 'sent' : 'drafted'} to ${c.name}`
+    : `Reorder nudge marked sent to ${c.name} — email off, call or text them`, { contact_id: c.id })
+  res.json({ ok: true, delivered: deliver, send_email: s.send_email || 'email' })
 }))
 
 app.post('/api/reorders/:id/snooze', wrap((req, res) => {
@@ -3427,8 +3444,8 @@ app.post('/api/estimates/:id/send', outboundLimit, wrap((req, res) => {
   // No address, no send — and therefore no `sent` status and no "emailed to customer" on the
   // timeline. The four other customer-mail routes have refused this all along; this one flipped
   // the quote to `sent` for a contact it could not reach.
-  if (requireDocumentEmail(e,'estimate',res,req.body)) return
   const s = getSettings()
+  if (requireDocumentEmail(e,'estimate',res,req.body,s)) return
   // Re-sending emails a copy. It must not REVERSE the customer's decision. This UPDATE was
   // unconditional, so "resend the estimate" on an already-approved, already-invoiced, part-paid
   // job rolled its status back to 'sent' — which put the Approve button back on the public page
@@ -3438,14 +3455,21 @@ app.post('/api/estimates/:id/send', outboundLimit, wrap((req, res) => {
   const settled = ['approved', 'declined', 'invoiced'].includes(e.status)
   if (settled) run('UPDATE estimates SET sent_at=? WHERE id=?', now(), id)
   else run(`UPDATE estimates SET status='sent', sent_at=? WHERE id=?`, now(), id)
+  // `deliver` is the shop's own choice and it always was queueEmail's default — so a shop set to
+  // log-only asked for the message to be recorded and then had it mailed anyway on every Send.
   queueEmail({ contact: c, estimate_id:e.id,recipient_revision:e.recipient_revision,kind: 'estimate', subject: `Estimate ${e.estimate_number} from ${s.shop_name}`,
     template: s.email_template_estimate,
-    vars: { contact_name: c?.name || '', estimate_number: e.estimate_number, total: money(e.total) }, origin: publicOrigin(req) })
+    vars: { contact_name: c?.name || '', estimate_number: e.estimate_number, total: money(e.total) }, origin: publicOrigin(req), deliver: emailMode(s) })
   const sentTo=documentRecipient(e,'estimate').email
-  logActivity('estimate', `Estimate ${e.estimate_number} queued to ${sentTo}`, { contact_id: e.contact_id })
+  // Say which one happened. "queued to <address>" reads as mailed, and on a log-only shop nothing
+  // was — the timeline is the shop's record of what it told this customer.
+  logActivity('estimate', emailMode(s)
+    ? `Estimate ${e.estimate_number} queued to ${sentTo}`
+    : `Estimate ${e.estimate_number} marked sent — email off, link to hand over${sentTo ? ` (on file: ${sentTo})` : ''}`, { contact_id: e.contact_id })
   fireAuto('estimate.sent', { estimate: get('SELECT * FROM estimates WHERE id = ?', id), contact: c, total: e.total })
   syncPipeline(get('SELECT * FROM estimates WHERE id = ?', id), 'sent')
-  res.json({ ok: true, share_url: shareUrl('estimate', id), emailed_to: sentTo, email_live: notifyStatus(s).shop_email, estimate: estimateView(get('SELECT * FROM estimates WHERE id = ?', id)) })
+  res.json({ ok: true, share_url: shareUrl('estimate', id), emailed_to: sentTo, email_live: notifyStatus(s).shop_email,
+    send_email: s.send_email || 'email', delivered: emailMode(s) && !!sentTo, estimate: estimateView(get('SELECT * FROM estimates WHERE id = ?', id)) })
 }))
 
 app.post('/api/estimates/:id/approve', wrap((req, res) => {
@@ -3741,16 +3765,20 @@ app.post('/api/mockups/:id/send', outboundLimit, wrap((req, res) => {
   run(`UPDATE art_versions SET status = CASE WHEN status = 'draft' THEN 'sent' ELSE status END, sent_at = COALESCE(sent_at, ?) WHERE id = ?`, now(), a.id)
   const link = `${publicOrigin(req)}${shareUrl('art', a.id)}`
   // queueEmail records to the Outbox and delivers when the shop's email is connected — so a shop
-  // with no email yet still gets a durable record plus the link to send by hand.
-  if (c?.email) {
+  // with no email, or one that does not email at all, still gets a durable record plus the link to
+  // send by hand. The old `if (c?.email)` also threw the record away for a phone-only customer.
+  const emailOn = emailMode(s)
+  if (c?.email || !emailOn) {
     queueEmail({
       contact: c, kind: 'art', subject: `Mockup for approval — ${e.estimate_number}`,
       template: `Hi {{first_name}},\n\nYour mockup for {{estimate_number}} is ready to look over:\n\n{{link}}\n\nCheck the spelling, placement, sizing and colors. Once you approve it, that is exactly what we print.\n\n— {{shop_name}}`,
-      vars: { estimate_number: e.estimate_number, link, shop_name: s.shop_name },
+      vars: { estimate_number: e.estimate_number, link, shop_name: s.shop_name }, deliver: emailOn,
     })
   }
-  logActivity('art', `Mockup v${a.version} sent for approval on ${e.estimate_number}`, { contact_id: e?.contact_id })
-  res.json({ ok: true, link, emailed_to: c?.email || null, email_live: notifyStatus(s).shop_email })
+  logActivity('art', emailOn && c?.email
+    ? `Mockup v${a.version} sent for approval on ${e.estimate_number}`
+    : `Mockup v${a.version} marked sent for approval on ${e.estimate_number} — email off, copy the approval link`, { contact_id: e?.contact_id })
+  res.json({ ok: true, link, emailed_to: c?.email || null, email_live: notifyStatus(s).shop_email, send_email: s.send_email || 'email', delivered: emailOn && !!c?.email })
 }))
 
 app.delete('/api/mockups/:id', requireRole('manager'), wrap((req, res) => {
@@ -4078,17 +4106,22 @@ app.post('/api/invoices/:id/request-payment', outboundLimit, wrap((req, res) => 
   // A voided invoice is a cancelled demand. POST /payments and both public pay routes were taught
   // that in v1.11.0; this one was missed, so the app would build a live pay link for a cancelled
   // document and email a real customer a real demand for money the shop had already withdrawn.
-  if (refuseVoided(inv, res) || requireDocumentEmail(inv,'invoice',res,req.body)) return
   const s = getSettings()
+  if (refuseVoided(inv, res) || requireDocumentEmail(inv,'invoice',res,req.body,s)) return
   const balance = round2(inv.amount_due - inv.amount_paid)
   const origin = publicOrigin(req)
   const link = origin + shareUrl('pay', id)
-  const deliver = s.mode_followups !== 'manual'
+  // Two separate questions, and both have to be answered yes for mail to go out: does this shop
+  // email at all, and (in Manual follow-up mode) is a person asking for it right now.
+  const deliver = emailMode(s) && s.mode_followups !== 'manual'
   queueEmail({ contact: c, invoice_id:id,recipient_revision:inv.recipient_revision,kind: 'payment', subject: `Payment link for invoice ${inv.invoice_number}`,
     template: `Hi {{first_name}},\n\nYou can pay invoice ${inv.invoice_number} (balance ${money(balance)}) securely online here:\n\n${link}\n\nThank you,\n{{shop_name}}`,
     vars: { shop_name: s.shop_name }, deliver })
-  logActivity('note', `Payment link ${deliver ? 'sent' : 'drafted'} for ${inv.invoice_number}`, { contact_id: inv.contact_id })
-  res.json({ ok: true, delivered: deliver, link, emailed_to:documentRecipient(inv).email,email_live: notifyStatus(s).shop_email,stripe_ready: paymentsReady(s) })
+  logActivity('note', emailMode(s)
+    ? `Payment link ${deliver ? 'sent' : 'drafted'} for ${inv.invoice_number}`
+    : `Payment link prepared for ${inv.invoice_number} — email off, copy the pay link`, { contact_id: inv.contact_id })
+  res.json({ ok: true, delivered: deliver, link, emailed_to:documentRecipient(inv).email,email_live: notifyStatus(s).shop_email,
+    send_email: s.send_email || 'email', stripe_ready: paymentsReady(s) })
 }))
 
 app.post('/api/invoices/:id/payments', wrap((req, res) => {
@@ -4205,22 +4238,67 @@ app.delete('/api/payments/:id', requireRole('manager'), wrap((req, res) => {
  * the dunning path; the two siblings on the same screen already refused, which is how the
  * inconsistency was found.
  */
-const requireCustomerEmail = (c, res, what) => {
-  if (c?.email) return false
+/**
+ * Is this shop sending email at all?
+ *
+ * Settings → Shop has one switch for where a customer message goes. 'email' (the default, and what
+ * this app has always done) attempts delivery over the shop's SMTP. 'log' attempts nothing: the
+ * message is rendered, recorded in the Outbox marked 'recorded', and the customer's copy of it is a
+ * link the shop copies, texts or prints. A shop whose invoices go over the counter does not need a
+ * mail server to record that a quote went out, and pressing Send must not be a dead end for them.
+ *
+ * Read from settings on each call, so flipping the switch is live without a restart.
+ */
+const emailMode = (s = getSettings()) => String(s?.send_email || 'email') !== 'log'
+
+/**
+ * Can this customer be reached for a given send — and if not, is that a refusal?
+ *
+ * It used to be a refusal, always: no address on file meant 400 no_email, on six routes. That is
+ * still right when the shop emails, because a message the shop is told went out must be one that
+ * could go out. It is nonsense when the shop does not email: the send button still does its real
+ * job (the status moves, the timeline records it) and the customer's copy is the link the screen
+ * already offers. So the test is "can we deliver this the way this shop delivers", not "is there an
+ * address".
+ */
+const undeliverable = (s, hasAddress) => emailMode(s) && !hasAddress
+const requireCustomerEmail = (c, res, what, s = getSettings()) => {
+  if (!undeliverable(s, !!c?.email)) return false
   res.status(400).json({
-    error: `${c?.name || 'This customer'} has no email address on file, so the ${what} could not be sent. Add one on their record and try again.`,
+    error: `${c?.name || 'This customer'} has no email address on file, so the ${what} could not be emailed. Add one on their record and try again — or set Settings → Shop → Sending customer documents to "Log only, copy the link" to record sends without email.`,
     code: 'no_email',
   })
   return true
 }
-const requireDocumentEmail = (doc,type,res,body) => {
+/**
+ * What a shop can do about a missing recipient, said on the refusal itself.
+ *
+ * The two answers are different: on a shop that emails, the fix is an address on the document; on
+ * any shop, switching Settings → Customer documents to log-only makes the send possible. Naming
+ * only the first left a shop that does not want email at all with no way forward from the message
+ * it was reading.
+ */
+const recipientFix = (recipient, s = getSettings()) => `${recipient} ${
+  emailMode(s)
+    ? 'Add one under Delivery contacts on this document, or set Settings → Customer documents to "Log only" to record sends without email.'
+    : 'Open Delivery contacts on this document to update it.'}`
+const requireDocumentEmail = (doc,type,res,body,s = getSettings()) => {
   if((body?.recipient_revision!==undefined || doc.recipient_revision>0) && body?.recipient_revision!==doc.recipient_revision) {
     res.status(409).json({error:'Document recipients changed. Reload and review the saved recipient before sending.',code:'recipient_changed'});return true
   }
+  // The revision check above stands in every mode: it is about WHICH recipient was reviewed, and a
+  // logged send still gets filed against that recipient.
   const recipient=documentRecipient(doc,type)
-  if(!recipient.blocked)return false
-  res.status(400).json({error:recipient.blocked+' Open Delivery contacts on this document to update it.',code:'no_email'})
-  return true
+  // A deliberately disabled billing address ("No billing email") is the shop's own instruction, not
+  // a missing field — it is honoured either way. A blank address only blocks an actual email.
+  if(recipient.blocked) {
+    const disabledOnPurpose = /disabled for this invoice/i.test(String(recipient.blocked))
+    if (disabledOnPurpose || emailMode(s)) {
+      res.status(400).json({error:recipientFix(recipient.blocked,s),code:'no_email'})
+      return true
+    }
+  }
+  return false
 }
 for(const [path,type] of [['estimates','estimate'],['invoices','invoice']]) {
   app.put(`/api/${path}/:id/recipients`,requireRole('manager'),wrap((req,res)=>{
@@ -4247,10 +4325,12 @@ app.post('/api/invoices/:id/send', outboundLimit, wrap((req, res) => {
   const s = getSettings()
   queueEmail({ contact: c, invoice_id:inv.id,recipient_revision:inv.recipient_revision,kind: 'invoice', subject: `Invoice ${inv.invoice_number} from ${s.shop_name}`,
     template: s.email_template_invoice,
-    vars: { contact_name: c?.name || '', invoice_number: inv.invoice_number, total: money(inv.amount_due), due_date: inv.due_date }, origin: publicOrigin(req) })
+    vars: { contact_name: c?.name || '', invoice_number: inv.invoice_number, total: money(inv.amount_due), due_date: inv.due_date }, origin: publicOrigin(req), deliver: emailMode(s) })
   const sentTo=documentRecipient(inv).email
-  logActivity('invoice', `Invoice ${inv.invoice_number} queued to ${sentTo}`, { contact_id: inv.contact_id })
-  res.json({ ok: true, emailed_to: sentTo, email_live: notifyStatus(s).shop_email })
+  logActivity('invoice', emailMode(s)
+    ? `Invoice ${inv.invoice_number} queued to ${sentTo}`
+    : `Invoice ${inv.invoice_number} marked sent — email off, pay link to hand over`, { contact_id: inv.contact_id })
+  res.json({ ok: true, emailed_to: sentTo, email_live: notifyStatus(s).shop_email, send_email: s.send_email || 'email', delivered: emailMode(s) && !!sentTo })
 }))
 
 app.get('/api/invoices/:id/pdf', wrap((req, res) => {
@@ -5029,8 +5109,8 @@ app.post('/api/art/:id/send', outboundLimit, wrap((req, res) => {
   // while the Outbox row carried `to_email: ''`. art_approval is an approval-gated stage, so the
   // job then waited forever on a customer nobody had written to — a dead end reached by pressing
   // the button the screen offers. Its four siblings have called this guard all along.
-  if (requireCustomerEmail(c, res, 'proof')) return
   const s = getSettings()
+  if (requireCustomerEmail(c, res, 'proof', s)) return
   tx(()=>{
     run(`UPDATE art_versions SET status='sent', sent_at=? WHERE id=?`, now(), a.id)
     run('UPDATE jobs SET art_approved_at=NULL,updated_at=? WHERE id=?',now(),j.id)
@@ -5038,10 +5118,10 @@ app.post('/api/art/:id/send', outboundLimit, wrap((req, res) => {
   })
   run(`UPDATE jobs SET stage='art_approval', updated_at=? WHERE id=? AND stage IN ('new','prepress') AND NOT EXISTS(SELECT 1 FROM production_tasks WHERE job_id=jobs.id)`, now(), j.id)
   queueEmail({ contact: c, kind: 'art', subject: `Proof v${a.version} for ${j.title} — approval needed`,
-    template: s.email_template_art, vars: { contact_name: c?.name || '', version: a.version, job_title: j.title, link: publicOrigin(req) + shareUrl('art', a.id) } })
-  logActivity('art', `Proof v${a.version} sent to ${c?.email || 'customer'}`, { contact_id: j.contact_id, job_id: j.id })
+    template: s.email_template_art, vars: { contact_name: c?.name || '', version: a.version, job_title: j.title, link: publicOrigin(req) + shareUrl('art', a.id) }, deliver: emailMode(s) })
+  logActivity('art', emailMode(s) ? `Proof v${a.version} sent to ${c?.email || 'customer'}` : `Proof v${a.version} marked sent — email off, approval link to hand over`, { contact_id: j.contact_id, job_id: j.id })
   fireAuto('art.sent', { job: get('SELECT * FROM jobs WHERE id = ?', j.id), contact: c, version: a.version })
-  res.json({ ok: true, share_url: shareUrl('art', a.id), art: get('SELECT * FROM art_versions WHERE id = ?', a.id) })
+  res.json({ ok: true, share_url: shareUrl('art', a.id), email_live: notifyStatus(s).shop_email, send_email: s.send_email || 'email', delivered: emailMode(s) && !!c?.email, art: get('SELECT * FROM art_versions WHERE id = ?', a.id) })
 }))
 
 /**
@@ -5234,13 +5314,15 @@ app.post('/api/estimates/:id/nudge', outboundLimit, wrap((req, res) => {
   // invoices automatically" and the card promises "nothing is ever taken out of your hands"; a
   // shop that set it to Manual still had a live customer email leave the building from a 24px
   // button in a table row.
-  const deliver = s.mode_followups !== 'manual'
+  const deliver = emailMode(s) && s.mode_followups !== 'manual'
   queueEmail({ contact: c,estimate_id:e.id,recipient_revision:e.recipient_revision,kind: 'nudge', subject: `Following up — estimate ${e.estimate_number}`,
     template: s.email_template_nudge,
     vars: { estimate_number: e.estimate_number, total: money(e.total) }, origin: publicOrigin(req), deliver })
   const sentTo=documentRecipient(e,'estimate').email
-  logActivity('estimate', `Follow-up ${deliver ? 'queued' : 'drafted'} on ${e.estimate_number} (${money(e.total)}) to ${sentTo}`, { contact_id: e.contact_id })
-  res.json({ ok: true, delivered: deliver, emailed_to: sentTo, email_live: notifyStatus(s).shop_email })
+  logActivity('estimate', emailMode(s)
+    ? `Follow-up ${deliver ? 'queued' : 'drafted'} on ${e.estimate_number} (${money(e.total)}) to ${sentTo || 'the customer'}`
+    : `Follow-up marked sent on ${e.estimate_number} (${money(e.total)}) — email off, call or text them`, { contact_id: e.contact_id })
+  res.json({ ok: true, delivered: deliver, emailed_to: sentTo, email_live: notifyStatus(s).shop_email, send_email: s.send_email || 'email' })
 }))
 
 /** Nudge an overdue invoice. */
@@ -5248,15 +5330,17 @@ app.post('/api/invoices/:id/nudge', outboundLimit, wrap((req, res) => {
   const i = get('SELECT * FROM invoices WHERE id = ?', +req.params.id)
   if (!i) return res.status(404).json({ error: 'Invoice not found' })
   const c = get('SELECT * FROM contacts WHERE id = ?', i.contact_id)
-  if (refuseVoided(i, res) || requireDocumentEmail(i,'invoice',res,req.body)) return
   const s = getSettings()
-  const deliver = s.mode_followups !== 'manual'   // the same switch, for the same reason as above
+  if (refuseVoided(i, res) || requireDocumentEmail(i,'invoice',res,req.body,s)) return
+  const deliver = emailMode(s) && s.mode_followups !== 'manual'   // the same switch, for the same reason as above
   queueEmail({ contact: c, invoice_id:i.id,recipient_revision:i.recipient_revision,kind: 'nudge', subject: `Past due — invoice ${i.invoice_number}`,
     template: s.email_template_overdue,
     vars: { invoice_number: i.invoice_number, total: money(round2(i.amount_due - i.amount_paid)), due_date: i.due_date }, origin: publicOrigin(req), deliver })
   const sentTo=documentRecipient(i).email
-  logActivity('invoice', `Payment reminder ${deliver ? 'queued' : 'drafted'} on ${i.invoice_number} to ${sentTo}`, { contact_id: i.contact_id })
-  res.json({ ok: true, delivered: deliver, emailed_to: sentTo, email_live: notifyStatus(s).shop_email })
+  logActivity('invoice', emailMode(s)
+    ? `Payment reminder ${deliver ? 'queued' : 'drafted'} on ${i.invoice_number} to ${sentTo || 'the customer'}`
+    : `Payment reminder marked sent on ${i.invoice_number} — email off, call or text them`, { contact_id: i.contact_id })
+  res.json({ ok: true, delivered: deliver, emailed_to: sentTo, email_live: notifyStatus(s).shop_email, send_email: s.send_email || 'email' })
 }))
 
 /* ================= AUTOMATIONS ================= */
@@ -5622,16 +5706,19 @@ app.post('/api/conversations/:contactId/reply', outboundLimit, wrap((req, res) =
   // A customer with no address on file was answered with 200 and an activity row reading
   // "Replied to No Email Ned (email)" — a timeline entry saying a thing happened that did not.
   // The same guard was applied to three sibling routes and missed here.
-  if (channel === 'email' && requireCustomerEmail(c, res, 'reply')) return
+  const s = getSettings()
+  if (channel === 'email' && requireCustomerEmail(c, res, 'reply', s)) return
   if (channel === 'sms' && !c.phone) {
     return res.status(400).json({ error: `${c.name || 'This customer'} has no mobile number on file, so the reply could not be sent. Add one on their record and try again.`, code: 'no_phone' })
   }
   const subject = channel === 'sms' ? 'SMS' : (req.body?.subject || 'Re: your order')
   if (channel === 'sms') queueSms({ contact: c, body })
-  else queueEmail({ contact: c, subject, template: body, vars: {}, kind: 'reply' })
+  else queueEmail({ contact: c, subject, template: body, vars: {}, kind: 'reply', deliver: emailMode(s) })
   // Name the sender. A shop with staff had no way to tell WHO mailed a customer from its account.
-  logActivity('note', `Replied to ${c.name} (${channel})${req.member?.email ? ` by ${req.member.email}` : ''}`, { contact_id: c.id })
-  res.json({ ok: true })
+  logActivity('note', emailMode(s)
+    ? `Replied to ${c.name} (${channel})${req.member?.email ? ` by ${req.member.email}` : ''}`
+    : `Reply logged for ${c.name} — email off, copy it to send yourself${req.member?.email ? ` (by ${req.member.email})` : ''}`, { contact_id: c.id })
+  res.json({ ok: true, send_email: s.send_email || 'email', delivered: channel === 'sms' ? !!c.phone : emailMode(s) && !!c.email })
 }))
 
 /**
@@ -5820,8 +5907,12 @@ function commitAutopilot(estId, contact, { steps, jobId } = {}) {
   // marked the quote 'sent' and moved the deal first, then queueEmail threw for a customer with no
   // address: the estimate stayed 'sent' with nothing mailed, every retry answered "Already sent",
   // and full-auto mode returned a 500 after those partial writes.
+  // Only an actual email needs an address. On a log-only shop the step this rule is reaching for
+  // is "the quote is out and we are waiting on them", which does not require a mail server — and
+  // blocking it there left full-auto doing nothing at all for a shop that never sends email.
+  const emailOn = emailMode(s)
   const recipient = documentRecipient(e, 'estimate')
-  if (recipient.blocked) {
+  if (emailOn && recipient.blocked) {
     mark('sent', 'Not sent', `${recipient.blocked} Add an email address to the customer, then send it.`, { estimate_id: estId, code: 'no_email' })
     return { invoice: null, job: jobId ? get('SELECT * FROM jobs WHERE id = ?', jobId) : get('SELECT * FROM jobs WHERE estimate_id = ?', estId), sent: false, blocked: true, code: 'no_email', error: recipient.blocked }
   }
@@ -5829,16 +5920,20 @@ function commitAutopilot(estId, contact, { steps, jobId } = {}) {
   tx(() => {
     run(`UPDATE estimates SET status='sent', sent_at=COALESCE(sent_at,?) WHERE id=?`, now(), estId)
     queueEmail({ contact,estimate_id:e.id,recipient_revision:e.recipient_revision,kind: 'estimate', subject: `Estimate ${e.estimate_number} from ${s.shop_name}`, template: s.email_template_estimate,
-      vars: { estimate_number: e.estimate_number, total: money(e.total) } })
+      vars: { estimate_number: e.estimate_number, total: money(e.total) }, deliver: emailOn })
   })
   syncPipeline(get('SELECT * FROM estimates WHERE id = ?', estId), 'sent')
-  logActivity('estimate', `Estimate ${e.estimate_number} sent to ${contact.name} by autopilot`, { contact_id: contact.id })
+  logActivity('estimate', emailOn
+    ? `Estimate ${e.estimate_number} sent to ${contact.name} by autopilot`
+    : `Estimate ${e.estimate_number} marked sent by autopilot — email off, link to hand over`, { contact_id: contact.id })
   // The same event the manual Send fires. Without it the shop's own rules never saw an autopilot
   // quote go out — the shipped default "Flag big quotes for a personal call" is dead on exactly
   // the path nobody is watching — and no webhook subscriber heard about it either, because
   // dispatchSubscriptions lives inside fireAuto.
   fireAuto('estimate.sent', { estimate: get('SELECT * FROM estimates WHERE id = ?', estId), contact, total: e.total })
-  mark('sent', 'Estimate sent', 'Waiting on the customer’s approval', { estimate_id: estId, approve_link: shareUrl('estimate', estId) })
+  mark('sent', emailOn ? 'Estimate sent' : 'Estimate marked sent',
+    emailOn ? 'Waiting on the customer’s approval' : 'Email is off — copy the link and send it to the customer yourself',
+    { estimate_id: estId, approve_link: shareUrl('estimate', estId) })
   const job = jobId ? get('SELECT * FROM jobs WHERE id = ?', jobId) : get('SELECT * FROM jobs WHERE estimate_id = ?', estId)
   return { invoice: null, job: job ? get('SELECT * FROM jobs WHERE id = ?', job.id) : null, sent: true }
 }
@@ -5851,7 +5946,7 @@ app.post('/api/autopilot/commit', wrap((req, res) => {
   const contact = get('SELECT * FROM contacts WHERE id = ?', e.contact_id)
   const steps = []
   const r = commitAutopilot(estId, contact, { steps })
-  if (r?.blocked) return res.status(400).json({ error: `${r.error} Open Delivery contacts on this document to update it.`, code: r.code, steps, estimate: get('SELECT * FROM estimates WHERE id = ?', estId) })
+  if (r?.blocked) return res.status(400).json({ error: recipientFix(r.error), code: r.code, steps, estimate: get('SELECT * FROM estimates WHERE id = ?', estId) })
   res.json({ ok: true, steps, already: !!r?.already, sent: !!r?.sent, invoice: r?.invoice || null, job: r?.job || null,
     email_live: notifyStatus(getSettings()).shop_email, estimate: get('SELECT * FROM estimates WHERE id = ?', estId) })
 }))
@@ -6013,7 +6108,10 @@ app.post('/api/agent/sessions/:pid/reply', outboundLimit, wrap((req, res) => {
   agentReply(s, text)
   const contact = s.contact_id ? get('SELECT * FROM contacts WHERE id = ?', s.contact_id) : null
   // If the visitor left an email/phone, actually reach them; otherwise it waits in the live chat.
-  if (contact?.email) queueEmail({ contact, subject: `Re: your message to ${getSettings().shop_name}`, template: text, vars: {}, kind: 'chat' })
+  // "Actually reach them" is still this shop's choice: with email switched off the reply goes into
+  // the record and the visitor has it on the chat they are sitting in, which is where they wrote.
+  const chatSettings = getSettings()
+  if (contact?.email) queueEmail({ contact, subject: `Re: your message to ${chatSettings.shop_name}`, template: text, vars: {}, kind: 'chat', deliver: emailMode(chatSettings) })
   else if (contact?.phone) queueSms({ contact, body: text })
   rtBroadcast('chat', { session: s.public_id })
   res.json({ ok: true, messages: sessionMessages(s.id) })
@@ -8648,6 +8746,8 @@ app.get('/api/activities', wrap((_req, res) => {
  */
 app.get('/api/outbox', wrap((req, res) => {
   const NEEDS = `delivered = 0 AND via IN ('draft', 'error', 'logged')`
+  // 'recorded' is deliberately NOT in that list: it is a send the shop made with email switched
+  // off, so it needs nothing from anyone. See queueEmail for the four states.
   const needs_sending = get(`SELECT COUNT(*) AS n FROM email_log WHERE ${NEEDS}`).n
   const rows = String(req.query.needs ?? '') === '1'
     ? all(`SELECT * FROM email_log WHERE ${NEEDS} ORDER BY id DESC LIMIT 500`)
@@ -8684,6 +8784,13 @@ app.post('/api/outbox/:id/send', outboundLimit, wrap(async (req, res) => {
   const c = row.contact_id ? get('SELECT email, phone FROM contacts WHERE id = ?', row.contact_id) : null
   const to = String(row.to_email || '').trim() || String((row.kind === 'sms' ? c?.phone : c?.email) || '').trim()
   if (!to) return res.status(400).json({ error: 'No address on file for this message — add one to the customer first.', code: 'no_recipient' })
+  // The one button in the product that means "mail THIS one, now". With email switched off there
+  // is no relay to hand it to, so say that plainly instead of trying anyway and answering 502
+  // "could not be sent" — which reads as a broken app rather than a switch the shop set itself.
+  if (row.kind !== 'sms' && !emailMode()) {
+    return res.status(409).json({ code: 'email_off',
+      error: 'Email is switched off for this shop, so nothing can be mailed from here. The message is already logged in the Outbox — copy it and send it yourself, or turn email back on in Settings → Shop.' })
+  }
   // Claim the row BEFORE the await, the way every sibling drain in this file does (qbo_sync goes
   // 'syncing', a webhook moves next_attempt_at, a PO goes 'submitting'). The already-sent check
   // above reads `delivered`, which is not written until after the relay answers — so two Send
@@ -9002,6 +9109,15 @@ app.put('/api/settings', requireRole('manager'), wrap(async (req, res) => {
   if ('anet_environment' in patch && !['sandbox','live'].includes(patch.anet_environment)) return res.status(400).json({error:'Choose sandbox or live.'})
   if ('anet_currency' in patch && !/^[A-Z]{3}$/.test(String(patch.anet_currency))) return res.status(400).json({error:'Use a three-letter merchant currency.'})
   if ('api_access' in patch && !['read','full'].includes(patch.api_access)) return res.status(400).json({error:'API access must be read or full.'})
+  // The email switch: 'email' mails the customer, 'log' only records the message and hands back a
+  // link. Rejected rather than coerced, like every other enumerated setting here — a typo must not
+  // quietly turn a shop's customer mail back on.
+  if ('send_email' in patch) {
+    const v = String(patch.send_email ?? '').trim()
+    if (!v) patch.send_email = 'email'
+    else if (!['email', 'log'].includes(v)) return res.status(400).json({ error: 'Choose whether documents are emailed to the customer or only logged with a link.', code: 'send_email_invalid' })
+    else patch.send_email = v
+  }
   if ('deposit_percent' in patch) { const n = Number(patch.deposit_percent); if (!Number.isFinite(n) || n < 1 || n > 100) return res.status(400).json({ error: 'Deposit must be a percentage from 1 to 100.', code: 'deposit_invalid' }); patch.deposit_percent = String(Math.round(n * 100) / 100) }
   // The two settings every document is formatted through are checked on the way IN, not folded to
   // a default on the way out. format.js does fall back to USD/en-US on a value it cannot use, so a

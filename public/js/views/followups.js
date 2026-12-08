@@ -9,7 +9,10 @@ import { api, $, esc, money, money0, fmtDate, setPage, empty, toast, go, on, con
  */
 export async function followupsView() {
   setPage('Follow-ups')
-  const d = await api.get('/api/followups')
+  // Whether a nudge really emails, so the confirmation and the toast can say what will happen.
+  // A shop that logs sends reads "records it, copy the link", not "an email goes to them now".
+  const [d, notif] = await Promise.all([api.get('/api/followups'), api.get('/api/notify/status').catch(() => ({}))])
+  const emailOff = notif?.send_email === 'log'
 
   const age = (n, unit = 'd') => (n == null ? '—' : `${n}${unit}`)
 
@@ -100,11 +103,17 @@ export async function followupsView() {
   const nudge = (path, title, verb) => async (e, t) => {
     e.stopPropagation()
     const who = t.dataset.who || 'this customer'
-    confirmModal(title, `An email goes to ${who} now. There is no way to unsend it.`, async () => {
+    // The copy has to match what the button will actually do: with email switched off it records
+    // the touch and hands over the link, so warning "there is no way to unsend it" is false.
+    confirmModal(title, emailOff
+      ? `This records the ${verb === 'follow-ups' ? 'follow-up' : 'reminder'} against ${who} and writes it to the Outbox. Nothing is emailed — you copy the link and send it yourself.`
+      : `An email goes to ${who} now. There is no way to unsend it.`, async () => {
       t.disabled = true
       try {
         const r = await api.post(path(t),{recipient_revision:Number(t.dataset.recipientRevision)})
-        toast(r.delivered === false ? `Drafted to the Outbox — ${verb} are on Manual` : `${verb === 'follow-ups' ? 'Follow-up' : 'Reminder'} sent to ${r.emailed_to || who}`)
+        toast(r.delivered === false
+          ? (r.send_email === 'log' ? `Marked sent for ${who} — nothing emailed` : `Drafted to the Outbox — ${verb} are on Manual`)
+          : `${verb === 'follow-ups' ? 'Follow-up' : 'Reminder'} sent to ${r.emailed_to || who}`)
         followupsView()
       } catch (err) { toast(err.message, true); t.disabled = false }
     }, 'Send it')

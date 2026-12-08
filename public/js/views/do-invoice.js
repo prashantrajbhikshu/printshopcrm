@@ -148,7 +148,10 @@ function drawSend() {
     try {
       const r = await api.post(`/api/invoices/${i.id}/send`, { recipient_revision: i.recipient_revision })
       $('#inv-actions').innerHTML = `<a class="btn ghost" href="#/invoices/${i.id}">Open ${esc(i.invoice_number)}</a>${state.job ? `<a class="btn ghost" href="#/jobs/${state.job.id}">Open the job</a>` : ''}`
-      $('#inv-sent').innerHTML = `<div class="sent-box"><p><strong>${r.email_live && r.emailed_to ? `Emailed to ${esc(r.emailed_to)}.` : 'Saved to Sent mail.'}</strong> ${r.email_live ? '' : 'Your shop email is not connected yet, so nothing went out. Copy the pay link above, or <a href="#/setup">connect email</a>.'}</p>
+      // The server says whether mail actually went (r.delivered), so the screen never has to infer
+      // it from whether SMTP happens to be configured — the two are different questions.
+      const emailed = r.delivered !== undefined ? !!r.delivered : !!(r.email_live && r.emailed_to)
+      $('#inv-sent').innerHTML = `<div class="sent-box"><p><strong>${emailed ? `Emailed to ${esc(r.emailed_to)}.` : 'Marked as sent.'}</strong> ${emailed ? '' : (r.send_email === 'log' ? 'Nothing was emailed — that is how your shop is set up. Copy the pay link above and send it however you like.' : 'Your shop email is not connected yet, so nothing went out. Copy the pay link above, or <a href="#/setup">connect email</a>.')}</p>
         <div class="guide-actions"><a class="btn primary" href="#/do/invoice">Bill someone else</a><a class="btn ghost" href="#/">Back to Home</a></div></div>`
     } catch (err) { toast(err.message, true); btn.disabled = false; btn.textContent = label }
   }

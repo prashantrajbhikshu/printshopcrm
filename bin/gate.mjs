@@ -1519,7 +1519,10 @@ await t('the two Follow-ups buttons obey the same switch the automation engine d
     const i = src.indexOf(route)
     assert.ok(i > 0, `${route} should still be there`)
     const body = src.slice(i, src.indexOf('\n}))', i))
-    assert.match(body, /const deliver = s\.mode_followups !== 'manual'/, `${what} ignores the shop's Manual follow-up mode`)
+    // Two switches decide whether mail leaves: the shop's Manual follow-up mode AND the one
+    // setting that says whether this shop emails at all (Settings → Customer documents). A route
+    // that reads only the first mails a customer on a log-only shop.
+    assert.match(body, /const deliver = emailMode\(s\) && s\.mode_followups !== 'manual'/, `${what} ignores the shop's Manual follow-up mode`)
     assert.match(body, /vars: \{[^}]*\},(?: origin: publicOrigin\(req\),)? deliver \}\)/, `${what} computes deliver and then does not pass it`)
     assert.match(body, /delivered: deliver/, `${what} must tell the screen which of the two things happened`)
     assert.match(body, /\$\{deliver \? '(?:sent|queued)' : 'drafted'\}/, '…and the customer timeline must distinguish a delivery request from an unsent draft')
@@ -1532,12 +1535,19 @@ await t('…and the button asks first, and reports what actually happened', asyn
   const root = join(dirname(fileURLToPath(import.meta.url)), '..')
   const fu = readFileSync(join(root, 'public/js/views/followups.js'), 'utf8')
   assert.match(fu, /confirmModal\(title,/, 'both buttons mail a live customer with no confirm and no undo')
+  // …on a shop that emails. Where it logs sends and hands over the link, the stock copy would be a
+  // lie in the opposite direction — warning about mail that is not going anywhere.
   assert.match(fu, /There is no way to unsend it/, '…and the copy has to say so')
+  assert.match(fu, /confirmModal\(title, emailOff\s*\n\s*\? `This records the [^`]*Nothing is emailed/, '…while a log-only shop is told what will really happen')
   // The un-awaited post is the half that made the toast a lie.
   assert.doesNotMatch(fu, /await api\.post\(`\/api\/estimates\/\$\{t\.dataset\.nudgeEst\}\/nudge`\)\n\s*toast\('Follow-up sent/,
     'a rejected send became an unhandled rejection while the toast said it had gone')
   assert.match(fu, /catch \(err\) \{ toast\(err\.message, true\); t\.disabled = false \}/, 'a failure has to be shown and the button given back')
-  assert.match(fu, /r\.delivered === false \? `Drafted to the Outbox/, 'in Manual mode the toast must not claim a send')
+  assert.match(fu, /r\.delivered === false/, 'in Manual mode the toast must not claim a send')
+  // Three outcomes now, and the toast has to distinguish them: emailed, a draft waiting for a
+  // person, and a log-only send nothing will ever mail. Each gets its own words.
+  assert.match(fu, /Drafted to the Outbox — \$\{verb\} are on Manual/, '…nor may a draft be reported as a send')
+  assert.match(fu, /Marked sent for \$\{who\} — nothing emailed/, '…and a log-only send must say nothing was emailed')
 })
 
 section('receptionist: one long message cannot become an unbounded prompt, forever')
@@ -16148,6 +16158,98 @@ section('money is written in the shop\'s own currency')
     // Sanity: the scan still reads the files, and the rule it enforces is the one that was needed.
     assert.ok(files.length > 40, 'the scan found the application tree')
     assert.ok(/<label[^>]*>[^<]*\(\$\/hr\)/.test(`      ${'<div class="field"><label>Shop rate ($/hr)</label>'} `), 'and the pattern still catches the label this fixed')
+  })
+}
+
+/* ---------- email is an option, and every send agrees about it ----------
+ * The complaint: "I will not actually send it to the customer. I just need it to change the status
+ * to sent as a mark — turn off everything with email actions, make it an option rather than a
+ * must-have." That is ONE setting (Settings → Customer documents → `send_email`), and the way it
+ * fails is not a crash: it is a route that was written before the setting existed and still calls
+ * queueEmail with its default `deliver: true`. That route mails a customer on a shop that has
+ * switched email off, and nothing anywhere says so.
+ *
+ * Two static rules, because a run-time test only covers the routes it happens to call:
+ *   1. every route whose body queues a customer email passes `deliver` explicitly, and it reads
+ *      the shop's switch;
+ *   2. no screen invents the outcome from SMTP being configured — the server answers `delivered`,
+ *      and a log-only shop is a different answer from a shop with no mail server yet. */
+section('email is an option: no send path can mail a shop that switched it off')
+{
+  const { readFileSync } = await import('node:fs')
+  const { join, dirname } = await import('node:path')
+  const { fileURLToPath } = await import('node:url')
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..')
+  const src = readFileSync(join(root, 'server.mjs'), 'utf8')
+
+  await t('the switch exists, defaults to the way the app always behaved, and is validated', async () => {
+    const dbm = await import('../lib/db.mjs')
+    const { DatabaseSync } = await import('node:sqlite')
+    const db = new DatabaseSync(':memory:')
+    dbm.initDb(db)
+    const prev = dbm.getDb(); dbm.setDefaultDb(db)
+    try {
+      assert.equal(dbm.getSettings().send_email, 'email', 'an existing shop must not be silently switched off by an upgrade')
+      dbm.applySettingsPatch({ send_email: 'log' })
+      assert.equal(dbm.getSettings().send_email, 'log', 'and the choice is live on the next send, no restart')
+    } finally { dbm.setDefaultDb(prev); db.close() }
+    assert.match(src, /if \('send_email' in patch\)[\s\S]{0,600}code: 'send_email_invalid'/,
+      'a value that means nothing must be refused, not stored — a typo cannot turn mail back on')
+  })
+
+  await t('every route that queues a customer email passes deliver, and reads the shop switch', () => {
+    const routes = [...src.matchAll(/^app\.(?:post|put)\('([^']+)'/gm)]
+    const missing = []
+    for (const m of routes) {
+      const start = m.index, body = src.slice(start, src.indexOf('\n})', start))
+      // queueEmail CALLS only: the function definition and the injected automation deps are
+      // elsewhere. Matched by position rather than by a closing brace, because the call carries a
+      // `vars: {...}` object of its own — which is exactly where a brace-matching regex stops, and
+      // that truncation is what would let a route with no `deliver` look like one that has it.
+      for (const call of body.matchAll(/queueEmail\(\{/g)) {
+        const window = body.slice(call.index, call.index + 900).split('\n})')[0]
+        if (!/\bdeliver\b/.test(window)) { missing.push(`${m[1]} queues a customer email with no deliver — queueEmail defaults to true, so it mails a log-only shop`); continue }
+        // `deliver: emailOn` / `, deliver }` are fine as long as the value itself came from the switch.
+        if (!/deliver:\s*(emailMode\(\w+\)|emailMode\(\)|emailOn)|, deliver \}/.test(window)
+          || (/deliver:\s*emailOn\b|, deliver \}/.test(window) && !/const emailOn = emailMode\(s\)|const deliver = emailMode\(s\) &&|deliver: emailMode\(/.test(body)))
+          missing.push(`${m[1]} passes a deliver it did not take from the shop's setting`)
+      }
+    }
+    assert.deepEqual(missing, [], missing.join('\n'))
+    // Sanity: the scan finds them at all, so a refactor that renames queueEmail cannot pass by silence.
+    assert.ok((src.match(/queueEmail\(\{/g) || []).length >= 8, 'the scan found the call sites')
+  })
+
+  await t('…and no email guard can answer no_email when the shop does not email', () => {
+    // One test, one place: the guard asks whether THIS shop can reach THIS customer the way it
+    // delivers, not whether an address exists.
+    assert.match(src, /const undeliverable = \(s, hasAddress\) => emailMode\(s\) && !hasAddress/, 'the guards must consult the setting')
+    for (const [what, guard] of [['customer', 'requireCustomerEmail'], ['document', 'requireDocumentEmail']]) {
+      const i = src.indexOf(`const ${guard} = `)
+      assert.ok(i > 0, `${guard} should still exist`)
+      const fn = src.slice(i, src.indexOf('\n}', i))
+      assert.match(fn, /undeliverable\(|emailMode\(/, `${what}: ${guard} must not refuse on a missing address when email is off`)
+    }
+    // And the truth: a logged send is not a pending one. Sending it later would be mail the shop
+    // said it does not want, so it never enters the sendable queue.
+    assert.match(src, /: 'recorded',now\(\)/, 'a log-only send must be recorded, not logged-as-sendable')
+  })
+
+  await t('every screen reads the server\'s answer instead of guessing from SMTP', () => {
+    // A screen that shows a Send button either reads the switch before it words the button, or it
+    // takes the server's answer after. Either is honest; guessing from `email_live` alone is not,
+    // because that says whether SMTP is wired, not whether this shop wants mail at all.
+    const views = ['do-estimate.js', 'do-invoice.js', 'estimates.js', 'invoices.js', 'board.js', 'reorder.js']
+    for (const f of views) {
+      const src = readFileSync(join(root, 'public', 'js', 'views', f), 'utf8')
+      assert.match(src, /delivered|send_email|__sendEmail/,
+        `${f} must take the server's answer (or the switch) before it words a confirmation`)
+    }
+    const board = readFileSync(join(root, 'public', 'js', 'views', 'board.js'), 'utf8')
+    assert.doesNotMatch(board, /toast\('Proof emailed to customer'\)/,
+      'the proof screen claimed a delivery it had not been told about')
+    assert.match(board, /r\?\.delivered \? 'Proof emailed to the customer' : 'Marked sent/,
+      '…and now says which of the two happened')
   })
 }
 

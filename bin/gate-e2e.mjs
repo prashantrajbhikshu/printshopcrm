@@ -3047,6 +3047,37 @@ try {
     }
     chk('…and nothing was written to the Outbox claiming otherwise', String(await outboxLen()), `^${before}$`)
 
+    /* …and the same four sends on a shop that has switched email off, which is the other half of
+     * the feature and the reason the guard exists in this shape. Nothing is mailed, the customer's
+     * address is nobody's business, and each button still does its real job: the quote records that
+     * it went out, the invoice records the demand, the reminder records the chase, the pay link is
+     * built and handed back. Measured on the same phone-only customer, immediately after. */
+    await req('PUT', '/api/settings', { body: { send_email: 'log' } })
+    const beforeIds = new Set(((await req('GET', '/api/outbox')).json?.rows || []).map((x) => x.id))
+    const logged = []
+    for (const [what, path] of [
+      ['emailing the invoice', `/api/invoices/${nmInv}/send`],
+      ['chasing it', `/api/invoices/${nmInv}/nudge`],
+      ['following up the quote', `/api/estimates/${nmEst}/nudge`],
+      ['sending a payment link', `/api/invoices/${nmInv}/request-payment`],
+    ]) {
+      const out = await req('POST', path)
+      logged.push([what, out])
+      chk(`with email off, ${what} works for a customer with no address`, String(out.status), '^200$')
+      chk(`…and does not claim a delivery (${what})`, String(out.json?.delivered), '^false$')
+    }
+    chk('…the pay link is still built, which is what the shop needs to hand over',
+      String(/\/p\/pay\/\d+/.test(String(logged.at(-1)[1].json?.link))), '^true$')
+    // The rows ARE written — they are the shop's record of what it told the customer — but none of
+    // them is something anyone has to press Send on. A logged send that queued itself for sending
+    // would be mail the shop said it does not want, one click away.
+    const freshRows = ((await req('GET', '/api/outbox')).json?.rows || []).filter((x) => !beforeIds.has(x.id))
+    chk('…the four sends are recorded in the Outbox, as the shop’s own record', String(freshRows.length), '^4$')
+    chk('…all marked recorded, none of them a draft', String(freshRows.every((x) => x.via === 'recorded')), '^true$')
+    const needsIds = new Set(((await req('GET', '/api/outbox?needs=1')).json?.rows || []).map((x) => x.id))
+    chk('…and none of them is waiting for anyone to send it', String(freshRows.some((x) => needsIds.has(x.id))), '^false$')
+    await req('PUT', '/api/settings', { body: { send_email: 'email' } })
+
     // A customer default does not silently reroute an existing invoice. Review its recipients.
     await req('PUT', `/api/contacts/${noMailC}`, { body: { name: 'Phone Only Signs', email: 'phoneonly@e2e.test' } })
     chk('a new customer email does not override a saved blank document recipient',
@@ -3119,6 +3150,15 @@ try {
     await req('PUT', '/api/settings', { body: { slack_bot_token: '__CLEAR__' } })
     chk('…and erased deliberately, without a route per integration',
       String(((await req('GET', '/api/settings')).json?.settings || {}).slack_bot_token_set), '^false$')
+
+    /* The email switch is a setting like any other, so it has to be refused on a value that means
+     * nothing rather than coerced — a typo must not quietly turn a shop's customer mail back on. */
+    chk('an email switch value nobody defined is refused, not stored',
+      String((await req('PUT', '/api/settings', { body: { send_email: 'maybe' } })).status), '^400$')
+    chk('…and the shop is left on the setting it had',
+      String(((await req('GET', '/api/settings')).json?.settings || {}).send_email), '^email$')
+    chk('…while an empty save means the default, the way a cleared field reads',
+      String(((await req('PUT', '/api/settings', { body: { send_email: '' } })).json || {}).send_email), '^email$')
   }
 
   /* ---------- a rule that names no stage does not mail the customer at every stage ----------
@@ -6205,7 +6245,13 @@ try {
    *  · POST /api/estimates/:id/send flipped the quote to `sent` and wrote "Estimate EST-1001
    *    emailed to customer" for a contact with no address.
    *
-   * The guard already existed, with the message already written. These two just never called it. */
+   * The guard already existed, with the message already written. These two just never called it.
+   *
+   * LEFT AS IT IS, and now measured both ways: email is an OPTION. This block runs on a shop with
+   * email ON, where a missing address is still a refusal — that is the honesty rule, because Send
+   * on this shop really would mail. The next few checks flip the one setting and prove the walk-in
+   * with no address at all can be quoted, marked sent and given the link, which is what a shop
+   * that never emails needs. Both readings must keep working. */
   {
     const T12 = createE2eDirectory('nomail')
     const P12 = PORT + 17
@@ -6234,11 +6280,39 @@ try {
       const est = (await J('POST', '/api/estimates', {
         contact_id: walkIn.id, items: [{ description: 'Gildan 5000 Tee — Black', qty: 48, unit_price: 12, sizes: { M: 24, L: 24 } }],
       })).json
+      // Two answers, and the shop chooses which it gets. This one DOES email, so a missing address
+      // is still a refusal — a Send that would mail must not claim a delivery it cannot make.
       const sent = await J('POST', `/api/estimates/${est.id}/send`, {})
-      chk('sending an estimate to a customer with no email is refused', String(sent.status), '^400$')
+      chk('with email ON, sending to a customer with no address is refused', String(sent.status), '^400$')
       chk('…by name, so the shop knows what to fix', JSON.stringify(sent.json), 'no_email')
+      chk('…and the refusal names the setting that makes it optional', String(sent.json?.error), 'Log only')
       const after = (await J('GET', `/api/estimates/${est.id}`)).json
       chk('…and the quote is not left claiming it was sent', String(after?.status), '^(draft|new)$')
+
+      /* ---------- the same walk-in, on a shop that does not email at all ----------
+       * What a shop with no mail server actually needs from this product: press Send, the quote is
+       * marked sent, the customer link is on screen to text or print. One setting, and every send
+       * in the shop follows it — the estimate, the invoice, the reminders, the proof. */
+      const switched = await J('PUT', '/api/settings', { send_email: 'log' })
+      chk('the shop can switch customer email off', String(switched.status), '^200$')
+      chk('…and the setting reads back', String(switched.json?.send_email), '^log$')
+      chk('…and the API tells a screen what Send will do', String((await J('GET', '/api/notify/status')).json?.send_email), '^log$')
+
+      const sentMarked = await J('POST', `/api/estimates/${est.id}/send`, {})
+      chk('with email off, the SAME estimate sends with no address on file', String(sentMarked.status), '^200$')
+      chk('…it does not claim a delivery', String(sentMarked.json?.delivered), '^false$')
+      chk('…and it hands over the link instead', String(/^\/p\/estimate\/\d+/.test(String(sentMarked.json?.share_url))), '^true$')
+      const marked = (await J('GET', `/api/estimates/${est.id}`)).json
+      chk('…the quote is marked sent, which is the whole point', String(marked?.status), '^sent$')
+      chk('…with the date it went out', String(!!marked?.sent_at), '^true$')
+
+      // …and back on, because a shop that later wires SMTP must get its real behaviour back.
+      await J('PUT', '/api/settings', { send_email: 'email' })
+      const est2 = (await J('POST', '/api/estimates', {
+        contact_id: walkIn.id, items: [{ description: 'Gildan 5000 Tee — Black', qty: 48, unit_price: 12, sizes: { M: 24, L: 24 } }],
+      })).json
+      chk('switching email back on restores the refusal on a new quote',
+        String((await J('POST', `/api/estimates/${est2.id}/send`, {})).status), '^400$')
 
       // The proof path — the one that also parks the job in an approval-gated stage.
       const job = (await J('POST', '/api/jobs', { contact_id: walkIn.id, title: 'Wanda tees', garment: 'Gildan 5000 Tee — Black', sizes: { M: 24, L: 24 } })).json

@@ -98,6 +98,9 @@ export async function outboxView(showNeeds = false) {
     // expected of anyone. Rendering both the same told a shop in Manual mode that its whole queue
     // was fine, while nothing had gone out and nothing ever would.
     if (m.via === 'draft') return `<span class="deliv"><span class="dot"></span>draft — needs sending</span>`
+    // 'recorded' is a send the shop made with email switched off: it IS the record of a message
+    // that was handed over by hand, so it must not read as a failure or as something still to do.
+    if (m.via === 'recorded') return `<span class="deliv ok"><span class="dot"></span>recorded — email off</span>`
     return `<span class="deliv"><span class="dot"></span>logged</span>`
   }
   // 'logged' belongs here as much as 'draft' and 'error' do. It is the state of EVERY message a
@@ -525,6 +528,23 @@ export async function settingsView({ draft } = {}) {
             ${ta('email_template_invoice', 'Invoice email')}
           </div></details>
       </div></div>
+
+    <div class="card">
+      <div class="card-h"><h3>Customer documents</h3><span class="pill ${s.send_email === 'log' ? '' : 'green'}">${s.send_email === 'log' ? 'Email off' : 'Email on'}</span></div>
+      <div class="card-b" id="sending">
+        <p class="dim" style="font-size:12.5px;margin-bottom:12px;line-height:1.6">What happens when you press Send on an estimate, invoice, proof or reminder. This is the one switch — a customer's address is never required here.</p>
+        <div class="field narrow"><label for="fs-send_email">Sending customer documents</label>
+          <select class="input" id="fs-send_email" name="send_email" aria-describedby="fs-send_email-hint">
+            <option value="log" ${s.send_email === 'log' ? 'selected' : ''}>Log only — mark it sent, copy the link</option>
+            <option value="email" ${s.send_email !== 'log' ? 'selected' : ''}>Email it to the customer</option>
+          </select>
+          <div class="dim" id="fs-send_email-hint" style="font-size:11.5px;margin-top:6px;line-height:1.6">${
+            s.send_email === 'log'
+              ? 'Send marks the document sent, writes it to the timeline and the Outbox, and gives you the customer link to text, email or print yourself. Nothing is mailed, and no customer needs an email address.'
+              : 'Send emails the customer at the address saved on the document. If there is no address yet, the screen asks for one first.'
+          }</div></div>
+      </div>
+    </div>
 
     <div class="card">
       <div class="card-h"><h3>Automation Modes</h3><span class="pill green">AI-first, manual-always</span></div>
@@ -979,7 +999,7 @@ export async function settingsView({ draft } = {}) {
     // "Settings saved", and came back to two blank fields and a greyed-out button, with no error
     // anywhere and no second path in the product. Some cards only exist in one edition, so a
     // missing container is skipped rather than throwing.
-    const CARDS = ['#shop', '#costing', '#ai', '#slack', '#online', '#suppliers', '#gdrive', '#modes', '#delivery', '#terms', '#tpl']
+    const CARDS = ['#shop', '#costing', '#ai', '#slack', '#online', '#suppliers', '#gdrive', '#sending', '#modes', '#delivery', '#terms', '#tpl']
     const payload = Object.assign({}, ...CARDS.map((sel) => ($(sel) ? formData($(sel)) : {})))
     // The upcharge inputs deliberately carry no `name`, so formData ignores them: they are one
     // setting, not four. applySettingsPatch serialises a JSON-shaped setting given as an object.

@@ -656,6 +656,17 @@ async function boot() {
     const me = await api.get('/api/auth/me')
     if (!me.authed) { location.href = '/login' + (/^#\/production\/jobs\/\d+(?:\?shop=[a-zA-Z0-9_-]+)?$/.test(location.hash)?location.hash:''); return }
     window.__me = me
+    /* How this shop sends customer documents, cached for the render pass. Shared panels (the
+     * delivery-contacts fold on an estimate, the invoice and quote screens) have to describe a
+     * blank address correctly: "no email saved" is a gap to fix on a shop that emails, and a
+     * perfectly normal state on one that logs sends and hands over the link. It is one setting,
+     * so it is read once here rather than fetched by every panel that mentions it — and the
+     * event lets a shop that flips it repaint without a reload. */
+    const readSendMode = () => api.get('/api/notify/status')
+      .then((n) => { window.__sendEmail = n?.send_email === 'log' ? 'log' : 'email' })
+      .catch(() => {})
+    readSendMode()
+    window.addEventListener('psc:settings', readSendMode)
     if (!me.single_tenant) $('#logout-btn').hidden = false
     updateTrialBar(me.billing)
     // Nudge a brand-new shop into setup — but only when they land on the root. A specific deep link

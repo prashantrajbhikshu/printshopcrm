@@ -291,36 +291,42 @@ function drawSend() {
     <h2 class="guide-q">${esc(e.estimate_number)} is ready · ${money(e.total)}</h2>
     ${c.email
       ? `<p class="guide-hint" id="g-send-hint">Send it to <strong>${esc(c.email)}</strong>. They get a link to look it over and approve it.</p>`
-      : `<p class="guide-hint" id="g-send-hint">${esc(c.name)} has no email on file yet. Add it and we send the estimate there.</p>
-         <div class="field narrow"><label for="g-email">Their email</label><input class="input" id="g-email" type="email" autocomplete="off" placeholder="name@example.com"></div>`}
+      : `<p class="guide-hint" id="g-send-hint">${esc(c.name)} has no email on file — that is fine. You get the customer link to text, email or print yourself.</p>
+         <div class="field narrow" id="g-email-field"><label for="g-email">Their email <span class="dim">(optional — only if we should send it)</span></label><input class="input" id="g-email" type="email" autocomplete="off" placeholder="name@example.com"></div>`}
     <div class="guide-actions" id="g-send-row">
       <button type="button" class="btn primary big" id="g-send">Send it to ${first} →</button>
       <a class="btn ghost big" href="#/estimates/${e.id}">Look it over first</a>
     </div>
     <div id="g-sent"></div>
   </section>`
-  // Say what the button will do BEFORE it is pressed. With no shop email connected nothing can go
-  // out, and the click used to answer "Marked as sent… nothing went out" only afterwards.
+  // Say what the button will do BEFORE it is pressed. Two reasons nothing would go out — the shop
+  // chose "log only" in Settings, or it has no SMTP connected — and both used to be explained only
+  // after the click. The shop's own switch is read first: a shop that never emails should not be
+  // told to go and connect SMTP it does not want.
   api.get('/api/notify/status').then((n) => {
     const btn = $('#g-send')
-    if (!btn || btn.disabled || n?.shop_email) return
+    if (!btn || btn.disabled || (n?.shop_email && n?.send_email !== 'log')) return
     emailOff = true
     btn.textContent = 'Mark sent & copy link →'
     const hint = $('#g-send-hint')
-    if (hint) hint.innerHTML = 'Your shop email is not connected yet, so this gives you a link to text or email them yourself. <a href="#/setup">Connect email</a>'
-    $('#g-email')?.closest('.field')?.remove()
+    if (hint) hint.innerHTML = n?.send_email === 'log'
+      ? 'Your shop is set to log sends and hand you the link, so this marks the estimate sent and gives you a link to text or email them yourself. <a href="#/settings">Change in Settings</a>'
+      : 'Your shop email is not connected yet, so this gives you a link to text or email them yourself. <a href="#/setup">Connect email</a>'
+    $('#g-email-field')?.remove()
   }).catch(() => {})
   let emailOff = false
   $('#g-send').onclick = async () => {
     const btn = $('#g-send'), label = btn.textContent
     const emailBox = $('#g-email')
-    if (emailBox && !emailBox.value.trim()) { toast('Type their email first', true); emailBox.focus(); return }
+    // An empty box is not an error: the address is optional, and the send below records the
+    // estimate and hands back the link either way. (It used to demand one and refuse.)
+
     btn.disabled = true; btn.textContent = 'Sending…'
     try {
       if (emailBox) state.contact = c = await api.put(`/api/contacts/${c.id}`, { email: emailBox.value.trim() })
       const fresh = await api.get(`/api/estimates/${e.id}`)
       const r = await api.post(`/api/estimates/${e.id}/send`, { recipient_revision: fresh.recipient_revision })
-      const emailed = r.email_live && r.emailed_to
+      const emailed = r.delivered !== undefined ? !!r.delivered : !!(r.email_live && r.emailed_to)
       // The server answers with a path; a link someone pastes into a text has to be whole.
       const link = r.share_url ? new URL(r.share_url, location.origin).href : ''
       $('#g-send-hint')?.remove()
@@ -328,7 +334,7 @@ function drawSend() {
       emailBox?.closest('.field')?.remove()
       const canManage = window.__me?.can_manage !== false
       $('#g-sent').innerHTML = `<div class="sent-box">
-        <p><strong>${emailed ? `Emailed to ${esc(r.emailed_to)}.` : 'Marked as sent.'}</strong> ${emailed ? '' : 'Your shop email is not connected yet, so nothing went out. Copy this link and send it yourself, or <a href="#/setup">connect email</a>.'}</p>
+        <p><strong>${emailed ? `Emailed to ${esc(r.emailed_to)}.` : 'Marked as sent.'}</strong> ${emailed ? '' : (emailOff ? 'Nothing was emailed — that is how your shop is set up. Copy this link and send it however you like.' : 'Your shop email is not connected yet, so nothing went out. Copy this link and send it yourself, or <a href="#/setup">connect email</a>.')}</p>
         ${emailed ? '' : `<div class="copy-row"><input class="input" readonly value="${esc(link)}" aria-label="Customer link"><button type="button" class="btn secondary" id="g-copy">Copy link</button></div>`}
         ${canManage ? '<p class="guide-hint">Want us to nudge them if they go quiet? <a href="#/auto-follow-ups">Turn on automatic follow-ups →</a></p>' : ''}
         <div class="guide-actions"><a class="btn primary" href="#/do/estimate">Make another estimate</a><a class="btn ghost" href="#/">Back to Home</a></div>
