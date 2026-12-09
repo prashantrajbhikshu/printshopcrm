@@ -1,4 +1,4 @@
-import { api, store, $, $$, el, esc, icon, money, fmtDate, relTime, pill, setPage, empty, toast, undoable, go, on, modal, closeModal, confirmModal, promptModal, formData, dueClass, dueLabel, daysOut, initials, onceClick, routeToken, routeIsCurrent } from '../core.js'
+import { api, store, session, $, $$, el, esc, icon, money, fmtDate, relTime, pill, setPage, empty, toast, undoable, go, on, modal, closeModal, confirmModal, promptModal, formData, dueClass, dueLabel, daysOut, initials, onceClick, routeToken, routeIsCurrent } from '../core.js'
 import { SIZES, sizeSummary, sizeKeys } from '../shared/pricing.js'
 import { contactForm } from './contacts.js'
 import { mountArtProduction } from '../art-production.js'
@@ -150,7 +150,15 @@ export async function boardView() {
     if (!e.target.closest('[data-nodrag]')) go(`/jobs/${t.dataset.id}`)
   })
   $('#new-job').onclick = () => jobForm(null, boardView)
-  if (new URLSearchParams(location.hash.split('?')[1] || '').get('new')) { history.replaceState(null, '', location.hash.split('?')[0]); jobForm(null, boardView) }
+  const openWith = new URLSearchParams(location.hash.split('?')[1] || '')
+  if (openWith.get('new')) {
+    // The customer comes from Customers → New, which sends ?contact=<id> back with the board. The
+    // query is cleared before the form opens — a reload must not reopen it — so the id is handed
+    // over rather than re-read off a hash that no longer has it.
+    const contact = +openWith.get('contact') || 0
+    history.replaceState(null, '', location.hash.split('?')[0])
+    jobForm(null, boardView, { contact })
+  }
 }
 
 function card(j, myNames = []) {
@@ -327,7 +335,11 @@ export function assigneeOptions(members, current = '', knownNames = []) {
     + (members.length ? '' : `<option value="__new">+ Someone else…</option>`)
 }
 
-export async function jobForm(job, after) {
+/** Where an unsaved job waits while its new customer is being created. Session, not local: the
+ *  draft is a one-trip hand-off, and a shop that abandons it should not find it days later. */
+const JOB_DRAFT_KEY = 'psc-job-draft'
+
+export async function jobForm(job, after, opts) {
   // Who works here, for the Assigned-to dropdown. Fetched alongside the customers so the form opens
   // in one round trip; a failure here must not stop a job being created, so it degrades to the
   // typed-name field the form had before.
@@ -345,31 +357,53 @@ export async function jobForm(job, after) {
   // board. With neither there is exactly one person and no list, so the field stays the free-text
   // input it has always been rather than a select with a single option in it.
   const namesOnOffer = members.length > 0 || knownNames.length > 0
+  /* Coming back from Customers → New.
+   *
+   * A shop that had no customer on file was sent there mid-job, and the job it was writing has to
+   * still be there: title, garment, quantities, due date, assignee. The draft is read once and
+   * cleared immediately — a version that lingered would refill a form the shop had since abandoned
+   * and, worse, overwrite a blank form on an unrelated job an hour later. */
+  let draft = null
+  if (!job) {
+    try {
+      draft = JSON.parse(session.get(JOB_DRAFT_KEY) || 'null')
+      session.remove(JOB_DRAFT_KEY)
+    } catch { draft = null }
+  }
+  // The customer just created comes back as an explicit id (see boardView), so the job reopens
+  // with them already chosen rather than asking the shop to type the name it entered a moment ago.
+  const pre = opts?.contact ? contacts.find((c) => c.id === +opts.contact) || null : null
   // The garment is what the purchase order buys. A job typed onto the board had no field for it
   // anywhere in the product, so its PO came back with no SKU and no cost and could never be
   // submitted. The datalist is the shop's own catalogue, and the style number has to stay ahead
   // of the first em-dash because that is what costFor() reads. (Fetched above, with the rest.)
   modal({
     title: job ? `Edit ${job.job_number}` : 'New job',
-    body: `<div class="field"><label>Customer *</label>${job || contacts.length
-        ? `<select class="input" name="contact_id" ${job ? 'disabled' : ''}>
-            ${job ? '' : '<option value="">Choose a customer…</option>'}
-            ${contacts.map((c) => `<option value="${c.id}" ${c.id === job?.contact_id ? 'selected' : ''}>${esc(c.name)}${c.company ? ` — ${esc(c.company)}` : ''}</option>`).join('')}</select>`
-        : `<div class="dim" style="font-size:13px">No customers yet — every job belongs to one.</div>
-          <button class="btn ghost sm" id="add-contact" style="margin-top:7px">+ Add your first customer</button>`}</div>
-      <div class="field"><label>Job title *</label><input class="input" name="title" value="${esc(job?.title || '')}" placeholder="200 tees — 2 color front"></div>
+    body: `<div class="field"><label for="job-customer">Customer *</label>
+        <div class="cac" id="cac">
+          <input class="input" id="job-customer" autocomplete="off" role="combobox" aria-autocomplete="list"
+                 aria-expanded="false" aria-controls="cac-list" aria-describedby="cac-hint"
+                 value="${esc(job?.contact_name || pre?.name || '')}${(job?.company || pre?.company) ? esc(` — ${job?.company || pre?.company}`) : ''}"
+                 ${job ? 'disabled' : ''} placeholder="Start typing a name, company or email…">
+          <input type="hidden" name="contact_id" value="${job?.contact_id ?? pre?.id ?? ''}">
+          <div class="cac-list" id="cac-list" role="listbox" hidden></div>
+        </div>
+        <div id="cac-hint" class="dim" style="font-size:11.5px;margin-top:5px">${job
+          ? 'The customer is fixed once a job exists.'
+          : 'Suggestions appear as you type. Not in the list? Create them — the job comes back with them already chosen.'}</div></div>
+      <div class="field"><label>Job title *</label><input class="input" name="title" value="${esc(job?.title || draft?.title || '')}" placeholder="200 tees — 2 color front"></div>
       <div class="grid2">
         <div class="field"><label>Decoration</label><select class="input" name="decoration">
-          ${decoOptions(job?.decoration)}</select></div>
-        <div class="field"><label>Quantities</label><input class="input" name="quantities" value="${esc(job?.quantities || '')}" placeholder="24 S / 60 M / 80 L / 36 XL"></div>
+          ${decoOptions(job?.decoration || draft?.decoration)}</select></div>
+        <div class="field"><label>Quantities</label><input class="input" name="quantities" value="${esc(job?.quantities || draft?.quantities || '')}" placeholder="24 S / 60 M / 80 L / 36 XL"></div>
       </div>
       <div class="field"><label>Garment</label>
-        <input class="input" name="garment" list="garment-styles" value="${esc(job?.garment || '')}"
+        <input class="input" name="garment" list="garment-styles" value="${esc(job?.garment || draft?.garment || '')}"
                placeholder="Gildan 5000 Heavy Cotton Tee — Black">
         <datalist id="garment-styles">${garments.map((g) => `<option value="${esc([g.brand, g.style, g.name].filter(Boolean).join(' '))}">`).join('')}</datalist>
         <div class="dim" style="font-size:11.5px;margin-top:4px">What the purchase order buys. Keep the style number first.</div></div>
       <div class="grid2">
-        <div class="field"><label>Due date</label><input class="input" name="due_date" type="date" value="${esc(job?.due_date || '')}"></div>
+        <div class="field"><label>Due date</label><input class="input" name="due_date" type="date" value="${esc(job?.due_date || draft?.due_date || '')}"></div>
         <div class="field"><label for="job-assigned">Assigned to</label>${namesOnOffer
           ? `<select class="input" id="job-assigned" name="assigned_to">${assigneeOptions(members, job?.assigned_to || '', knownNames)}</select>
              <input class="input" id="job-assigned-new" maxlength="80" placeholder="Their name" hidden style="margin-top:6px" aria-label="New employee name">
@@ -397,13 +431,103 @@ export async function jobForm(job, after) {
         pick.addEventListener('change', sync)
         sync()
       }
-      if (!job) $('[name="contact_id"]', bg)?.addEventListener('change', event => {
-        const contact = contacts.find(c => c.id === +event.target.value)
-        $('#job-shipping-address', bg).value = contact?.shipping_address || contact?.billing_address || ''
+      /* Customer, typed rather than scrolled.
+       *
+       * A shop's customer list is long and the person booking the job already knows the name, so a
+       * <select> of everyone was the wrong shape: forty entries to hunt through, no way to search,
+       * and the only "add" affordance appeared when the book was completely empty — meaning a
+       * walk-in could not be created from the second customer onwards. Typing now filters, and the
+       * last row always offers to create whoever is missing and continue.
+       *
+       * The dropdown is a plain div rather than <datalist>: a datalist cannot carry an "Add new"
+       * action or say WHY a new customer is needed, and mobile browsers render it so differently
+       * that the row would appear to do nothing on a phone. */
+      const box = $('#job-customer', bg)
+      const list = $('#cac-list', bg)
+      const hidden = $('[name="contact_id"]', bg)
+      let matches = [], active = -1
+      // The text a customer's row is printed as, so accepting a suggestion puts back exactly what
+      // is shown — picking and re-typing must not disagree about capitalisation or dashes.
+      const labelOf = (c) => `${c.name}${c.company ? ` — ${c.company}` : ''}`
+      const chosen = () => contacts.find((c) => String(c.id) === String(hidden.value))
+      const closeList = () => { list.hidden = true; list.innerHTML = ''; box.setAttribute('aria-expanded', 'false'); active = -1 }
+
+      /** Everyone not offered yet — asked of the server, so a customer added in another tab (or by
+       *  another person on the counter) is in the list without a reload. */
+      const searchCustomers = async (q) => {
+        try {
+          const r = await api.get(`/api/contacts?q=${encodeURIComponent(q)}`)
+          return r.contacts || []
+        } catch { return contacts }   // the list loaded with the form is still a usable answer
+      }
+
+      const createRow = () => `<button type="button" class="cac-new" role="option" data-cac-new aria-selected="false">
+          ${box.value.trim() ? `＋ New customer “${esc(box.value.trim())}”` : '＋ New customer'}
+        </button>`
+
+      const draw = () => {
+        const q = box.value.trim()
+        // Three is enough: the shop is typing a name they already know, and a long list pushes the
+        // fields they are trying to reach off a phone screen.
+        list.innerHTML = matches.slice(0, 3).map((c, i) => `<button type="button" class="cac-row${i === active ? ' on' : ''}"
+            role="option" data-cac-id="${c.id}" aria-selected="${i === active}">${esc(labelOf(c))}</button>`).join('') + createRow()
+        list.hidden = false
+        box.setAttribute('aria-expanded', 'true')
+      }
+
+      const accept = (i) => {
+        const c = matches[i]
+        if (!c) return
+        hidden.value = c.id
+        box.value = labelOf(c)
+        // Shipping prefills from the customer, as the old <select> did.
+        const ship = $('#job-shipping-address', bg)
+        if (ship) ship.value = c.shipping_address || c.billing_address || ''
+        closeList()
+      }
+
+      let seq = 0
+      box?.addEventListener('input', async () => {
+        // Typing after choosing someone means the choice no longer stands: leaving the id behind
+        // would file the job against a customer whose name is no longer on screen.
+        hidden.value = ''
+        const q = box.value.trim()
+        const mine = ++seq
+        matches = await searchCustomers(q)
+        if (mine !== seq) return          // a slower earlier keystroke must not repaint the list
+        active = -1
+        draw()
       })
-      // Opening the customer form closes this modal, so reopen the job form once it saves —
-      // it refetches contacts, which now includes the one just created.
-      $('#add-contact', bg)?.addEventListener('click', () => contactForm(null, () => jobForm(job, after)))
+
+      box?.addEventListener('keydown', (e) => {
+        const open = !list.hidden && list.childElementCount > 0
+        if (e.key === 'ArrowDown' && open) { e.preventDefault(); active = Math.min(active + 1, matches.slice(0, 3).length - 1); draw(); return }
+        if (e.key === 'ArrowUp' && open) { e.preventDefault(); active = Math.max(active - 1, -1); draw(); return }
+        if (e.key === 'Escape' && open) { e.preventDefault(); closeList(); return }
+        if (e.key === 'Enter' && open) {
+          // Enter inside the dropdown picks a customer instead of submitting the whole job form —
+          // which, with no customer chosen yet, is the "pick a customer" refusal it looks nothing
+          // like from the outside.
+          const row = list.querySelector('[aria-selected="true"]') || list.querySelector('.cac-row')
+          if (row && matches.length) { e.preventDefault(); accept(active >= 0 ? active : 0) }
+        }
+      })
+
+      // Clicking outside closes the list; mousedown rather than click, so it is gone before the
+      // click lands on whatever the shop actually meant to press.
+      bg.addEventListener('mousedown', (e) => { if (!e.target.closest('#cac')) closeList() })
+
+      on(list, '[data-cac-id]', (_e, t) => {
+        const id = Number(t.dataset.cacId)
+        accept(matches.findIndex((c) => c.id === id))
+      })
+      on(list, '[data-cac-new]', () => {
+        // The job is not saved yet, so "new customer" has to remember what was typed into it —
+        // title, garment, quantities, due date — and put it all back once the customer exists.
+        // The customer form closes this modal, so the draft has to survive that.
+        session.set(JOB_DRAFT_KEY, JSON.stringify(formData(bg)))
+        go('/contacts?new=1&after=job')
+      })
       onceClick($('#save', bg), job ? 'Saving…' : 'Creating…', async () => {
         const d = formData(bg)
         if (d.assigned_to === '__new') d.assigned_to = String($('#job-assigned-new', bg)?.value || '').trim()

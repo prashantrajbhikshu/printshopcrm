@@ -37,6 +37,21 @@ export const store = {
   set(key, value) { try { globalThis.localStorage?.setItem(key, String(value)) } catch { /* blocked, or full */ } },
 }
 
+/**
+ * The same guard for sessionStorage, for the one case that is not a preference: handing a
+ * half-written job across to the customer form and back. Session, not local — the hand-off is one
+ * trip, and a shop that abandons it should not find it days later in a different tab.
+ *
+ * Every caller goes through here because a blocked or full storage — Safari private mode, an
+ * iframe with site data disabled — otherwise throws inside a click handler, which is the one place
+ * a shop cannot recover from: the button appears to do nothing at all.
+ */
+export const session = {
+  get(key) { try { return globalThis.sessionStorage?.getItem(key) ?? null } catch { return null } },
+  set(key, value) { try { globalThis.sessionStorage?.setItem(key, String(value)) } catch { /* blocked, or full */ } },
+  remove(key) { try { globalThis.sessionStorage?.removeItem(key) } catch { /* blocked */ } },
+}
+
 export const api = {
   async req(method, url, body) {
     const opts = { method, headers: {} }

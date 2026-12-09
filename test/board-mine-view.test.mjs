@@ -19,7 +19,7 @@ const source = readFileSync(new URL('../public/js/views/board.js', import.meta.u
 const tick = () => new Promise((r) => setImmediate(r))
 
 /** A tiny DOM: enough for innerHTML scanning, $ lookups, and the event bindings the board uses. */
-function fixture({ d: board, staff, detail }) {
+function fixture({ d: board, staff, detail, customers }) {
   const nodes = new Map()
   class Node {
     constructor(id) { this.id = id; this.html = ''; this.value = ''; this.hidden = false; this.listeners = {}; this.bound = {}; this.choices = []; this.style = {}; this.textContent = ''; this.dataset = {}; this.disabled = false }
@@ -48,7 +48,9 @@ function fixture({ d: board, staff, detail }) {
       calls.push(path)
       if (path.startsWith('/api/board')) return board
       if (path === '/api/staff') return staff
-      if (path === '/api/contacts') return { contacts: [{ id: 1, name: 'Acme Tees' }] }
+      if (path === '/api/contacts') return { contacts: customers || [{ id: 1, name: 'Acme Tees' }] }
+      // The type-ahead asks the server for a search; the same book answers it.
+      if (path.startsWith('/api/contacts?')) return { contacts: customers || [{ id: 1, name: 'Acme Tees' }] }
       if (path === '/api/products') return { garments: [] }
       if (/^\/api\/jobs\/\d+$/.test(path)) return detail || { id: 1, art: [] }
       return {}
@@ -62,6 +64,12 @@ function fixture({ d: board, staff, detail }) {
   const ctx = vm.createContext({
     api,
     store: { get: () => null, set: (k, v) => { saved[k] = v } },
+    // The Web Storage shim from core.js. Tests that care about the job hand-off replace this.
+    session: {
+      get(k) { return (ctx.__sessionData || {})[k] ?? null },
+      set(k, v) { (ctx.__sessionData ||= {})[k] = v },
+      remove(k) { if (ctx.__sessionData) delete ctx.__sessionData[k] },
+    },
     // Everything outside #view (the page header's "+ New job", #board itself) still has to accept a
     // listener; it just has nothing to assert about, so it gets a stand-in node.
     $: (sel) => { const k = String(sel).replace(/^#/, ''); if (nodes.has(k)) return nodes.get(k); const n = new Node(k); nodes.set(k, n); return n },
@@ -69,14 +77,14 @@ function fixture({ d: board, staff, detail }) {
     el: () => { throw new Error('not used') },
     esc: (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])),
     icon: () => '', money: String, fmtDate: String, relTime: String, pill: String, setPage() {}, empty: () => '',
-    toast() {}, undoable() {}, go() {}, on: (root, sel, fn) => { bindings.set(sel, fn) },
+    toast() {}, undoable() {}, go: (h) => { ctx.__went = h }, on: (root, sel, fn) => { bindings.set(sel, fn) },
     modal(opts) { ctx.__lastModal = opts }, closeModal() {},
     // Recorded rather than run: the point of the test is WHICH decision reaches the server.
     confirmModal(title, msg, onYes) { ctx.__confirmed = { title, onYes } },
     promptModal(opts) { ctx.__prompted = opts; return Promise.resolve(ctx.__promptAnswer ?? null) },
     formData: () => ({}),
     dueClass: () => '', dueLabel: (v) => String(v ?? ''), daysOut: () => 4, initials: (n) => String(n || '').slice(0, 2),
-    onceClick: (node, _l, fn) => { if (node) node.listeners.click = fn }, routeToken: () => 1, routeIsCurrent: () => true,
+    onceClick: (node, _l, fn) => { if (node) { node.listeners = node.listeners || {}; node.listeners.click = fn } }, routeToken: () => 1, routeIsCurrent: () => true,
     SIZES: [], sizeSummary: () => '', sizeKeys: () => [], contactForm() {}, mountArtProduction() {},
     window: { addEventListener() {}, __me: { shop_name: 'Test shop' } },
     // jobDetailView paints its cards into #view and then walks the painted markup by id
@@ -381,4 +389,128 @@ test('a decision repaints the job that is open, not the art version\'s own numbe
   assert.ok(f.calls.includes('POST /api/art/42/decide'), 'the decision goes to the proof that was chosen')
   const reloads = f.calls.filter((c) => /^\/api\/jobs\/\d+$/.test(c))
   assert.deepEqual(reloads, ['/api/jobs/7'], `the open job must be what is repainted, got ${JSON.stringify(reloads)}`)
+})
+
+/* ---------------------------------------------------------------------------------------------
+ * Typing the customer, and creating one that is not in the book.
+ *
+ * "Instead of choosing customer from dropdown, want to write down where i get suggestion, and if
+ * there is no customer in the list when i press new customer, need to send to customer -> new then
+ * continue to the job."
+ * ------------------------------------------------------------------------------------------- */
+
+/** The form's modal, with a working customer box, list and hidden id. */
+async function openJobForm(extra = {}) {
+  const f = fixture({ d: board(), staff: { members: [] }, ...extra })
+  let mounted = null
+  f.ctx.modal = (opts) => { mounted = opts }
+  await f.ctx.__form(null, () => {})
+  // The markup is a string until modal() mounts it. Bind on a small stand-in DOM: the box, the
+  // list, and the hidden id are all this test needs, and `on()` is captured by the fixture.
+  const box = { value: '', listeners: {}, setAttribute() {}, addEventListener(t, fn) { this.listeners[t] = fn } }
+  const list = { hidden: true, innerHTML: '', children: [], childElementCount: 0, querySelector: () => null }
+  const hidden = { value: '' }
+  f.ctx.$ = (sel) => {
+    if (sel === '#job-customer') return box
+    if (sel === '#cac-list') return list
+    if (sel === '[name="contact_id"]') return hidden
+    return { value: '', addEventListener() {}, setAttribute() {}, style: {} }
+  }
+  f.ctx.$('#view').addEventListener = () => {}
+  // modal() has already been called; re-run its onMount against this stand-in. Every other control
+  // the form binds (Save, Assigned-to, the shipping prefill) gets a stand-in node, so this exercises
+  // the customer field without needing the rest of the form to exist.
+  const stub = () => ({ value: '', listeners: {}, style: {}, dataset: {}, disabled: false, hidden: false, innerHTML: '', addEventListener(t, fn) { this.listeners[t] = fn }, setAttribute() {}, querySelector: () => null, closest: () => null, getAttribute: () => '' })
+  const realDollar = f.ctx.$
+  // The form binds a dozen controls; only the three below have behaviour this test drives, so the
+  // rest get one shared stand-in that accepts any handler.
+  const saved = stub()
+  f.ctx.$ = (sel, root) => {
+    if (sel === '#job-customer') return box
+    if (sel === '#cac-list') return list
+    if (sel === '[name="contact_id"]') return hidden
+    if (sel === '#save') return saved
+    const n = realDollar(sel, root)
+    // The fixture hands back a Node for anything it has seen; give it the bits onMount expects.
+    const node = n || stub()
+    if (!node.addEventListener) node.addEventListener = () => {}
+    if (!node.style) node.style = {}
+    return node
+  }
+  mounted.onMount?.({ addEventListener() {}, querySelector: (sel) => f.ctx.$(sel) })
+  return { f, mounted, box, list, hidden }
+}
+
+test('typing a customer offers suggestions from the server, not just the list loaded with the form', async () => {
+  const { f, box, list } = await openJobForm()
+  const asked = []
+  const realGet = f.api.get
+  f.api.get = async (p) => { asked.push(p); return realGet(p) }
+  box.value = 'lis'
+  await box.listeners.input()
+  const search = asked.filter((p) => p.startsWith('/api/contacts?'))
+  assert.equal(search.length, 1, 'each keystroke searches')
+  assert.match(search[0], /\/api\/contacts\?q=lis/)
+  assert.equal(list.hidden, false, 'the list opens')
+})
+
+test('picking a suggestion fills the name and the id the job is filed against', async () => {
+  const { f, box, hidden } = await openJobForm()
+  box.value = 'Acme'
+  await box.listeners.input()
+  f.bindings.get('[data-cac-id]')({}, { dataset: { cacId: '1' } })
+  assert.equal(hidden.value, 1, 'the job must carry an id, not just text')
+  assert.equal(box.value, 'Acme Tees')
+})
+
+test('typing after choosing someone clears the choice, so a job cannot be filed against the wrong customer', async () => {
+  const { f, box, hidden } = await openJobForm()
+  box.value = 'Acme'
+  await box.listeners.input()
+  f.bindings.get('[data-cac-id]')({}, { dataset: { cacId: '1' } })
+  assert.equal(hidden.value, 1)
+  box.value = 'Acme T'
+  await box.listeners.input()
+  assert.equal(hidden.value, '', 'a renamed box must not keep the old id')
+})
+
+test('the last row is always "New customer", and it carries the job to Customers → New', async () => {
+  const { f, box, hidden } = await openJobForm()
+  box.value = 'Brand New Place'
+  await box.listeners.input()
+  const list = (await Promise.resolve(), f.ctx.$('#cac-list'))
+  assert.match(list.innerHTML, /data-cac-new/, 'a new customer is always reachable')
+  assert.match(list.innerHTML, /New customer/, 'and says so')
+  // Pressing it parks the half-written job and navigates to the customer form.
+  f.bindings.get('[data-cac-new]')()
+  assert.equal(f.ctx.__went, '/contacts?new=1&after=job', `expected the customer form, got ${f.ctx.__went}`)
+  assert.ok(f.ctx.__sessionData?.['psc-job-draft'], 'the job waits in sessionStorage')
+  assert.equal(hidden.value, '', 'no customer is chosen yet')
+})
+
+test('coming back with a new customer reopens the job with them already chosen', async () => {
+  const draft = JSON.stringify({ title: 'Hats for the fair', quantities: '24 M / 36 L', garment: 'Richardson 112', due_date: '2026-12-20' })
+  const f = fixture({ d: board(), staff: { members: [] } })
+  f.ctx.__sessionData = { 'psc-job-draft': draft }
+  let mounted = null
+  f.ctx.modal = (opts) => { mounted = opts }
+  await f.ctx.__form(null, () => {}, { contact: 1 })
+  // The customer chosen on the way through Customers → New.
+  assert.match(mounted.body, /name="contact_id" value="1"/)
+  assert.match(mounted.body, /value="Acme Tees"/)
+  // …and the job that was half-written is still there.
+  assert.match(mounted.body, /value="Hats for the fair"/)
+  assert.match(mounted.body, /value="24 M \/ 36 L"/)
+  assert.match(mounted.body, /value="Richardson 112"/)
+  assert.match(mounted.body, /value="2026-12-20"/)
+})
+
+test('the draft is used once: a second job does not inherit the first one\'s details', async () => {
+  const draft = JSON.stringify({ title: 'Hats for the fair' })
+  const f = fixture({ d: board(), staff: { members: [] } })
+  f.ctx.__sessionData = { 'psc-job-draft': draft }
+  let mounted = null
+  f.ctx.modal = (opts) => { mounted = opts }
+  await f.ctx.__form(null, () => {})
+  assert.equal(f.ctx.__sessionData['psc-job-draft'], undefined, 'the draft must be cleared as it is read')
 })

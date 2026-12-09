@@ -2050,3 +2050,24 @@ th[aria-sort] .th-sort-dir { opacity: 1; }
     letter-spacing: .4px; text-transform: uppercase; color: var(--txt-3); line-height: 1;
   }
 }
+
+/* ---------- customer type-ahead (New job) ----------
+   A shop's customer book is long, so the job form asks a question the person can answer by typing
+   rather than a <select> of everyone. The list floats over the fields below it — inline, it would
+   shove the rest of the form down the screen on every keystroke. */
+
+.cac { position: relative; }
+.cac-list {
+  position: absolute; z-index: 30; top: calc(100% + 4px); left: 0; right: 0;
+  background: var(--panel); border: 1px solid var(--line-2); border-radius: var(--r-md);
+  box-shadow: var(--shadow-lg, 0 10px 30px rgba(0,0,0,.28)); overflow: hidden;
+}
+.cac-row, .cac-new {
+  display: block; width: 100%; text-align: left; cursor: pointer;
+  padding: 9px 12px; font-size: var(--fs-sm); color: var(--txt-2);
+  background: none; border: 0; border-top: 1px solid var(--line);
+}
+.cac-row:first-child { border-top: 0; }
+.cac-row:hover, .cac-row.on, .cac-row:focus-visible { background: var(--panel-2); color: var(--txt); }
+.cac-new { color: var(--accent); font-weight: 600; border-top: 1px solid var(--line-2); }
+.cac-new:hover, .cac-new:focus-visible { background: var(--accent-glow); }

@@ -3450,7 +3450,8 @@ await t('a decoration outside the eight built-ins survives an edit', async () =>
   assert.ok(!decoOptions('<img src=x onerror=alert(1)>').includes('<img'), 'the stored value is escaped')
 
   // And the form really uses it.
-  assert.match(src, /name="decoration">\s*\$\{decoOptions\(job\?\.decoration\)\}/,
+  // The value comes from the job, or from the draft a job carries back from Customers → New.
+  assert.match(src, /name="decoration">\s*\$\{decoOptions\(job\?\.decoration \|\| draft\?\.decoration\)\}/,
     'the select must be built from the helper')
 })
 
@@ -15428,8 +15429,13 @@ section('a brand-new shop can open its first deal')
 
   await t('sanity: the sibling dialog that gets this right still does', () => {
     const board = read('public/js/views/board.js')
-    assert.match(board, /Add your first customer/, 'board.js is the pattern being mirrored — if it changed, re-read this rule')
-    assert.match(board, /Choose a customer…/, 'board.js should still offer the empty first option')
+    // board.js solved this by asking the customer's NAME rather than offering a <select>, and by
+    // making "+ New customer" the last row of the suggestion list — not a button that only exists
+    // when the book is empty. The hazard the sibling rules guard is unchanged: a control that
+    // silently pre-selects somebody. Here there is nothing selected until the shop picks or types.
+    assert.match(board, /id="cac-list"/, 'board.js is the pattern being mirrored — if it changed, re-read this rule')
+    assert.match(board, /data-cac-new/, 'and always offers to create the customer it cannot find')
+    assert.match(board, /placeholder="Start typing a name, company or email/, 'with an empty box, not a default choice')
   })
 
   await t('the deal dialog offers a way to make the customer it demands', () => {

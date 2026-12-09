@@ -142,10 +142,17 @@ export async function contactsView() {
   }
   let t
   $('#q').oninput = (e) => { ++sequence; disableExport(); clearTimeout(t); t = setTimeout(() => render(e.target.value), 180) }
-  $('#new-c').onclick = () => contactForm(null, (saved) => { render($('#q').value); offerNext(saved) })
+  $('#new-c').onclick = () => contactForm(null, (saved) => afterNewCustomer(saved, () => render($('#q').value)))
   $('#import-c').onclick = () => importContacts(() => render($('#q').value))
   $('#import-o').onclick = () => importOrders(() => render($('#q').value))
-  if (new URLSearchParams(location.hash.split('?')[1] || '').get('new')) { history.replaceState(null, '', location.hash.split('?')[0]); contactForm(null, (saved) => { render($('#q').value); offerNext(saved) }) }
+  // ?new=1 opens the form. ?after=job means the shop came here from a job it is still writing, so
+  // saving the customer returns to the board with them already chosen — see afterNewCustomer().
+  const params = new URLSearchParams(location.hash.split('?')[1] || '')
+  if (params.get('new')) {
+    const cameFromJob = params.get('after') === 'job'
+    history.replaceState(null, '', location.hash.split('?')[0])
+    contactForm(null, (saved) => afterNewCustomer(saved, () => render($('#q').value), cameFromJob))
+  }
   await render()
 }
 
@@ -270,6 +277,29 @@ export function importOrders(after) {
       $('#ocsv-go', bg).onclick = () => send(false)
     },
   })
+}
+
+/**
+ * What happens after a customer is created.
+ *
+ * From Customers, the useful next step is a choice (their page, an estimate) — that is offerNext().
+ * From a job in progress, the only useful next step is the job: the shop was sent here mid-form
+ * because the customer was not on file, and the draft it left behind is waiting. So this goes
+ * straight back to the board and hands the new id over as ?contact=, which reopens the job form
+ * with them filled in. Asking "what next?" there would be one more dialog between the shop and the
+ * work it was doing a minute ago.
+ */
+function afterNewCustomer(saved, refresh, cameFromJob) {
+  // The ?after=job marker is read BEFORE contactForm opens, then handed in: the form's own save
+  // path replaces the hash, so by the time this runs the query that said where to go is gone.
+  const back = cameFromJob === true
+  if (back && saved?.id) {
+    toast(`${saved.name} added — taking you back to the job`)
+    return go(`/board?new=1&contact=${saved.id}`)
+  }
+  if (back) return go('/board?new=1')
+  refresh?.()
+  offerNext(saved)
 }
 
 /** A customer was just added by hand. The next thing is nearly always a quote for them. */
