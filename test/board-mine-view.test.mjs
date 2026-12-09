@@ -19,10 +19,10 @@ const source = readFileSync(new URL('../public/js/views/board.js', import.meta.u
 const tick = () => new Promise((r) => setImmediate(r))
 
 /** A tiny DOM: enough for innerHTML scanning, $ lookups, and the event bindings the board uses. */
-function fixture({ d: board, staff }) {
+function fixture({ d: board, staff, detail }) {
   const nodes = new Map()
   class Node {
-    constructor(id) { this.id = id; this.html = ''; this.value = ''; this.hidden = false; this.listeners = {}; this.bound = {}; this.choices = [] }
+    constructor(id) { this.id = id; this.html = ''; this.value = ''; this.hidden = false; this.listeners = {}; this.bound = {}; this.choices = []; this.style = {}; this.textContent = ''; this.dataset = {}; this.disabled = false }
     get innerHTML() { return this.html }
     set innerHTML(html) {
       this.html = html
@@ -50,9 +50,10 @@ function fixture({ d: board, staff }) {
       if (path === '/api/staff') return staff
       if (path === '/api/contacts') return { contacts: [{ id: 1, name: 'Acme Tees' }] }
       if (path === '/api/products') return { garments: [] }
+      if (/^\/api\/jobs\/\d+$/.test(path)) return detail || { id: 1, art: [] }
       return {}
     },
-    post: async () => ({ id: 9, job_number: 'JOB-1009' }),
+    post: async (path) => { calls.push('POST ' + path); return { id: 9, job_number: 'JOB-1009', delivered: true } },
     put: async () => ({}),
   }
   // on() is called with a root the markup already replaced, so handlers live on the root that the
@@ -69,15 +70,23 @@ function fixture({ d: board, staff }) {
     esc: (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])),
     icon: () => '', money: String, fmtDate: String, relTime: String, pill: String, setPage() {}, empty: () => '',
     toast() {}, undoable() {}, go() {}, on: (root, sel, fn) => { bindings.set(sel, fn) },
-    modal(opts) { ctx.__lastModal = opts }, closeModal() {}, confirmModal() {}, formData: () => ({}),
+    modal(opts) { ctx.__lastModal = opts }, closeModal() {},
+    // Recorded rather than run: the point of the test is WHICH decision reaches the server.
+    confirmModal(title, msg, onYes) { ctx.__confirmed = { title, onYes } },
+    promptModal(opts) { ctx.__prompted = opts; return Promise.resolve(ctx.__promptAnswer ?? null) },
+    formData: () => ({}),
     dueClass: () => '', dueLabel: (v) => String(v ?? ''), daysOut: () => 4, initials: (n) => String(n || '').slice(0, 2),
     onceClick: (node, _l, fn) => { if (node) node.listeners.click = fn }, routeToken: () => 1, routeIsCurrent: () => true,
     SIZES: [], sizeSummary: () => '', sizeKeys: () => [], contactForm() {}, mountArtProduction() {},
     window: { addEventListener() {}, __me: { shop_name: 'Test shop' } },
-    document: { activeElement: null, body: new Node('body') },
+    // jobDetailView paints its cards into #view and then walks the painted markup by id
+    // (document.getElementById). The Node stand-in above only records innerHTML, so this returns
+    // from #view's own markup — enough for the page to finish rendering, which is what the art
+    // status tests read.
+    document: { activeElement: null, body: new Node('body'), getElementById: (k) => (nodes.get(k) && nodes.get(k).html?.includes(`id="${k}"`) ? nodes.get(k) : null) },
     location: { hash: '#/board' }, URLSearchParams, setTimeout, clearTimeout,
   })
-  vm.runInContext(source + '\n;globalThis.__board = boardView; globalThis.__form = jobForm; globalThis.__options = assigneeOptions', ctx)
+  vm.runInContext(source + '\n;globalThis.__board = boardView; globalThis.__form = jobForm; globalThis.__options = assigneeOptions; globalThis.__detail = jobDetailView', ctx)
   return { ctx, view, calls, saved, bindings, api, nodes, modal: () => ctx.__lastModal }
 }
 
@@ -260,4 +269,116 @@ test('editing a job keeps its current assignee selected', async () => {
   const select = mounted.body.match(/<select class="input" id="job-assigned"[\s\S]*?<\/select>/)[0]
   assert.match(select, /<option value="Priya Shah" selected>Priya Shah<\/option>/)
   assert.doesNotMatch(select, /<option value="Marco" selected>/)
+})
+
+/* ---------------------------------------------------------------------------------------------
+ * The proof status control.
+ *
+ * Artwork usually reaches a shop already approved — a mockup on WhatsApp, a "yes, print it" by
+ * voice — so the proof never needed emailing, and the product's only way to record that approval
+ * was a button that appeared solely on a proof already marked sent. The honest response was to
+ * email the customer for approval they had just given.
+ * ------------------------------------------------------------------------------------------- */
+
+const artJob = (art) => ({ id: 1, job_number: 'JOB-1', title: 'Tees', stage: 'new', contact_id: 1, contact_name: 'Acme', sizes: '{}', art, activities: [] })
+
+const version = (over) => ({ id: 5, version: 1, status: 'draft', original_name: 'final.png', mime: 'image/png', url: '/uploads/a.png', share_url: '/p/art/abc', notes: '', ...over })
+
+test('the current proof carries a status selector, and an older version does not', async () => {
+  const f = fixture({ d: board(), staff: { members: [] }, detail: artJob([version({ id: 5, version: 2 }), version({ id: 4, version: 1 })]) })
+  await f.ctx.__detail(1)
+  const html = f.view.innerHTML
+  // One control, on the newest version.
+  assert.equal((html.match(/data-art-status=/g) || []).length, 1)
+  assert.match(html, /data-art-status="5"/)
+  assert.doesNotMatch(html, /data-art-status="4"/)
+  // A superseded version keeps a plain, read-only status rather than offering a decision it
+  // cannot take — the server refuses to decide a replaced version.
+  const older = html.slice(html.indexOf('v1<'), html.indexOf('v1<') + 400)
+  assert.match(older, /draft/, 'the older version still says where it stands')
+  assert.doesNotMatch(older, /data-art-status/, 'but offers no menu')
+  assert.match(older, /Superseded/)
+})
+
+test('every answer the customer can give is on offer, including the ones that never needed an email', async () => {
+  const f = fixture({ d: board(), staff: { members: [] }, detail: artJob([version({ status: 'draft' })]) })
+  await f.ctx.__detail(1)
+  const select = f.view.innerHTML.match(/<select class="input"[^>]*data-art-status="5"[\s\S]*?<\/select>/)[0]
+  for (const [value, label] of [['draft', 'Not sent'], ['sent', 'Sent — waiting'], ['approved', 'Approved'], ['rejected', 'Changes requested'], ['superseded', 'Replaced']]) {
+    assert.match(select, new RegExp(`<option value="${value}"[^>]*>${label}</option>`), `${value} must be offered`)
+  }
+  // The draft version is the one selected, so the control shows where the proof actually stands.
+  assert.match(select, /<option value="draft" selected>/)
+})
+
+test('choosing Approved records the approval without emailing anyone first', async () => {
+  const f = fixture({ d: board(), staff: { members: [] }, detail: artJob([version({ status: 'draft' })]) })
+  f.ctx.window.__me = { name: 'Priya Shah' }
+  await f.ctx.__detail(1)
+  const handler = f.bindings.get('[data-art-status]')
+  assert.equal(typeof handler, 'function', 'the status control must be wired')
+  await handler({}, { value: 'approved', dataset: { artStatus: '5', v: '1', now: 'draft' } })
+  // It asks first — approving releases the job to prepress and starts the clock.
+  assert.match(f.ctx.__confirmed.title, /Record approval of v1\?/)
+  await f.ctx.__confirmed.onYes()
+  const posted = f.calls.filter((c) => c === 'POST /api/art/5/decide')
+  assert.equal(posted.length, 1, 'exactly one decision, through the route that moves the job')
+})
+
+test('a rejection asks what the customer wanted, and records the answer with it', async () => {
+  const f = fixture({ d: board(), staff: { members: [] }, detail: artJob([version({ status: 'sent' })]) })
+  f.ctx.__promptAnswer = 'Back print in the wrong colour'
+  await f.ctx.__detail(1)
+  const handler = f.bindings.get('[data-art-status]')
+  await handler({}, { value: 'rejected', dataset: { artStatus: '5', v: '1', now: 'sent' } })
+  assert.match(f.ctx.__prompted.label, /What did the customer ask for\?/)
+  assert.equal(f.calls.filter((c) => c === 'POST /api/art/5/decide').length, 1)
+})
+
+test('a rejection dialog that is cancelled records nothing', async () => {
+  const f = fixture({ d: board(), staff: { members: [] }, detail: artJob([version({ status: 'sent' })]) })
+  f.ctx.__promptAnswer = null   // every way out of promptModal, Cancel included
+  await f.ctx.__detail(1)
+  await f.bindings.get('[data-art-status]')({}, { value: 'rejected', dataset: { artStatus: '5', v: '1', now: 'sent' } })
+  assert.equal(f.calls.filter((c) => c.startsWith('POST /api/art')).length, 0, 'an abandoned dialog must not write a rejection')
+})
+
+test('changing to the value already on the proof does nothing at all', async () => {
+  const f = fixture({ d: board(), staff: { members: [] }, detail: artJob([version({ status: 'sent' })]) })
+  await f.ctx.__detail(1)
+  const before = f.calls.length
+  await f.bindings.get('[data-art-status]')({}, { value: 'sent', dataset: { artStatus: '5', v: '1', now: 'sent' } })
+  assert.equal(f.calls.length, before, 'opening a select and closing it is not a decision')
+})
+
+test('choosing Sent goes through the send route, not a status write, because it emails and needs an address', async () => {
+  const f = fixture({ d: board(), staff: { members: [] }, detail: artJob([version({ status: 'draft' })]) })
+  await f.ctx.__detail(1)
+  await f.bindings.get('[data-art-status]')({}, { value: 'sent', dataset: { artStatus: '5', v: '1', now: 'draft' } })
+  assert.equal(f.calls.filter((c) => c === 'POST /api/art/5/send').length, 1)
+})
+
+test('a proof the customer already decided cannot be quietly re-decided from the dropdown', async () => {
+  const f = fixture({ d: board(), staff: { members: [] }, detail: artJob([version({ status: 'approved' })]) })
+  await f.ctx.__detail(1)
+  const select = f.view.innerHTML.match(/<select class="input"[^>]*data-art-status="5"[\s\S]*?<\/select>/)[0]
+  // The approved value is shown; every other answer is disabled, mirroring the server's guard.
+  assert.match(select, /<option value="approved" selected>/)
+  for (const other of ['sent', 'rejected']) {
+    assert.match(select, new RegExp(`<option value="${other}"[^>]*disabled`), `${other} must be disabled on a decided proof`)
+  }
+})
+
+test('a decision repaints the job that is open, not the art version\'s own number', async () => {
+  // art version ids and job ids are different sequences and overlap early. Binding the handler's
+  // art id to a variable called `id` shadowed the job id the whole view is built around, so the
+  // page reloaded job #5 after deciding proof #5 — usually somebody else's job, sometimes a 404.
+  const f = fixture({ d: board(), staff: { members: [] }, detail: artJob([version({ id: 42, version: 1, status: 'draft' })]) })
+  await f.ctx.__detail(7)                    // job 7 …
+  f.calls.length = 0
+  await f.bindings.get('[data-art-status]')({}, { value: 'approved', dataset: { artStatus: '42', v: '1', now: 'draft' } })
+  await f.ctx.__confirmed.onYes()
+  assert.ok(f.calls.includes('POST /api/art/42/decide'), 'the decision goes to the proof that was chosen')
+  const reloads = f.calls.filter((c) => /^\/api\/jobs\/\d+$/.test(c))
+  assert.deepEqual(reloads, ['/api/jobs/7'], `the open job must be what is repainted, got ${JSON.stringify(reloads)}`)
 })

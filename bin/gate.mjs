@@ -1772,8 +1772,15 @@ await t('the art card offers a re-send and a recorded approval on a rejected pro
   const row = src.slice(src.lastIndexOf('wrap-row', i), i)
   assert.match(row, /a\.status === 'draft' \|\| a\.status === 'rejected'/,
     'Send must be reachable on a rejected proof, not only a draft')
-  assert.match(row, /data-decide=/, 'and an approval that arrived by phone must have somewhere to be recorded')
-  assert.match(src, /decision: 'approved'/, 'with a handler behind it')
+  // The status control sits on the version's header line, not in the action row, so this reads the
+  // whole card: a proof that arrived on WhatsApp must have somewhere for the answer to be recorded.
+  assert.match(src, /data-art-status=/, 'and an approval that arrived on WhatsApp must have somewhere to be recorded')
+  assert.match(src, /artStatusOptions\(\s*a\.status/, 'the status control must show the version\u2019s own value')
+  // The fallback branch is what keeps an older version read-only: a replaced version gets the pill,
+  // and the server refuses to decide one anyway.
+  assert.match(src, /: pill\(a\.status\)\}\$\{a\.id!==j\.art\[0\]\?\.id/, 'and only on the current version')
+  assert.match(src, /decision: 'approved'/, 'with an approval handler behind it')
+  assert.match(src, /decision: 'rejected'/, 'and a way to record a rejection, which no staff screen had before')
 })
 
 section('the Autopilot finish screen reports what actually happened')

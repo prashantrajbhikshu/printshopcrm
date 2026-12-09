@@ -1,4 +1,4 @@
-import { api, store, $, $$, el, esc, icon, money, fmtDate, relTime, pill, setPage, empty, toast, undoable, go, on, modal, closeModal, confirmModal, formData, dueClass, dueLabel, daysOut, initials, onceClick, routeToken, routeIsCurrent } from '../core.js'
+import { api, store, $, $$, el, esc, icon, money, fmtDate, relTime, pill, setPage, empty, toast, undoable, go, on, modal, closeModal, confirmModal, promptModal, formData, dueClass, dueLabel, daysOut, initials, onceClick, routeToken, routeIsCurrent } from '../core.js'
 import { SIZES, sizeSummary, sizeKeys } from '../shared/pricing.js'
 import { contactForm } from './contacts.js'
 import { mountArtProduction } from '../art-production.js'
@@ -500,6 +500,34 @@ function splitForm(job, lines, rest, after) {
 
 /* ---------- job detail ---------- */
 
+/**
+ * What a shop can say about a proof version, in the order the work happens.
+ *
+ * The three middle values are the customer's answer: draft (not asked yet), sent (asked, waiting),
+ * approved, rejected. `superseded` is not a choice — it is what a replaced version already is, and
+ * the server refuses to decide one, so it is only ever shown as the current value for an older
+ * version. `decided` mirrors the /decide guard so the select cannot offer a change the server will
+ * refuse: once a version is approved or rejected, that IS the record of what the customer said, and
+ * changing it would re-fire art.approved (and the "proof approved → email them" automation with it).
+ */
+const ART_STATUSES = [
+  ['draft', 'Not sent'],
+  ['sent', 'Sent — waiting'],
+  ['approved', 'Approved'],
+  ['rejected', 'Changes requested'],
+  ['superseded', 'Replaced'],
+]
+const ART_DECIDED = ['approved', 'rejected']
+
+const artStatusOptions = (current, locked) => ART_STATUSES.map(([k, l]) => {
+  // A decided version keeps its own value selectable so the control still displays it, but every
+  // other choice is disabled — the select reads as a record, not a menu.
+  const other = locked && ART_DECIDED.includes(current) && k !== current
+  // No stray spaces around the attributes: a select's markup is read by the gate and by tests, and
+  // `<option value="x" selected >` is hard to match on.
+  return `<option value="${k}"${k === current ? ' selected' : ''}${other ? ' disabled' : ''}>${esc(l)}</option>`
+}).join('')
+
 export async function jobDetailView(id) {
   const nav = routeToken()
   const [j, roi] = await Promise.all([api.get(`/api/jobs/${id}`), api.get(`/api/roi/${id}`).catch(() => null)])
@@ -558,7 +586,21 @@ export async function jobDetailView(id) {
               ${(a.mime || '').startsWith('image/') ? `<img class="art-thumb" src="${esc(a.url || `/uploads/${a.filename}`)}" alt="v${a.version}">`
                 : `<div class="art-thumb" style="display:grid;place-items:center;font-size:26px">◈</div>`}
               <div style="padding:10px">
-                <div class="row"><strong style="font-size:12.5px">v${a.version}</strong><div class="sp"></div>${pill(a.status)}${a.id!==j.art[0]?.id?'<span class="tag">Superseded</span>':''}</div>
+                <div class="row"><strong style="font-size:12.5px">v${a.version}</strong><div class="sp"></div>${a.id===j.art[0]?.id
+                  /* The status used to be a read-only pill. Most of this shop's artwork arrives already
+                     approved — a mockup on WhatsApp, a "yes, print it" by voice — so the proof never
+                     needed to be sent, and the only way to record the approval was a button gated on
+                     `status === 'sent'`. The workaround was to email the customer asking for approval
+                     they had just given. So the status itself is the control: pick "Approved" and the
+                     shop records what the customer said. Every option still goes through /decide, which
+                     is the route that moves the job to prepress, restarts the turnaround clock, fires
+                     art.approved and logs who did it. 'sent' says "I emailed them" and is the only one
+                     that needs a customer address, so it stays the send route. */
+                  ? `<label class="sr-only" for="art-status-${a.id}">Status of proof v${a.version}</label>
+                     <select class="input" id="art-status-${a.id}" style="width:auto;padding:2px 6px;font-size:12px"
+                             data-art-status="${a.id}" data-v="${a.version}" data-now="${esc(a.status)}"
+                             title="What the customer has said about this version">${artStatusOptions(a.status, true)}</select>`
+                  : pill(a.status)}${a.id!==j.art[0]?.id?'<span class="tag">Superseded</span>':''}</div>
                 <div class="dim" style="font-size:11px;margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(a.original_name || '')}</div>
                 ${a.notes ? `<div class="muted" style="font-size:11.5px;margin-top:5px;font-style:italic">"${esc(a.notes)}"</div>` : ''}
                 <div class="wrap-row" style="margin-top:8px">
@@ -571,7 +613,6 @@ export async function jobDetailView(id) {
                         only these two conditions stopped it. */''}
                   ${a.id===j.art[0]?.id && (a.status === 'draft' || a.status === 'rejected') ? `<button class="btn sm" data-send="${a.id}">${a.status === 'rejected' ? 'Send it again' : 'Send for approval'}</button>` : ''}
                   ${a.status !== 'draft' ? `<a class="btn ghost sm" href="${esc(a.share_url)}" target="_blank">Proof link</a>` : ''}
-                  ${a.id===j.art[0]?.id && a.status === 'sent' ? `<button class="btn ghost sm" data-decide="${a.id}" data-v="${a.version}">Approved by phone</button>` : ''}
                   <a class="btn ghost sm" href="${esc(a.url || `/uploads/${a.filename}`)}" target="_blank">Open</a>
                   <button class="btn ghost sm" data-delart="${a.id}" data-v="${a.version}" data-st="${a.status}">Delete</button>
                 </div>
@@ -675,7 +716,7 @@ export async function jobDetailView(id) {
     const owed = j.invoice_id ? Math.round(((Number(j.amount_due) || 0) - (Number(j.amount_paid) || 0)) * 100) / 100 : 0
     if (to >= order.indexOf('production') && was < order.indexOf('production') && !approved)
       return ['No approved proof yet', (j.art || []).length
-        ? 'The customer has not approved the proof on this job. If they approved by phone or email, use “Approved by phone” on the proof first so it is on record. Move it to the press anyway?'
+        ? 'The customer has not approved the proof on this job. If they approved on WhatsApp, by phone or by replying to the email, set the proof status to Approved first so it is on record. Move it to the press anyway?'
         : 'Nothing has been uploaded for the customer to approve. Move it to the press anyway?', 'Move it anyway']
     if (stage === 'complete' && j.stage !== 'complete' && owed > 0)
       return ['This job is not paid yet', `${money(owed)} is still owed on its invoice. Mark the job complete anyway? The invoice stays open either way.`, 'Mark complete']
@@ -728,19 +769,74 @@ export async function jobDetailView(id) {
       jobDetailView(id)
     } catch (e) { toast(e.message, true); t.disabled = false }
   })
-  /* The other way out of a rejection: the customer approved by phone or by replying to the email
-   * rather than clicking the button on the proof page, which is how a good half of approvals
-   * actually happen. Without it, an approval that came in any other way had nowhere to be
-   * recorded and the job sat in art_approval forever. The route has always existed. */
-  on($('#art-list'), '[data-decide]', (_e, t) => confirmModal(`Record approval of v${t.dataset.v}?`,
-    'Use this when the customer approved by phone or email instead of clicking Approve on the proof page. The job releases to prepress and the approval is logged against you.',
-    async () => {
+  /* The status control. A shop receives most approvals outside the product — a WhatsApp "yes",
+   * a phone call, a reply to the email — and before this the only way to write that down was a
+   * button that appeared solely on a proof already marked sent, so the honest response was to
+   * email the customer for approval they had just given. Choosing a status here records what was
+   * actually said, and every value still goes through the route that carries the consequences.
+   *
+   * Both actions are keyed on the change, not the control: a select fires change on the same value
+   * if the shop merely opens it, and re-deciding is refused by the server anyway — but a no-op that
+   * still costs a request and a full repaint is worse than one that never happens. */
+  on($('#art-list'), '[data-art-status]', async (_e, t) => {
+    const now = t.dataset.now
+    const want = t.value
+    // Opening the list and closing it on the same value is not a decision. Put it back and stop.
+    if (want === now) return
+    const v = t.dataset.v
+    // NOT `id` — that is the job this page is showing, and shadowing it here would repaint the
+    // wrong job (or a 404) after every decision.
+    const artId = t.dataset.artStatus
+    const restore = () => { t.value = now }
+    if (want === 'sent') {
+      // "I emailed them": the send route stamps sent_at, queues the mail and moves an
+      // approval-gated job to art_approval — the reason it is not just a status write. It also
+      // refuses a customer with no email address, because a proof nobody was written to is a job
+      // that waits forever; that refusal arrives as the route's own message.
+      t.disabled = true
       try {
-        await api.post(`/api/art/${t.dataset.decide}/decide`, { decision: 'approved', by: 'recorded by the shop' })
-        toast('Approval recorded')
+        const r = await api.post(`/api/art/${artId}/send`)
+        toast(r?.delivered ? 'Proof emailed to the customer' : 'Marked sent — nothing emailed. Copy the approval link to send it yourself')
         jobDetailView(id)
-      } catch (e) { toast(e.message, true) }
-    }, 'Record approval'))
+      } catch (err) { restore(); t.disabled = false; toast(err.message, true) }
+      return
+    }
+    if (want === 'rejected') {
+      // A rejection carries a reason, and the proof page shows it back to the customer as what
+      // they asked for. promptModal resolves null on every way out, including Cancel — so an
+      // abandoned dialog leaves the proof alone rather than recording a rejection with no note.
+      restore()
+      const note = await promptModal({
+        title: `Record changes requested on v${v}?`,
+        label: 'What did the customer ask for?',
+        placeholder: 'Back print in the wrong colour…',
+        okLabel: 'Record',
+        hint: 'This goes on the proof and the job timeline. The job stays where it is and waits for a corrected version.',
+      })
+      if (note == null) return
+      try {
+        await api.post(`/api/art/${artId}/decide`, { decision: 'rejected', notes: note, by: window.__me?.name || 'recorded by the shop' })
+        toast('Changes requested — recorded')
+        jobDetailView(id)
+      } catch (err) { toast(err.message, true) }
+      return
+    }
+    if (want === 'approved') {
+      restore()
+      return confirmModal(`Record approval of v${v}?`,
+        'Use this when the customer approved on WhatsApp, by phone or by replying to the email. The job releases to prepress, the turnover starts from now, and the approval is logged against you.',
+        async () => {
+          try {
+            await api.post(`/api/art/${artId}/decide`, { decision: 'approved', by: window.__me?.name || 'recorded by the shop' })
+            toast('Approval recorded')
+            jobDetailView(id)
+          } catch (err) { toast(err.message, true) }
+        }, 'Record approval')
+    }
+    // superseded is what a replaced version already is. Nothing to write.
+    restore()
+    toast('That version was replaced by a newer one — set the status on the current version.', true)
+  }, 'change')
   // Taking a proof back off the job. Until this existed there was no way to remove artwork
   // uploaded to the wrong job — the proof page and the raw file both kept serving it to anyone
   // holding the emailed link, and the only route that deleted art refused job art by construction.
