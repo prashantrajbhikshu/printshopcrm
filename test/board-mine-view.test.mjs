@@ -514,3 +514,47 @@ test('the draft is used once: a second job does not inherit the first one\'s det
   await f.ctx.__form(null, () => {})
   assert.equal(f.ctx.__sessionData['psc-job-draft'], undefined, 'the draft must be cleared as it is read')
 })
+
+/* ---------------------------------------------------------------------------------------------
+ * The name typed into the job form reaches the customer form.
+ *
+ * "new job, customer, new customer, need to get the customers name from the job form to new
+ * customer form" — the box has no `name` attribute (it is not a field the job save posts), so
+ * formData() never saw it and the one thing the shop had typed was the one thing lost.
+ * ------------------------------------------------------------------------------------------- */
+
+test('the name typed into the job form travels to the customer form', async () => {
+  const { f, box } = await openJobForm()
+  box.value = 'Bella Vista Bistro'
+  await box.listeners.input()
+  f.bindings.get('[data-cac-new]')()
+  const draft = JSON.parse(f.ctx.__sessionData['psc-job-draft'])
+  assert.equal(draft.new_customer_name, 'Bella Vista Bistro',
+    'the typed name must survive the hand-off, or the shop is asked for it twice')
+})
+
+test('a name already chosen from the list is not re-offered as a new customer', async () => {
+  const { f, box } = await openJobForm()
+  box.value = 'Acme'
+  await box.listeners.input()
+  f.bindings.get('[data-cac-id]')({}, { dataset: { cacId: '1' } })
+  // Chosen, then the shop presses New anyway: the box now reads the chosen customer's name, and
+  // that is what would be offered — not a half-typed fragment from before the choice.
+  f.bindings.get('[data-cac-new]')()
+  const draft = JSON.parse(f.ctx.__sessionData['psc-job-draft'])
+  assert.equal(draft.new_customer_name, 'Acme Tees')
+})
+
+test('the name is handed to contactForm as its starting value', () => {
+  // contactsView reads the draft and passes it through; this checks the receiving contract, which
+  // is the half that a future change could silently break.
+  const src = readFileSync(new URL('../public/js/views/contacts.js', import.meta.url), 'utf8')
+  assert.match(src, /typedName = JSON\.parse\(session\.get\('psc-job-draft'\)[^\n]*new_customer_name/,
+    'the customer view must read the name off the draft')
+  // The call itself: the third argument is the form's starting state.
+  assert.match(src, /afterNewCustomer\(saved, \(\) => render\(\$\('#q'\)\.value\), cameFromJob\), \{ name: typedName, fromJob: cameFromJob \}/,
+    'and hand it to the form')
+  assert.match(src, /const startName = c\?\.name \|\| opts\.name \|\| ''/,
+    'the form must use it as the name field\'s starting value')
+  assert.match(src, /value="\$\{esc\(startName\)\}"/, 'pre-filled, not just remembered')
+})

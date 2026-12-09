@@ -370,6 +370,9 @@ export async function jobForm(job, after, opts) {
       session.remove(JOB_DRAFT_KEY)
     } catch { draft = null }
   }
+  // The name typed before sending the shop to Customers → New. Once a customer has been chosen it
+  // has a name of its own, so this is only useful (and only kept) when nothing is chosen yet.
+  const typedName = draft?.new_customer_name || ''
   // The customer just created comes back as an explicit id (see boardView), so the job reopens
   // with them already chosen rather than asking the shop to type the name it entered a moment ago.
   const pre = opts?.contact ? contacts.find((c) => c.id === +opts.contact) || null : null
@@ -525,7 +528,12 @@ export async function jobForm(job, after, opts) {
         // The job is not saved yet, so "new customer" has to remember what was typed into it —
         // title, garment, quantities, due date — and put it all back once the customer exists.
         // The customer form closes this modal, so the draft has to survive that.
-        session.set(JOB_DRAFT_KEY, JSON.stringify(formData(bg)))
+        //
+        // `new_customer_name` is the box's own text. formData() collects only [name]d fields and
+        // this box is deliberately unnamed (it is not something the job save posts), so without it
+        // the one thing the shop actually typed would be the one thing not carried across — and
+        // the customer form would open on an empty name box asking the question again.
+        session.set(JOB_DRAFT_KEY, JSON.stringify({ ...formData(bg), new_customer_name: box.value.trim() }))
         go('/contacts?new=1&after=job')
       })
       onceClick($('#save', bg), job ? 'Saving…' : 'Creating…', async () => {
