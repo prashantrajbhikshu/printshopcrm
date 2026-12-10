@@ -138,8 +138,13 @@ export async function jobsView() {
     const offset = append ? rows.length : 0
     const got = await api.get(`/api/jobs?status=${tab}&limit=${PAGE_SIZE}&offset=${offset}`)
     if (mine !== seq || !routeIsCurrent(nav)) return
-    const page = Array.isArray(got) ? got : (got.rows || [])
-    total = Array.isArray(got) ? page.length : Number(got.total) || 0
+    /* Accept BOTH shapes. This module is imported by fixed path, so a tab left open across an
+     * upgrade can pair a new view with an old server (or the reverse), and the old server answers
+     * with a bare array. Reading only `got.rows` against an array yields undefined, and the screen
+     * then renders empty with no error — which is exactly the "job history shows nothing" report
+     * this comment exists to stop. */
+    const page = Array.isArray(got) ? got : (Array.isArray(got?.rows) ? got.rows : [])
+    total = Array.isArray(got) ? page.length : Number(got?.total) || 0
     rows = append ? rows.concat(page) : page
     ls.shown = rows.length // the page is already the right size; applyList only searches and sorts
     paint()

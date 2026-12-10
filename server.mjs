@@ -4042,6 +4042,14 @@ app.get('/api/jobs', wrap((req, res) => {
   const params = status === 'active' || status === 'complete' ? [status] : []
   // Paged at the source. The default is twenty because that is how many fit on the screen a shop
   // actually scrolls; `?limit=` is clamped so a hand-written URL cannot ask for everything.
+  //
+  // The paged shape is opt-in, by the presence of `limit`/`offset`. A client that asks for neither
+  // gets the bare array this route used to return. That is not politeness: the SPA imports its view
+  // modules by fixed path, so a tab left open across an upgrade keeps running the OLD jobs.js from
+  // memory, and that version read `Array.isArray(got) ? got : []`. Against a `{rows,total}` object
+  // it silently rendered an empty list — the shop's "job history doesn't show anything" — with no
+  // error anywhere. Answering both shapes costs one branch and makes the old screen keep working.
+  const paged = req.query.limit !== undefined || req.query.offset !== undefined
   const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 20))
   const offset = Math.max(0, Number(req.query.offset) || 0)
   const rows = all(`SELECT j.id, j.job_number, j.title, j.status, j.stage, j.decoration, j.garment,
@@ -4060,11 +4068,11 @@ app.get('/api/jobs', wrap((req, res) => {
     LEFT JOIN invoices i ON i.id = j.invoice_id
     LEFT JOIN estimates e ON e.id = j.estimate_id
     WHERE ${where}
-    ORDER BY j.updated_at DESC, j.id DESC
-    LIMIT ? OFFSET ?`, todayIso(), ...params, limit, offset)
+    ORDER BY j.updated_at DESC, j.id DESC${paged ? '\n    LIMIT ? OFFSET ?' : ''}`, todayIso(), ...params, ...(paged ? [limit, offset] : []))
   // A shop six months in has thousands of completed jobs. Sending them all so the browser can show
   // twenty is a 400-row payload and a 12,000px page on a phone; `total` is what lets the button say
   // how many more there are without counting on the client.
+  if (!paged) return res.json(rows)
   res.json({ rows, total: get(`SELECT COUNT(*) AS n FROM jobs j WHERE ${where}`, ...params).n, limit, offset })
 }))
 
@@ -4105,6 +4113,28 @@ app.put('/api/invoices/:id', requireRole('manager'), wrap((req, res) => {
   if (!inv) return res.status(404).json({ error: 'Invoice not found' })
   const b = req.body || {}
   const due = String(b.due_date || '').trim()
+  /* The invoice total, when the caller sends one.
+   *
+   * A job opened without an estimate has an invoice with no line items behind it, so the amount
+   * could only ever be set once, at creation, and never corrected — a typo meant voiding the
+   * invoice and raising another. Editing it here is the narrow fix: the number changes, nothing
+   * about the lines does, and the change is logged against the customer's timeline.
+   *
+   * It cannot drop below what has already been paid. An invoice whose total is less than the money
+   * recorded against it reads as a negative balance, and a negative balance is a refund the shop
+   * never agreed to; the same reasoning that made recordStripePayment clamp. */
+  let newTotal = null
+  if (b.amount_due !== undefined && b.amount_due !== '') {
+    if (typeof b.amount_due === 'boolean' || (typeof b.amount_due === 'string' && b.amount_due.trim() === ''))
+      return res.status(400).json({ error: 'Total must be a number', code: 'invalid_amount' })
+    newTotal = roundMoney(b.amount_due)
+    if (!Number.isFinite(Number(b.amount_due)) || !(newTotal >= 0))
+      return res.status(400).json({ error: 'Total must be zero or more', code: 'invalid_amount' })
+    if (inv.status === 'void')
+      return res.status(409).json({ error: `${inv.invoice_number} was voided — its total cannot change.`, code: 'invoice_void' })
+    if (newTotal < roundMoney(inv.amount_paid))
+      return res.status(400).json({ error: `The total cannot be less than the ${money(inv.amount_paid)} already paid against it.`, code: 'below_paid' })
+  }
   const addresses = postalPatch(b, inv)
   // A real calendar day — the shape alone let 2026-13-45 through, which then never reads overdue.
   if (due && !realCalendarDate(due)) return res.status(400).json({ error: 'Due date must be a real date, as YYYY-MM-DD', code: 'invalid_date' })
@@ -4113,6 +4143,10 @@ app.put('/api/invoices/:id', requireRole('manager'), wrap((req, res) => {
       due || inv.due_date, b.po_number === undefined ? inv.po_number : String(b.po_number || '').slice(0, 60), addresses.billing_address, addresses.shipping_address, id)
     if (addresses.billing_address !== inv.billing_address || addresses.shipping_address !== inv.shipping_address)
       logActivity('invoice', `${inv.invoice_number} postal addresses updated by ${req.member?.name || 'staff'}`, { contact_id: inv.contact_id })
+    if (newTotal !== null && newTotal !== roundMoney(inv.amount_due)) {
+      run('UPDATE invoices SET amount_due=? WHERE id=?', newTotal, id)
+      logActivity('invoice', `${inv.invoice_number} total changed ${money(inv.amount_due)} → ${money(newTotal)} by ${req.member?.name || 'staff'}`, { contact_id: inv.contact_id })
+    }
   })
   // Recompute overdue/partial/paid against the new date rather than leaving a stale status behind.
   syncInvoiceStatus(id)
@@ -4185,7 +4219,13 @@ app.post('/api/invoices/:id/request-payment', outboundLimit, wrap((req, res) => 
     send_email: s.send_email || 'email', stripe_ready: paymentsReady(s) })
 }))
 
-app.post('/api/invoices/:id/payments', wrap((req, res) => {
+/* Recording money is a manager action, like deleting it next door.
+ *
+ * This route had no role check at all while DELETE /api/payments/:id had requireRole('manager') —
+ * so the one operation that puts cash on an invoice was open to every signed-in user, and a staff
+ * member could mark a bill settled that nobody had paid. The UI hid the button; the route did not
+ * hide the route. */
+app.post('/api/invoices/:id/payments', requireRole('manager'), wrap((req, res) => {
   const id = +req.params.id
   const inv = get('SELECT * FROM invoices WHERE id = ?', id)
   if (!inv) return res.status(404).json({ error: 'Invoice not found' })
@@ -4578,6 +4618,7 @@ app.get('/api/board', wrap((req, res) => {
 }))
 
 app.get('/api/jobs/:id', wrap((req, res) => {
+  const canSeeMoney = hasRole(req, 'manager')
   const j = get(`SELECT j.*, c.name AS contact_name, c.email AS contact_email, c.phone AS contact_phone, c.company,
     i.invoice_number, i.status AS invoice_status, i.amount_due, i.amount_paid, e.estimate_number
     FROM jobs j LEFT JOIN contacts c ON c.id=j.contact_id LEFT JOIN invoices i ON i.id=j.invoice_id
@@ -4591,8 +4632,91 @@ app.get('/api/jobs/:id', wrap((req, res) => {
     ticket_url: shareUrl('ticket', j.id), // tokenized internal work-ticket link for staff printing
     art: all('SELECT * FROM art_versions WHERE job_id = ? ORDER BY version DESC', j.id).map((a) => ({ ...a, url: artUrl(a), drive: !!a.drive_file_id }))
       .map((a) => ({ ...a, share_url: shareUrl('art', a.id) })),
+    /* The job page can now record and correct payments, so it has to be able to show them. Debtor
+     * control and "who paid what, when" are the two things a shop asks at the counter, and until
+     * now the only place either existed was one click away on the invoice screen.
+     *
+     * The full payment history is for managers only. That is not the same as hiding the card: a
+     * press operator still gets amount_due/amount_paid on the job row above, because "this cannot
+     * leave the building until the balance is settled" is information the floor needs. What is
+     * withheld is the individual entries — who paid, when, by which method — which is the shop's
+     * banking detail rather than its production state. */
+    payments: j.invoice_id && canSeeMoney
+      ? all('SELECT * FROM payments WHERE invoice_id = ? ORDER BY id DESC', j.invoice_id)
+      : [],
+    /* Whether this caller may edit money on this job. Sent so the card can hide its buttons without
+     * guessing from /api/auth/me, which is not re-read on navigation. */
+    money_editable: canSeeMoney,
     activities: all('SELECT * FROM activities WHERE job_id = ? ORDER BY created_at DESC, id DESC LIMIT 30', j.id),
   })
+}))
+
+/**
+ * Raise an invoice for a job that never had an estimate.
+ *
+ * The only route to an invoice was converting an estimate, which means a job booked directly on the
+ * board — a walk-in, a rush reprint, work agreed on the phone — could never be billed at all. Its
+ * job page showed no money and no way to get any, and the shop either raised a fake estimate to
+ * convert it or billed it outside the system.
+ *
+ * Deliberately NOT a fake estimate underneath. An invoice with estimate_id NULL is a shape the
+ * table already allows and the detail screen already handles ("no breakdown to show"), and
+ * inventing a zero-line estimate would put a phantom document in the quotes list, in the pipeline,
+ * and in every "conversion rate" figure the shop reads.
+ *
+ * Amount is required and must be positive: an invoice for zero is a document that says nothing,
+ * and the whole point of this route is to put a number on unbilled work. It can be corrected
+ * afterwards from the same card.
+ */
+app.post('/api/jobs/:id/invoice', requireRole('manager'), wrap((req, res) => {
+  const id = +req.params.id
+  const j = get('SELECT * FROM jobs WHERE id = ?', id)
+  if (!j) return res.status(404).json({ error: 'Job not found' })
+  /* One check, not two. A job can reach an invoice two ways — jobs.invoice_id, and an estimate that
+   * was already converted — and the second is what a re-raised job would hit. Refusing on either
+   * keeps one order from producing two bills, which is the failure that costs a customer trust. */
+  if (j.invoice_id) {
+    const existing = get('SELECT * FROM invoices WHERE id = ?', j.invoice_id)
+    return res.status(409).json({ error: `${j.job_number} is already on ${existing?.invoice_number || 'an invoice'}.`, code: 'already_invoiced' })
+  }
+  if (j.estimate_id) {
+    const viaEstimate = get("SELECT * FROM invoices WHERE estimate_id = ? AND status != 'void'", j.estimate_id)
+    if (viaEstimate) {
+      // The invoice exists but the job does not point at it. Bind rather than refuse — this is the
+      // repair the convert route performs for the same wedge, and the shop asked for the bill, not
+      // for a second one.
+      run('UPDATE jobs SET invoice_id=?, updated_at=? WHERE id=?', viaEstimate.id, now(), id)
+      logActivity('invoice', `${j.job_number} linked to its existing ${viaEstimate.invoice_number}`, { contact_id: j.contact_id, job_id: id })
+      return res.json({ ok: true, invoice_id: viaEstimate.id, invoice_number: viaEstimate.invoice_number, relinked: true })
+    }
+  }
+  const raw = req.body?.amount
+  if (typeof raw !== 'number' && !(typeof raw === 'string' && raw.trim() !== ''))
+    return res.status(400).json({ error: 'Invoice amount must be a number', code: 'invalid_amount' })
+  const amount = roundMoney(raw)
+  if (!Number.isFinite(Number(raw)) || !(amount > 0))
+    return res.status(400).json({ error: 'Invoice amount must be more than zero', code: 'invalid_amount' })
+  if (!j.contact_id) return res.status(400).json({ error: 'This job has no customer to bill.', code: 'no_contact' })
+  const picked = String(req.body?.due_date || '').trim()
+  if (picked && !realCalendarDate(picked)) return res.status(400).json({ error: 'Due date must be a real date, as YYYY-MM-DD', code: 'invalid_date' })
+  const contactTerm = get('SELECT payment_term FROM contacts WHERE id=?', j.contact_id)?.payment_term || 'net_15'
+  const due = picked || paymentDueDate(paymentTerm(contactTerm), todayIso())
+
+  const { invId, invNum } = tx(() => {
+    const invNum = nextInvoiceNumber()
+    /* Customer and job in the activity row: the invoice has no job of its own until the UPDATE
+     * below, so a bare logActivity('invoice', …) would land on the customer's timeline with no way
+     * back to the work that caused it. */
+    const invId = Number(run('INSERT INTO invoices (estimate_id, contact_id, invoice_number, status, amount_due, amount_paid, due_date, created_at) VALUES (NULL,?,?,?,?,0,?,?)',
+      j.contact_id, invNum, 'unpaid', amount, due, now()).lastInsertRowid)
+    run('UPDATE jobs SET invoice_id=?, updated_at=? WHERE id=?', invId, now(), id)
+    logActivity('invoice', `${invNum} raised for ${j.job_number} at ${money(amount)}`, { contact_id: j.contact_id, job_id: id })
+    return { invId, invNum }
+  })
+  /* No fireAuto here on purpose: TRIGGERS has invoice.paid and invoice.overdue and nothing else, so
+   * firing an invented 'invoice.created' would either be silently swallowed or throw inside the
+   * request. The activity row above is the audit trail for this event. */
+  res.json({ ok: true, invoice_id: invId, invoice_number: invNum })
 }))
 
 // Turn the job form's free-text "24 S / 60 M / 80 L / 36 XL" into a real size grid, and store it

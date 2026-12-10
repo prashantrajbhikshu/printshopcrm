@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
 import { readFileSync } from 'node:fs'
+import { SIZES, sizeSummary, sizeKeys } from '../public/js/shared/pricing.js'
 
 /**
  * "On the jobs page the employee's own task should be highlighted, with an option to see only
@@ -85,7 +86,9 @@ function fixture({ d: board, staff, detail, customers }) {
     formData: () => ({}),
     dueClass: () => '', dueLabel: (v) => String(v ?? ''), daysOut: () => 4, initials: (n) => String(n || '').slice(0, 2),
     onceClick: (node, _l, fn) => { if (node) { node.listeners = node.listeners || {}; node.listeners.click = fn } }, routeToken: () => 1, routeIsCurrent: () => true,
-    SIZES: [], sizeSummary: () => '', sizeKeys: () => [], contactForm() {}, mountArtProduction() {},
+    // The real size logic, not a stub. A stub that answers [] makes every size grid look empty, so
+    // a test can never tell the grid path from the fallback — which is exactly the bug being fixed.
+    SIZES, sizeSummary, sizeKeys, contactForm() {}, mountArtProduction() {},
     window: { addEventListener() {}, __me: { shop_name: 'Test shop' } },
     // jobDetailView paints its cards into #view and then walks the painted markup by id
     // (document.getElementById). The Node stand-in above only records innerHTML, so this returns
@@ -557,4 +560,145 @@ test('the name is handed to contactForm as its starting value', () => {
   assert.match(src, /const startName = c\?\.name \|\| opts\.name \|\| ''/,
     'the form must use it as the name field\'s starting value')
   assert.match(src, /value="\$\{esc\(startName\)\}"/, 'pre-filled, not just remembered')
+})
+
+/* ---------- money on the job page ----------
+ * The shop asked for a way to mark a job paid in full, part paid, or not paid from the job itself,
+ * because the only route was one screen away on the invoice. The state is DERIVED from the invoice
+ * amounts — never stored — so this card cannot disagree with the invoice it links to. */
+const moneyJob = (over) => ({
+  id: 1, job_number: 'JOB-1', title: 'Tees', stage: 'production', contact_id: 1, contact_name: 'Acme',
+  sizes: '{}', art: [], activities: [], invoice_id: 7, invoice_number: 'INV-1007', payments: [],
+  ...over,
+})
+
+test('an unpaid invoice offers "Paid in full" and "Part payment" but not "Not paid"', async () => {
+  const f = fixture({ d: board(), staff: { members: [] }, detail: moneyJob({ amount_due: 1000, amount_paid: 0, money_editable: true }) })
+  await f.ctx.__detail(1)
+  const html = f.view.innerHTML
+  assert.match(html, /id="money-card"/)
+  assert.match(html, /data-pay-set="paid"(?![^>]*disabled)/, 'offering "paid in full" is the whole point')
+  assert.match(html, /data-pay-set="partial"(?![^>]*disabled)/)
+  // Already unpaid: disabling it stops a shop recording a no-op and wondering if it worked.
+  assert.match(html, /data-pay-set="unpaid" disabled/)
+})
+
+test('a fully paid invoice can no longer be marked paid, but can be corrected', async () => {
+  const f = fixture({ d: board(), staff: { members: [] }, detail: moneyJob({ amount_due: 1000, amount_paid: 1000, money_editable: true }) })
+  await f.ctx.__detail(1)
+  const html = f.view.innerHTML
+  assert.match(html, /data-pay-set="paid" disabled/)
+  assert.match(html, /data-pay-set="unpaid"(?![^>]*disabled)/, 'a wrongly recorded payment must be removable')
+})
+
+test('a part-paid invoice shows what is paid and what is left, and both actions stay live', async () => {
+  const f = fixture({ d: board(), staff: { members: [] }, detail: moneyJob({ amount_due: 1000, amount_paid: 400, money_editable: true }) })
+  await f.ctx.__detail(1)
+  const html = f.view.innerHTML
+  const card = html.slice(html.indexOf('id="money-card"'), html.indexOf('id="money-card"') + 2600)
+  // The fixture's money() is String, so the values are bare; assert the pairing, not the locale.
+  assert.match(card, /Paid<\/span><strong>400/)
+  assert.match(card, /Balance<\/span>\s*<strong[^>]*>600/)
+  assert.match(card, /data-pay-set="paid"(?![^>]*disabled)/)
+  assert.match(card, /data-pay-set="unpaid"(?![^>]*disabled)/)
+})
+
+test('each recorded payment is listed with a way to remove it', async () => {
+  const f = fixture({ d: board(), staff: { members: [] }, detail: moneyJob({ amount_due: 1000, amount_paid: 400, money_editable: true,
+    payments: [{ id: 11, amount: 400, method: 'cash', note: 'deposit', paid_at: '2026-12-01 10:00:00' }] }) })
+  await f.ctx.__detail(1)
+  const html = f.view.innerHTML
+  assert.match(html, /data-pay-del="11"/)
+  assert.match(html, /deposit/)
+})
+
+test('a job with no invoice shows no money card at all', async () => {
+  const f = fixture({ d: board(), staff: { members: [] }, detail: moneyJob({ invoice_id: null, invoice_number: null }) })
+  await f.ctx.__detail(1)
+  assert.doesNotMatch(f.view.innerHTML, /id="money-card"/)
+})
+
+/* ---------- money is manager-only, and unbilled jobs can be billed ---------- */
+
+test('staff see the paid state but no amounts and no buttons', async () => {
+  const f = fixture({ d: board(), staff: { members: [] }, detail: moneyJob({
+    amount_due: 1000, amount_paid: 400, money_editable: false,
+    payments: [{ id: 1, amount: 400, method: 'cash' }] }) })
+  await f.ctx.__detail(1)
+  const html = f.view.innerHTML
+  const card = html.slice(html.indexOf('id="money-card"'), html.indexOf('id="money-card"') + 1400)
+  assert.match(card, /Money/)
+  // The state stays: the floor needs to know what can leave the building.
+  assert.match(card, /partial/)
+  // …the amounts and the controls do not.
+  assert.doesNotMatch(card, /data-pay-set/, 'no payment buttons for staff')
+  assert.doesNotMatch(card, /data-edit-total/, 'no total editor for staff')
+  assert.doesNotMatch(card, /data-pay-del/, 'no payment deletion for staff')
+  assert.doesNotMatch(card, /1,000|400/, 'no amounts for staff')
+  assert.match(card, /manager or the owner/)
+})
+
+test('a manager gets every control on the same card', async () => {
+  const f = fixture({ d: board(), staff: { members: [] }, detail: moneyJob({ amount_due: 1000, amount_paid: 0, money_editable: true }) })
+  await f.ctx.__detail(1)
+  const html = f.view.innerHTML
+  assert.match(html, /data-edit-total/)
+  assert.match(html, /data-pay-set="paid"/)
+  assert.match(html, /data-make-invoice|data-pay-set/)
+})
+
+test('a job with no invoice is offered a way to raise one, not a dead card', async () => {
+  const f = fixture({ d: board(), staff: { members: [] }, detail: moneyJob({
+    invoice_id: null, invoice_number: null, amount_due: null, amount_paid: null, money_editable: true }) })
+  await f.ctx.__detail(1)
+  const html = f.view.innerHTML
+  assert.match(html, /id="money-card"/, 'the card still appears — this job is simply unbilled')
+  assert.match(html, /data-make-invoice/, 'and offers the only route to a bill it has')
+  assert.match(html, /Not invoiced/)
+})
+
+test('a job with no invoice and no permission shows nothing to press', async () => {
+  const f = fixture({ d: board(), staff: { members: [] }, detail: moneyJob({
+    invoice_id: null, invoice_number: null, money_editable: false, contact_id: 1 }) })
+  await f.ctx.__detail(1)
+  assert.doesNotMatch(f.view.innerHTML, /data-make-invoice/)
+})
+
+/* ---------- quantity is shown however the job expresses it ---------- */
+
+test('a garment job shows its number of pieces from the size grid', async () => {
+  const f = fixture({ d: board(), staff: { members: [] }, detail: moneyJob({
+    sizes: JSON.stringify({ S: 12, M: 30, L: 40 }), quantities: '12 S / 30 M / 40 L' }) })
+  await f.ctx.__detail(1)
+  const html = f.view.innerHTML
+  assert.match(html, /Quantity/)
+  const row = html.match(/Quantity<\/div><div[^>]*>([^<]*)</)
+  assert.equal(row?.[1], '82 pieces', 'the grid total, not the typed string')
+})
+
+test('a job with no size grid still shows its quantity', async () => {
+  /* The bug: the piece count lived only in the size-breakdown heading, which is gated on `sizes`.
+   * Vinyl and wide-format work keeps its number in free-text `quantities` and has an empty grid, so
+   * those jobs showed no quantity anywhere. */
+  const f = fixture({ d: board(), staff: { members: [] }, detail: moneyJob({
+    sizes: '{}', quantities: '20', garment: null, decoration: 'Vinyl' }) })
+  await f.ctx.__detail(1)
+  const html = f.view.innerHTML
+  assert.match(html, /Quantity/)
+  assert.match(html, />20</, 'the typed quantity appears')
+})
+
+test('wide-format quantities, which are inches rather than pieces, are shown as typed', async () => {
+  const f = fixture({ d: board(), staff: { members: [] }, detail: moneyJob({
+    sizes: '{}', quantities: '2 in 12 in 4in 12 in' }) })
+  await f.ctx.__detail(1)
+  assert.match(f.view.innerHTML, /2 in 12 in 4in 12 in/)
+})
+
+test('a job with neither a grid nor a quantity does not render an empty Quantity row for a number', async () => {
+  const f = fixture({ d: board(), staff: { members: [] }, detail: moneyJob({ sizes: '{}', quantities: null }) })
+  await f.ctx.__detail(1)
+  const html = f.view.innerHTML
+  assert.match(html, /Quantity/, 'the label stays, so the field is not silently absent')
+  assert.doesNotMatch(html, /Quantity<\/div><div[^>]*>\d+ pieces/, 'and it does not invent one')
 })

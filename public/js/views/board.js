@@ -1,4 +1,4 @@
-import { api, store, session, $, $$, el, esc, icon, money, fmtDate, relTime, pill, setPage, empty, toast, undoable, go, on, modal, closeModal, confirmModal, promptModal, formData, dueClass, dueLabel, daysOut, initials, onceClick, routeToken, routeIsCurrent } from '../core.js'
+import { api, store, session, $, $$, el, esc, icon, money, fmtDate, relTime, pill, setPage, empty, toast, undoable, go, on, modal, closeModal, confirmModal, promptModal, formData, dueClass, dueLabel, daysOut, initials, onceClick, routeToken, routeIsCurrent, shopSymbol } from '../core.js'
 import { SIZES, sizeSummary, sizeKeys } from '../shared/pricing.js'
 import { contactForm } from './contacts.js'
 import { mountArtProduction } from '../art-production.js'
@@ -661,6 +661,7 @@ const artStatusOptions = (current, locked) => ART_STATUSES.map(([k, l]) => {
 }).join('')
 
 export async function jobDetailView(id) {
+  const canManagePay = window.__me?.can_manage !== false
   const nav = routeToken()
   const [j, roi] = await Promise.all([api.get(`/api/jobs/${id}`), api.get(`/api/roi/${id}`).catch(() => null)])
   if (!routeIsCurrent(nav)) return
@@ -668,6 +669,18 @@ export async function jobDetailView(id) {
   const grid = (() => { try { return JSON.parse(j.sizes || '{}') } catch { return {} } })()
   const sizes = sizeKeys(grid).map((s) => [s, grid[s]])
   const total = sizes.reduce((s, [, n]) => s + n, 0)
+  /* Quantity, however this job happens to express it.
+   *
+   * The piece count existed on this page only as the heading of the size breakdown, and that block
+   * is gated on `sizes` — the parsed size grid. Only garment work has one. A 20-piece vinyl job, or
+   * a wide-format job quoted as "2 in / 12 in / 4 in", leaves `sizes` as '{}' and keeps its number
+   * in the free-text `quantities` field, so those jobs showed no quantity anywhere on the one page
+   * you open to check it. Five of the twelve jobs in a working shop looked like that.
+   *
+   * Order matters: the grid is the better answer when it exists, because it is real per-size data
+   * rather than a typed string. `quantities` is the fallback, not a second figure. */
+  const qtyText = String(j.quantities || '').trim()
+  const quantity = total > 0 ? `${total} pieces` : (qtyText || null)
   // Screens/inks recorded on jobs that were separated before that tool was removed. Read-only:
   // the data still feeds capacity and costing, so it stays visible rather than silently vanishing.
   const sep = (() => { try { return j.separation ? JSON.parse(j.separation) : null } catch { return null } })()
@@ -762,7 +775,7 @@ export async function jobDetailView(id) {
       <div class="card"><div class="card-h"><h3>Job Details</h3><div class="spacer"></div>
         <button class="btn ghost sm" id="print-ticket">Work ticket</button></div><div class="card-b">
         <div class="grid2" style="gap:14px">
-          ${[['Decoration', j.decoration], ['Garment', j.garment], ['Due date', fmtDate(j.due_date)], ['Assigned to', j.assigned_to || '—']]
+          ${[['Quantity', quantity], ['Decoration', j.decoration], ['Garment', j.garment], ['Due date', fmtDate(j.due_date)], ['Assigned to', j.assigned_to || '—']]
             .map(([k, v]) => `<div><div class="dim" style="font-size:10px;text-transform:uppercase;letter-spacing:.6px">${k}</div><div>${esc(v || '—')}</div></div>`).join('')}
         </div>
         ${sizes.length ? `<div style="margin-top:14px;padding-top:14px;border-top:1px solid var(--line)">
@@ -782,14 +795,71 @@ export async function jobDetailView(id) {
     </div>
 
     <div class="stack">
-      ${j.invoice_number ? `<div class="card"><div class="card-h"><h3>Money</h3></div><div class="card-b">
+      ${j.invoice_number || (j.money_editable && j.contact_id) ? (() => {
+        /* Money, as the counter asks it.
+         *
+         * The invoice screen could already record a payment, but the job page — the screen a shop
+         * actually has open while the customer is in front of them — showed a balance and offered
+         * no way to settle it. "Paid fully, partly or not at all" is one question with three
+         * answers, so it is one control.
+         *
+         * Managers and owners only, decided by the server (`money_editable`), not by the client
+         * guessing a role. Staff keep the card's state — paid, part, unpaid — because the floor
+         * needs to know what can leave the building; they lose the amounts, the per-payment history
+         * and every button. */
+        const editable = j.money_editable === true
+        const due = Number(j.amount_due) || 0
+        const paid = Number(j.amount_paid) || 0
+        const bal = Math.round((due - paid) * 100) / 100
+        // Derived, never stored: the invoice's own amount_paid is the single source of truth, which
+        // is what stops this card disagreeing with the invoice it links to.
+        const state = paid <= 0.005 ? 'unpaid' : bal <= 0.005 ? 'paid' : 'partial'
+        const pays = j.payments || []
+
+        // No invoice yet: unbilled work. This is the only way a job booked straight onto the board
+        // can be billed at all — the estimate-conversion route has nothing to convert.
+        if (!j.invoice_number) {
+          return `<div class="card" id="money-card"><div class="card-h"><h3>Money</h3></div><div class="card-b">
+            <p class="dim" style="font-size:12.5px;line-height:1.55;margin-bottom:11px">Not invoiced. This job was booked without an estimate, so there is nothing to convert — raise the invoice here.</p>
+            <button class="btn sm" type="button" data-make-invoice style="width:100%">Create invoice</button>
+          </div></div>`
+        }
+
+        if (!editable) {
+          return `<div class="card" id="money-card"><div class="card-h"><h3>Money</h3></div><div class="card-b">
+            <div class="row" style="justify-content:space-between;margin-bottom:7px">
+              <a href="#/invoices/${j.invoice_id}" class="mono" style="color:var(--accent)">${esc(j.invoice_number)} →</a>${pill(state === 'partial' ? 'partial' : state)}</div>
+            <p class="dim" style="font-size:12px;margin:0">Amounts are visible to a manager or the owner.</p>
+          </div></div>`
+        }
+
+        return `<div class="card" id="money-card"><div class="card-h"><h3>Money</h3><div class="spacer"></div>
+          <a href="#/invoices/${j.invoice_id}" class="dim" style="font-size:12px">invoice</a></div><div class="card-b">
         <div class="row" style="justify-content:space-between;margin-bottom:7px">
-          <a href="#/invoices/${j.invoice_id}" class="mono" style="color:var(--accent)">${esc(j.invoice_number)} →</a>${pill(j.invoice_status)}</div>
-        <div class="row" style="justify-content:space-between"><span class="dim" style="font-size:12.5px">Total</span><strong>${money(j.amount_due)}</strong></div>
+          <a href="#/invoices/${j.invoice_id}" class="mono" style="color:var(--accent)">${esc(j.invoice_number)} →</a>${pill(state === 'partial' ? 'partial' : state)}</div>
+        <div class="row" style="justify-content:space-between"><span class="dim" style="font-size:12.5px">Total</span>
+          <span class="row" style="gap:8px;align-items:baseline"><strong>${money(due)}</strong>
+            <button class="btn ghost sm" type="button" data-edit-total title="Change the invoice total" aria-label="Change the invoice total">edit</button></span></div>
+        <div class="row" style="justify-content:space-between"><span class="dim" style="font-size:12.5px">Paid</span><strong>${money(paid)}</strong></div>
         <div class="row" style="justify-content:space-between"><span class="dim" style="font-size:12.5px">Balance</span>
-          <strong style="color:${j.amount_due - j.amount_paid > 0 ? 'var(--amber)' : 'var(--accent)'}">${money(j.amount_due - j.amount_paid)}</strong></div>
+          <strong style="color:${bal > 0 ? 'var(--amber)' : 'var(--accent)'}">${money(bal)}</strong></div>
+        <div class="row" style="gap:7px;margin-top:11px;flex-wrap:wrap">
+          <button class="btn sm" type="button" data-pay-set="paid"${state === 'paid' ? ' disabled' : ''}>Paid in full</button>
+          <button class="btn ghost sm" type="button" data-pay-set="partial">Part payment</button>
+          <button class="btn ghost sm" type="button" data-pay-set="unpaid"${state === 'unpaid' ? ' disabled' : ''}>Not paid</button>
+        </div>
+        ${pays.length ? `<div style="margin-top:13px;border-top:1px solid var(--line);padding-top:10px">
+          <div class="dim" style="font-size:11px;text-transform:uppercase;letter-spacing:.5px;font-weight:700;margin-bottom:6px">Payments</div>
+          ${pays.map((p) => `<div class="row" style="justify-content:space-between;align-items:baseline;gap:8px;padding:3px 0">
+            <span style="font-size:12px">${money(p.amount)} <span class="dim">${esc(p.method || '')}${p.note ? ` · ${esc(String(p.note).slice(0, 40))}` : ''}</span></span>
+            <span class="row" style="gap:6px;align-items:baseline">
+              <span class="dim" style="font-size:11px">${fmtDate(p.paid_at || p.created_at)}</span>
+              ${canManagePay ? `<button class="btn ghost sm" type="button" data-pay-del="${p.id}" title="Remove this payment" aria-label="Remove payment of ${money(p.amount)}">✕</button>` : ''}
+            </span></div>`).join('')}
+        </div>` : ''}
         ${j.estimate_number ? `<a href="#/estimates/${j.estimate_id}" class="dim" style="font-size:12px;display:block;margin-top:9px">From ${esc(j.estimate_number)} →</a>` : ''}
-      </div></div>` : ''}
+      </div></div>`
+      })() : ''}
 
       ${roi && roi.revenue ? (() => {
         const vc = { good: 'var(--accent)', warn: 'var(--amber)', bad: 'var(--red)' }[roi.verdict.level] || 'var(--txt-2)'
@@ -832,6 +902,126 @@ export async function jobDetailView(id) {
       <div class="card"><div class="card-b"><button class="btn danger sm" id="del" style="width:100%">Delete job</button></div></div>
     </div>
   </div>`
+
+  /* ---------- Money: record, correct, remove ----------
+   * "Paid fully, partly or not at all" is one question, so these three buttons share one dialog
+   * rather than three separate flows. The dialog always posts to the invoice routes that already
+   * exist — the over-payment guard, the duplicate-payment question, the void refusal and the
+   * QuickBooks/automation side effects all live there, and re-implementing any of them here would
+   * be a second source of truth for money. */
+  const due = () => Math.round(((Number(j.amount_due) || 0) - (Number(j.amount_paid) || 0)) * 100) / 100
+  const payDialog = (mode) => {
+    const bal = due()
+    const prefill = mode === 'paid' ? Math.max(0, bal) : mode === 'partial' ? '' : 0
+    modal({
+      title: mode === 'partial' ? 'Record a part payment' : mode === 'unpaid' ? 'Mark as not paid' : 'Record full payment',
+      body: mode === 'unpaid'
+        ? `<p class="muted" style="line-height:1.6;font-size:13px">Use this when money recorded against ${esc(j.invoice_number)} was entered by mistake — the customer has not actually paid.</p>
+           <p class="muted" style="font-size:12.5px">${money(Number(j.amount_paid) || 0)} is currently recorded as paid. Removing it clears the balance back to ${money(Number(j.amount_due) || 0)}.</p>
+           ${(j.payments || []).length ? `<div class="card-b dim" style="font-size:12px;padding:0;margin-top:8px">${(j.payments || []).map((p) => `<div>${money(p.amount)} · ${esc(p.method || 'other')} · ${fmtDate(p.paid_at || p.created_at)}</div>`).join('')}</div>` : '<p class="muted" style="font-size:12.5px">No payments are recorded, so the invoice already reads as unpaid.</p>'}`
+        : `<div class="field"><label for="pay-amount">Amount (${esc(shopSymbol())})</label>
+             <input class="input" id="pay-amount" name="amount" type="number" inputmode="decimal" step="0.01" value="${prefill === '' ? '' : prefill.toFixed(2)}"></div>
+           <div class="field"><label>Method</label><select class="input" name="method">
+             ${[['card', 'Card'], ['check', 'Check'], ['cash', 'Cash'], ['ach', 'Bank transfer (ACH)'], ['other', 'Other']].map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></div>
+           <div class="field"><label>Note</label><input class="input" name="note" placeholder="Check #1042, deposit, etc."></div>
+           <p class="muted" style="font-size:12.5px">Balance due is ${money(bal)}. A smaller amount is fine; the job then shows as partly paid.</p>
+           <p id="pay-dup" role="alert" hidden style="font-size:12px;color:var(--amber);margin-top:8px"></p>`,
+      footer: `<button class="btn ghost" data-close>Cancel</button>${mode === 'unpaid'
+        ? (canManagePay && (j.payments || []).length ? `<button class="btn danger" id="go">Remove the payments</button>` : '<button class="btn" disabled>Nothing to remove</button>')
+        : '<button class="btn" id="go">Record payment</button>'}`,
+      onMount: (bg) => {
+        const go = $('#go', bg)
+        if (!go) return
+        // Same in-flight guard as the invoice screen: this dialog can post a partial payment, which
+        // the server's over-payment check does not catch if it is doubled.
+        let confirmDuplicate = false
+        go.onclick = async () => {
+          go.disabled = true; go.textContent = mode === 'unpaid' ? 'Removing…' : 'Recording…'
+          try {
+            if (mode === 'unpaid') {
+              for (const p of (j.payments || [])) await api.del(`/api/payments/${p.id}`)
+              closeModal(); toast('Payments removed'); jobDetailView(id); return
+            }
+            await api.post(`/api/invoices/${j.invoice_id}/payments`, { ...formData(bg), ...(confirmDuplicate ? { confirm: true } : {}) })
+            closeModal(); toast('Payment recorded'); jobDetailView(id)
+          } catch (e) {
+            go.disabled = false
+            go.textContent = mode === 'unpaid' ? 'Remove the payments' : 'Record payment'
+            if (e.data?.code === 'duplicate_payment' && !confirmDuplicate) {
+              confirmDuplicate = true
+              const d = $('#pay-dup', bg); if (d) { d.textContent = `${e.message} Press again to record it anyway.`; d.hidden = false }
+              go.textContent = 'Record it anyway'
+              return
+            }
+            toast(e.message, true)
+          }
+        }
+      },
+    })
+  }
+  /* Change the invoice total. Sent through PUT /api/invoices/:id, which already owns the amount
+   * and refuses to drop below what has been paid — that refusal is shown rather than pre-empted, so
+   * the shop learns the rule instead of finding the button mysteriously failing. */
+  const totalBtn = $('#money-card [data-edit-total]')
+  if (totalBtn) totalBtn.onclick = () => {
+    const current = (Number(j.amount_due) || 0).toFixed(2)
+    modal({
+      title: 'Change the invoice total',
+      body: `<div class="field"><label for="tot">Total (${esc(shopSymbol())})</label>
+          <input class="input" id="tot" type="number" inputmode="decimal" step="0.01" value="${current}"></div>
+        <p class="muted" style="font-size:12.5px">This changes what ${esc(j.invoice_number)} asks for. ${(Number(j.amount_paid) || 0) > 0
+          ? `${money(j.amount_paid)} has already been paid, so the total cannot go below that.`
+          : 'No payment has been recorded yet.'}</p>`,
+      footer: '<button class="btn ghost" data-close>Cancel</button><button class="btn" id="go">Save total</button>',
+      onMount: (bg) => {
+        const go = $('#go', bg)
+        go.onclick = async () => {
+          const raw = $('#tot', bg).value
+          if (String(raw).trim() === '') { toast('Enter a total', true); return }
+          go.disabled = true; go.textContent = 'Saving…'
+          try {
+            await api.req('PUT', `/api/invoices/${j.invoice_id}`, { amount_due: raw })
+            closeModal(); toast('Total updated'); jobDetailView(id)
+          } catch (e) { go.disabled = false; go.textContent = 'Save total'; toast(e.message, true) }
+        }
+      },
+    })
+  }
+
+  /* Raise an invoice for a job that never had an estimate. The only route to a bill used to be
+   * converting an estimate, which left work booked straight onto the board unbillable. */
+  const invBtn = $('#money-card [data-make-invoice]')
+  if (invBtn) invBtn.onclick = () => modal({
+    title: 'Create an invoice',
+    body: `<div class="field"><label for="inv-amt">Amount (${esc(shopSymbol())})</label>
+        <input class="input" id="inv-amt" type="number" inputmode="decimal" step="0.01" placeholder="0.00"></div>
+      <div class="field"><label for="inv-due">Payment due (optional)</label>
+        <input class="input" id="inv-due" type="date"></div>
+      <p class="muted" style="font-size:12.5px">No estimate is created behind it — the invoice stands on its own. Leave the date blank to use the customer's usual terms.</p>`,
+    footer: '<button class="btn ghost" data-close>Cancel</button><button class="btn" id="go">Create invoice</button>',
+    onMount: (bg) => {
+      const go = $('#go', bg)
+      go.onclick = async () => {
+        const amt = $('#inv-amt', bg).value
+        if (String(amt).trim() === '') { toast('Enter an amount', true); return }
+        go.disabled = true; go.textContent = 'Creating…'
+        try {
+          const r = await api.post(`/api/jobs/${id}/invoice`, { amount: amt, due_date: $('#inv-due', bg).value || undefined })
+          closeModal()
+          toast(r?.relinked ? 'Linked the existing invoice' : `Created ${r?.invoice_number || 'the invoice'}`)
+          jobDetailView(id)
+        } catch (e) { go.disabled = false; go.textContent = 'Create invoice'; toast(e.message, true) }
+      }
+    },
+  })
+
+  $$('#money-card [data-pay-set]').forEach((b) => { b.onclick = () => payDialog(b.dataset.paySet) })
+  $$('#money-card [data-pay-del]').forEach((b) => {
+    b.onclick = async () => {
+      const r = await api.del(`/api/payments/${b.dataset.payDel}`).catch((e) => { toast(e.message, true); return null })
+      if (r) { toast('Payment removed'); jobDetailView(id) }
+    }
+  })
 
   mountArtProduction($('#art-production'), id, j)
   // Remembered per browser: a shop that works from these files keeps them open; most never open them.
