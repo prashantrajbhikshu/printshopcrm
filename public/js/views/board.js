@@ -783,26 +783,51 @@ export async function jobDetailView(id) {
     </div>
 
     <div class="stack">
-      ${j.invoice_number ? (() => {
+      ${j.invoice_number || (j.money_editable && j.contact_id) ? (() => {
         /* Money, as the counter asks it.
          *
          * The invoice screen could already record a payment, but the job page — the screen a shop
          * actually has open while the customer is in front of them — showed a balance and offered
          * no way to settle it. "Paid fully, partly or not at all" is one question with three
-         * answers, so it is presented as one control rather than a link into another screen. */
+         * answers, so it is one control.
+         *
+         * Managers and owners only, decided by the server (`money_editable`), not by the client
+         * guessing a role. Staff keep the card's state — paid, part, unpaid — because the floor
+         * needs to know what can leave the building; they lose the amounts, the per-payment history
+         * and every button. */
+        const editable = j.money_editable === true
         const due = Number(j.amount_due) || 0
         const paid = Number(j.amount_paid) || 0
         const bal = Math.round((due - paid) * 100) / 100
-        // The state is derived, never stored: the invoice's own amount_paid is the single source of
-        // truth, and inferring the label from it is what keeps this card from disagreeing with the
-        // invoice it links to.
+        // Derived, never stored: the invoice's own amount_paid is the single source of truth, which
+        // is what stops this card disagreeing with the invoice it links to.
         const state = paid <= 0.005 ? 'unpaid' : bal <= 0.005 ? 'paid' : 'partial'
         const pays = j.payments || []
+
+        // No invoice yet: unbilled work. This is the only way a job booked straight onto the board
+        // can be billed at all — the estimate-conversion route has nothing to convert.
+        if (!j.invoice_number) {
+          return `<div class="card" id="money-card"><div class="card-h"><h3>Money</h3></div><div class="card-b">
+            <p class="dim" style="font-size:12.5px;line-height:1.55;margin-bottom:11px">Not invoiced. This job was booked without an estimate, so there is nothing to convert — raise the invoice here.</p>
+            <button class="btn sm" type="button" data-make-invoice style="width:100%">Create invoice</button>
+          </div></div>`
+        }
+
+        if (!editable) {
+          return `<div class="card" id="money-card"><div class="card-h"><h3>Money</h3></div><div class="card-b">
+            <div class="row" style="justify-content:space-between;margin-bottom:7px">
+              <a href="#/invoices/${j.invoice_id}" class="mono" style="color:var(--accent)">${esc(j.invoice_number)} →</a>${pill(state === 'partial' ? 'partial' : state)}</div>
+            <p class="dim" style="font-size:12px;margin:0">Amounts are visible to a manager or the owner.</p>
+          </div></div>`
+        }
+
         return `<div class="card" id="money-card"><div class="card-h"><h3>Money</h3><div class="spacer"></div>
           <a href="#/invoices/${j.invoice_id}" class="dim" style="font-size:12px">invoice</a></div><div class="card-b">
         <div class="row" style="justify-content:space-between;margin-bottom:7px">
           <a href="#/invoices/${j.invoice_id}" class="mono" style="color:var(--accent)">${esc(j.invoice_number)} →</a>${pill(state === 'partial' ? 'partial' : state)}</div>
-        <div class="row" style="justify-content:space-between"><span class="dim" style="font-size:12.5px">Total</span><strong>${money(due)}</strong></div>
+        <div class="row" style="justify-content:space-between"><span class="dim" style="font-size:12.5px">Total</span>
+          <span class="row" style="gap:8px;align-items:baseline"><strong>${money(due)}</strong>
+            <button class="btn ghost sm" type="button" data-edit-total title="Change the invoice total" aria-label="Change the invoice total">edit</button></span></div>
         <div class="row" style="justify-content:space-between"><span class="dim" style="font-size:12.5px">Paid</span><strong>${money(paid)}</strong></div>
         <div class="row" style="justify-content:space-between"><span class="dim" style="font-size:12.5px">Balance</span>
           <strong style="color:${bal > 0 ? 'var(--amber)' : 'var(--accent)'}">${money(bal)}</strong></div>
@@ -922,6 +947,62 @@ export async function jobDetailView(id) {
       },
     })
   }
+  /* Change the invoice total. Sent through PUT /api/invoices/:id, which already owns the amount
+   * and refuses to drop below what has been paid — that refusal is shown rather than pre-empted, so
+   * the shop learns the rule instead of finding the button mysteriously failing. */
+  const totalBtn = $('#money-card [data-edit-total]')
+  if (totalBtn) totalBtn.onclick = () => {
+    const current = (Number(j.amount_due) || 0).toFixed(2)
+    modal({
+      title: 'Change the invoice total',
+      body: `<div class="field"><label for="tot">Total (${esc(shopSymbol())})</label>
+          <input class="input" id="tot" type="number" inputmode="decimal" step="0.01" value="${current}"></div>
+        <p class="muted" style="font-size:12.5px">This changes what ${esc(j.invoice_number)} asks for. ${(Number(j.amount_paid) || 0) > 0
+          ? `${money(j.amount_paid)} has already been paid, so the total cannot go below that.`
+          : 'No payment has been recorded yet.'}</p>`,
+      footer: '<button class="btn ghost" data-close>Cancel</button><button class="btn" id="go">Save total</button>',
+      onMount: (bg) => {
+        const go = $('#go', bg)
+        go.onclick = async () => {
+          const raw = $('#tot', bg).value
+          if (String(raw).trim() === '') { toast('Enter a total', true); return }
+          go.disabled = true; go.textContent = 'Saving…'
+          try {
+            await api.req('PUT', `/api/invoices/${j.invoice_id}`, { amount_due: raw })
+            closeModal(); toast('Total updated'); jobDetailView(id)
+          } catch (e) { go.disabled = false; go.textContent = 'Save total'; toast(e.message, true) }
+        }
+      },
+    })
+  }
+
+  /* Raise an invoice for a job that never had an estimate. The only route to a bill used to be
+   * converting an estimate, which left work booked straight onto the board unbillable. */
+  const invBtn = $('#money-card [data-make-invoice]')
+  if (invBtn) invBtn.onclick = () => modal({
+    title: 'Create an invoice',
+    body: `<div class="field"><label for="inv-amt">Amount (${esc(shopSymbol())})</label>
+        <input class="input" id="inv-amt" type="number" inputmode="decimal" step="0.01" placeholder="0.00"></div>
+      <div class="field"><label for="inv-due">Payment due (optional)</label>
+        <input class="input" id="inv-due" type="date"></div>
+      <p class="muted" style="font-size:12.5px">No estimate is created behind it — the invoice stands on its own. Leave the date blank to use the customer's usual terms.</p>`,
+    footer: '<button class="btn ghost" data-close>Cancel</button><button class="btn" id="go">Create invoice</button>',
+    onMount: (bg) => {
+      const go = $('#go', bg)
+      go.onclick = async () => {
+        const amt = $('#inv-amt', bg).value
+        if (String(amt).trim() === '') { toast('Enter an amount', true); return }
+        go.disabled = true; go.textContent = 'Creating…'
+        try {
+          const r = await api.post(`/api/jobs/${id}/invoice`, { amount: amt, due_date: $('#inv-due', bg).value || undefined })
+          closeModal()
+          toast(r?.relinked ? 'Linked the existing invoice' : `Created ${r?.invoice_number || 'the invoice'}`)
+          jobDetailView(id)
+        } catch (e) { go.disabled = false; go.textContent = 'Create invoice'; toast(e.message, true) }
+      }
+    },
+  })
+
   $$('#money-card [data-pay-set]').forEach((b) => { b.onclick = () => payDialog(b.dataset.paySet) })
   $$('#money-card [data-pay-del]').forEach((b) => {
     b.onclick = async () => {

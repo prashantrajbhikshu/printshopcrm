@@ -570,7 +570,7 @@ const moneyJob = (over) => ({
 })
 
 test('an unpaid invoice offers "Paid in full" and "Part payment" but not "Not paid"', async () => {
-  const f = fixture({ d: board(), staff: { members: [] }, detail: moneyJob({ amount_due: 1000, amount_paid: 0 }) })
+  const f = fixture({ d: board(), staff: { members: [] }, detail: moneyJob({ amount_due: 1000, amount_paid: 0, money_editable: true }) })
   await f.ctx.__detail(1)
   const html = f.view.innerHTML
   assert.match(html, /id="money-card"/)
@@ -581,7 +581,7 @@ test('an unpaid invoice offers "Paid in full" and "Part payment" but not "Not pa
 })
 
 test('a fully paid invoice can no longer be marked paid, but can be corrected', async () => {
-  const f = fixture({ d: board(), staff: { members: [] }, detail: moneyJob({ amount_due: 1000, amount_paid: 1000 }) })
+  const f = fixture({ d: board(), staff: { members: [] }, detail: moneyJob({ amount_due: 1000, amount_paid: 1000, money_editable: true }) })
   await f.ctx.__detail(1)
   const html = f.view.innerHTML
   assert.match(html, /data-pay-set="paid" disabled/)
@@ -589,7 +589,7 @@ test('a fully paid invoice can no longer be marked paid, but can be corrected', 
 })
 
 test('a part-paid invoice shows what is paid and what is left, and both actions stay live', async () => {
-  const f = fixture({ d: board(), staff: { members: [] }, detail: moneyJob({ amount_due: 1000, amount_paid: 400 }) })
+  const f = fixture({ d: board(), staff: { members: [] }, detail: moneyJob({ amount_due: 1000, amount_paid: 400, money_editable: true }) })
   await f.ctx.__detail(1)
   const html = f.view.innerHTML
   const card = html.slice(html.indexOf('id="money-card"'), html.indexOf('id="money-card"') + 2600)
@@ -601,7 +601,7 @@ test('a part-paid invoice shows what is paid and what is left, and both actions 
 })
 
 test('each recorded payment is listed with a way to remove it', async () => {
-  const f = fixture({ d: board(), staff: { members: [] }, detail: moneyJob({ amount_due: 1000, amount_paid: 400,
+  const f = fixture({ d: board(), staff: { members: [] }, detail: moneyJob({ amount_due: 1000, amount_paid: 400, money_editable: true,
     payments: [{ id: 11, amount: 400, method: 'cash', note: 'deposit', paid_at: '2026-12-01 10:00:00' }] }) })
   await f.ctx.__detail(1)
   const html = f.view.innerHTML
@@ -613,4 +613,50 @@ test('a job with no invoice shows no money card at all', async () => {
   const f = fixture({ d: board(), staff: { members: [] }, detail: moneyJob({ invoice_id: null, invoice_number: null }) })
   await f.ctx.__detail(1)
   assert.doesNotMatch(f.view.innerHTML, /id="money-card"/)
+})
+
+/* ---------- money is manager-only, and unbilled jobs can be billed ---------- */
+
+test('staff see the paid state but no amounts and no buttons', async () => {
+  const f = fixture({ d: board(), staff: { members: [] }, detail: moneyJob({
+    amount_due: 1000, amount_paid: 400, money_editable: false,
+    payments: [{ id: 1, amount: 400, method: 'cash' }] }) })
+  await f.ctx.__detail(1)
+  const html = f.view.innerHTML
+  const card = html.slice(html.indexOf('id="money-card"'), html.indexOf('id="money-card"') + 1400)
+  assert.match(card, /Money/)
+  // The state stays: the floor needs to know what can leave the building.
+  assert.match(card, /partial/)
+  // …the amounts and the controls do not.
+  assert.doesNotMatch(card, /data-pay-set/, 'no payment buttons for staff')
+  assert.doesNotMatch(card, /data-edit-total/, 'no total editor for staff')
+  assert.doesNotMatch(card, /data-pay-del/, 'no payment deletion for staff')
+  assert.doesNotMatch(card, /1,000|400/, 'no amounts for staff')
+  assert.match(card, /manager or the owner/)
+})
+
+test('a manager gets every control on the same card', async () => {
+  const f = fixture({ d: board(), staff: { members: [] }, detail: moneyJob({ amount_due: 1000, amount_paid: 0, money_editable: true }) })
+  await f.ctx.__detail(1)
+  const html = f.view.innerHTML
+  assert.match(html, /data-edit-total/)
+  assert.match(html, /data-pay-set="paid"/)
+  assert.match(html, /data-make-invoice|data-pay-set/)
+})
+
+test('a job with no invoice is offered a way to raise one, not a dead card', async () => {
+  const f = fixture({ d: board(), staff: { members: [] }, detail: moneyJob({
+    invoice_id: null, invoice_number: null, amount_due: null, amount_paid: null, money_editable: true }) })
+  await f.ctx.__detail(1)
+  const html = f.view.innerHTML
+  assert.match(html, /id="money-card"/, 'the card still appears — this job is simply unbilled')
+  assert.match(html, /data-make-invoice/, 'and offers the only route to a bill it has')
+  assert.match(html, /Not invoiced/)
+})
+
+test('a job with no invoice and no permission shows nothing to press', async () => {
+  const f = fixture({ d: board(), staff: { members: [] }, detail: moneyJob({
+    invoice_id: null, invoice_number: null, money_editable: false, contact_id: 1 }) })
+  await f.ctx.__detail(1)
+  assert.doesNotMatch(f.view.innerHTML, /data-make-invoice/)
 })
