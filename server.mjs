@@ -4007,6 +4007,48 @@ app.get('/api/invoices', wrap((req, res) => {
   res.json(all(sql, ...params))
 }))
 
+/**
+ * The job list — every job the shop has, active or complete, in one place.
+ *
+ * The board only ever reads `status='active'`, so a job that reached the final stage left the
+ * screen and there was nowhere to look it up short of searching for its number. The customer page
+ * and the search box both still knew about it; no list did. This is that list.
+ *
+ * Two deliberate choices about the money columns:
+ *
+ * 1. `jobs` has no money of its own. What the customer was billed lives on `invoices` and, for
+ *    work that has not been invoiced yet, on `estimates`. A job that has neither shows blank —
+ *    which is honest, and is why both joins are LEFT.
+ * 2. One invoice can cover several jobs (two garments on one order, billed once), so `amount_due`
+ *    is NOT a sum-able revenue column. It is repeated on each job on purpose: the shop asked to
+ *    see the amount beside each completed job, and de-duplicating it here would mean deciding
+ *    which of the two jobs "owns" the invoice. No total is offered anywhere on the screen, so the
+ *    repetition cannot be mistaken for a sum.
+ */
+app.get('/api/jobs', wrap((req, res) => {
+  const status = String(req.query.status ?? 'all')
+  const where = status === 'active' || status === 'complete' ? 'j.status = ?' : "j.status IN ('active','complete')"
+  const params = status === 'active' || status === 'complete' ? [status] : []
+  const rows = all(`SELECT j.id, j.job_number, j.title, j.status, j.stage, j.decoration, j.garment,
+      j.assigned_to, j.rush, j.due_date, j.created_at, j.updated_at,
+      c.name AS contact_name, c.company,
+      i.id AS invoice_id, i.invoice_number, i.due_date AS invoice_due_date,
+      i.amount_due, i.amount_paid,
+      /* EFFECTIVE_STATUS_SQL ends in ELSE 'unpaid', so it answers unpaid for a NULL invoice as
+       * surely as for an unpaid one. A job that was never invoiced would then read as owing money —
+       * the difference between "we have not billed this" and "we billed it and they have not paid".
+       * The CASE guard keeps the two apart. */
+      CASE WHEN i.id IS NULL THEN NULL ELSE ${EFFECTIVE_STATUS_SQL} END AS invoice_status,
+      e.id AS estimate_id, e.estimate_number, e.total AS estimate_total, e.status AS estimate_status
+    FROM jobs j
+    LEFT JOIN contacts c ON c.id = j.contact_id
+    LEFT JOIN invoices i ON i.id = j.invoice_id
+    LEFT JOIN estimates e ON e.id = j.estimate_id
+    WHERE ${where}
+    ORDER BY j.updated_at DESC, j.id DESC`, todayIso(), ...params)
+  res.json(rows)
+}))
+
 app.get('/api/invoices/:id', wrap((req, res) => {
   // The stored `status` column does not know what day it is — the same defect the v1 detail route
   // carries a comment about, fixed there and not here. The LIST computes the effective status, so

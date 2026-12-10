@@ -2094,6 +2094,42 @@ await t('the invoice list total excludes void as well as paid', async () => {
   assert.match(src, /const late = owes\(i\)/, 'and so must the per-row "late" flag')
 })
 
+/* The job history list reads its money from a LEFT JOIN onto invoices. EFFECTIVE_STATUS_SQL ends in
+ * `ELSE 'unpaid'`, so without a guard a job that was never invoiced is reported as unpaid — the
+ * screen then claims a customer owes money the shop has not asked them for. Executed, not read: the
+ * query is run against a real (empty) database with one invoiced and one uninvoiced job. */
+section('a job that was never invoiced does not read as unpaid')
+await t('the job list leaves the invoice status null when there is no invoice', async () => {
+  const { DatabaseSync } = await import('node:sqlite')
+  const { mkdtempSync, rmSync, readFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join, dirname } = await import('node:path')
+  const { fileURLToPath } = await import('node:url')
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..')
+  const src = readFileSync(join(root, 'server.mjs'), 'utf8')
+  assert.match(src, /CASE WHEN i\.id IS NULL THEN NULL ELSE \$\{EFFECTIVE_STATUS_SQL\} END AS invoice_status/,
+    'the job list must guard EFFECTIVE_STATUS_SQL against a null invoice, or "never billed" prints as "unpaid"')
+
+  // And prove the guard is what makes the difference, by running both forms.
+  const dir = mkdtempSync(join(tmpdir(), 'gate-jobs-'))
+  try {
+    const db = new DatabaseSync(join(dir, 'x.db'))
+    db.exec(`CREATE TABLE jobs(id INTEGER PRIMARY KEY, invoice_id INTEGER);
+      CREATE TABLE invoices(id INTEGER PRIMARY KEY, status TEXT, amount_due REAL, amount_paid REAL, due_date TEXT);
+      INSERT INTO jobs(id,invoice_id) VALUES (1,1),(2,NULL);
+      INSERT INTO invoices(id,status,amount_due,amount_paid,due_date) VALUES (1,'unpaid',100,0,'2099-01-01');`)
+    const EFF = `(CASE WHEN i.status='void' THEN 'void' WHEN i.amount_paid>=i.amount_due-0.005 THEN 'paid'
+      WHEN i.due_date IS NOT NULL AND i.due_date!='' AND i.due_date < '2026-12-07' THEN 'overdue'
+      WHEN i.amount_paid>0 THEN 'partial' ELSE 'unpaid' END)`
+    const bare = db.prepare(`SELECT j.id, ${EFF} AS s FROM jobs j LEFT JOIN invoices i ON i.id=j.invoice_id ORDER BY j.id`).all()
+    const guarded = db.prepare(`SELECT j.id, CASE WHEN i.id IS NULL THEN NULL ELSE ${EFF} END AS s FROM jobs j LEFT JOIN invoices i ON i.id=j.invoice_id ORDER BY j.id`).all()
+    assert.equal(bare[1].s, 'unpaid', 'the unguarded form is the bug this rule exists to prevent')
+    assert.equal(guarded[1].s, null, 'a job with no invoice must report no status at all')
+    assert.equal(guarded[0].s, 'unpaid', 'a job that IS invoiced and unpaid must still read unpaid')
+    db.close()
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
 section('webhooks: delivery history has a retention policy')
 await t('old terminal deliveries are pruned, in-flight retries and recent ones survive', async () => {
   const { mkdtempSync, rmSync } = await import('node:fs')

@@ -2071,3 +2071,11 @@ th[aria-sort] .th-sort-dir { opacity: 1; }
 .cac-row:hover, .cac-row.on, .cac-row:focus-visible { background: var(--panel-2); color: var(--txt); }
 .cac-new { color: var(--accent); font-weight: 600; border-top: 1px solid var(--line-2); }
 .cac-new:hover, .cac-new:focus-visible { background: var(--accent-glow); }
+
+/* Job history: the Title cell carries a job name and, under it, the decoration and garment. Both
+   are free text a shop can make arbitrarily long ("Bella+Canvas 8800 — Heather Orange"), which on
+   a table already eight columns wide pushed every other column off the screen. Clamped to one
+   line each; the full string stays in the title attribute and on the job page. */
+.jtitle > div { max-width: 26ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jtitle > div.dim { max-width: 30ch; color: var(--txt-3); }
+@media (max-width: 760px) { .jtitle > div, .jtitle > div.dim { max-width: none; white-space: normal; } }
