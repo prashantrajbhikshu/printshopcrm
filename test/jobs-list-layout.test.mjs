@@ -60,8 +60,11 @@ test('the WRAPPER scrolls sideways and the table carries the width floor', () =>
   for (const w of [1150, 1000, 900, 800, 721]) {
     const { get, dom } = at(w)
     assert.equal(get('.jobswrap', 'overflowX'), 'auto', `at ${w}px the wrapper must scroll`)
-    assert.equal(get('table.jobs-list', 'minWidth'), '840px',
+    assert.equal(get('table.jobs-list', 'minWidth'), '900px',
       `at ${w}px the table needs a floor to scroll to — without it there is nothing to overflow`)
+    // …and it must NOT still be pinned to 100%, which is what silently defeated the floor before.
+    assert.equal(get('table.jobs-list', 'width'), 'auto',
+      `at ${w}px width:100% would cap the table at the container, so it would never overflow`)
     dom.window.close()
   }
 })

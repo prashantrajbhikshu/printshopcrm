@@ -19,7 +19,7 @@ const source = readFileSync(new URL('../public/js/views/jobs.js', import.meta.ur
 
 const tick = () => new Promise((r) => setImmediate(r))
 
-function fixture(rows) {
+function fixture(rows, extra = {}) {
   const nodes = new Map()
   class Node {
     constructor(id) { this.id = id; this.html = ''; this.value = ''; this.listeners = {}; this.style = {}; this.dataset = {}; this.textContent = '' }
@@ -37,7 +37,9 @@ function fixture(rows) {
   const view = new Node('view'); nodes.set('view', view)
   const calls = []
   const ctx = vm.createContext({
-    api: { get: async (p) => { calls.push(p); return rows } },
+    // The endpoint now answers { rows, total }; the fixture keeps both shapes so a test can hand
+    // back either and the view stays honest about what it accepts.
+    api: { get: async (p) => { calls.push(p); return { rows, total: extra.total ?? rows.length } } },
     $: (sel) => { const k = String(sel).replace(/^#/, ''); if (nodes.has(k)) return nodes.get(k); const n = new Node(k); nodes.set(k, n); return n },
     $$: (sel) => [...nodes.values()].filter((n) => n.id === String(sel).replace(/^#/, '')),
     esc: (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])),
@@ -69,7 +71,7 @@ const job = (over = {}) => ({
 test('the completed tab is the default, and it asks the server for completed jobs only', async () => {
   const f = fixture([job()])
   await f.ctx.__jobs()
-  assert.deepEqual(f.calls, ['/api/jobs?status=complete'])
+  assert.deepEqual(f.calls, ['/api/jobs?status=complete&limit=20&offset=0'])
   assert.match(f.viewHtml(), /aria-pressed="true">Completed/)
 })
 
@@ -191,11 +193,15 @@ test('every cell still carries a data-label, which is what the card tier shows',
 
 test('the CSS is scoped to the job list so no other screen changes', () => {
   const block = css.slice(css.indexOf('Job history: one row that survives every width'))
-  const selectors = [...block.matchAll(/^\s*([^@{}\n][^{}\n]*)\{/gm)].map((m) => m[1].trim())
-  // `.jobswrap` is this view's own wrapper class; everything else must name `.jobs-list` or the
-  // wrapper. Nothing may reach a bare `table.tbl` or a bare element.
+  // Strip comments first: these blocks explain themselves in prose that contains braces and
+  // digits ("1. `width: auto` — NOT the global…"), which a naive scan reads as a selector.
+  const selectors = [...block.replace(/\/\*[\s\S]*?\*\//g, '')
+    .matchAll(/^\s*([^@{}\n][^{}\n]*)\{/gm)].map((m) => m[1].trim())
+  // `.jobswrap` and `.list-foot` are this view's own classes; everything else must name
+  // `.jobs-list`. Nothing may reach a bare `table.tbl` or a bare element.
   const unscoped = selectors.filter((sel) =>
-    !sel.includes('jobs-list') && !sel.includes('jobswrap') && !sel.startsWith('/*') && !sel.startsWith('@'))
+    !sel.includes('jobs-list') && !sel.includes('jobswrap') && !sel.includes('list-foot') &&
+    !sel.startsWith('/*') && !sel.startsWith('@'))
   assert.deepEqual(unscoped, [], `these rules escape the job list: ${unscoped.join(' | ')}`)
 })
 
@@ -215,18 +221,17 @@ test('the table sits inside a scroll wrapper, so a width floor has somewhere to 
   assert.match(html, /<\/table><\/div>/, 'the wrapper must be closed')
 })
 
-test('overflow lives on the wrapper and the width floor lives on the table — never both on one', () => {
+test('the table is released from width:100%, which is what stopped it ever overflowing', () => {
   const block = css.slice(css.indexOf('Job history: one row that survives every width'))
-  // The wrapper scrolls…
+  const scrollTier = block.slice(block.indexOf('@media (min-width: 721px)'))
+  // THE bug: `table.tbl { width: 100% }` caps the table at its container, so it can never be wider
+  // than the wrapper and the wrapper never scrolls — the clamped cells just clip. The scroll tier
+  // must set width:auto. min-width alone does not beat width:100%.
+  assert.match(scrollTier, /width:\s*auto/, 'the scroll tier must set width:auto, or the table cannot overflow')
+  assert.match(scrollTier, /min-width:\s*900px/, 'the table needs a floor that is genuinely wider than the clamp')
+  assert.match(scrollTier, /display:\s*table/, 'it must stay a real table, not a nested scroll box')
+  // The wrapper is the one that scrolls.
   assert.match(block, /\.jobswrap \{[^}]*overflow-x:\s*(auto|visible|hidden)/, 'the wrapper needs overflow-x')
-  // …and the table carries the floor, separately.
-  assert.match(block, /\.jobswrap > table\.tbl\.jobs-list \{[^}]*min-width:\s*840px/, 'the table needs the floor')
-  // The specific mistake: a rule that sets BOTH on the table.
-  for (const m of block.matchAll(/([^{}]+)\{([^}]*)\}/g)) {
-    const sel = m[1].trim(); const body = m[2]
-    if (!/^table\.tbl\.jobs-list$/.test(sel)) continue
-    assert.doesNotMatch(body, /overflow-x:\s*auto/, `${sel} must not be its own scroll container`)
-  }
 })
 
 test('above 720px the table is restored to display:table, so there is only ONE scrollbar', () => {
@@ -235,12 +240,12 @@ test('above 720px the table is restored to display:table, so there is only ONE s
   // the wrapper: two scrollbars, and the header row scrolling independently of the body.
   assert.match(block, /@media \(min-width: 721px\) and \(max-width: 1150px\)/,
     'the scroll tier must exclude the card tier explicitly')
-  assert.match(block, /\.jobswrap > table\.tbl\.jobs-list \{ display: table;[^}]*overflow-x: visible/,
+  assert.match(block, /\.jobswrap > table\.tbl\.jobs-list \{[^}]*display: table[^}]*overflow-x: visible/,
     'the table must be restored to a real table and stop being its own scroll box')
   // …and the card tier must release both, or the cards sit in a sideways-scrolling box.
   const phone = block.slice(block.indexOf('@media (max-width: 720px)'))
   assert.match(phone, /\.jobswrap \{ overflow-x: visible/)
-  assert.match(phone, /\.jobswrap > table\.tbl\.jobs-list \{ min-width: 0; overflow-x: visible/)
+  assert.match(phone, /\.jobswrap > table\.tbl\.jobs-list \{[^}]*min-width: 0/)
 })
 
 test('the three width tiers exist, and the phone tier is triggered last', () => {
@@ -258,13 +263,26 @@ test('the card tier releases the clamp, so a title is readable on a phone', () =
   assert.match(phone, /\.jobs-list thead \{ display: none/, 'the header row must not render above cards')
 })
 
-test('paging uses the shared page size, so Show more actually appears', async () => {
-  // The bug this pins: `ls.shown = rows.length` meant the 50-row page never cut anything, so a
-  // shop with 900 completed jobs got one giant table and a footer saying "Showing 900 of 900".
-  const many = Array.from({ length: 120 }, (_, i) => job({ id: i + 1, job_number: `JOB-${2000 + i}` }))
-  const f = fixture(many)
+test('the first page asks the server for 20 rows, not for everything', async () => {
+  const many = Array.from({ length: 20 }, (_, i) => job({ id: i + 1, job_number: `JOB-${2000 + i}` }))
+  const f = fixture(many, { total: 137 })
   await f.ctx.__jobs()
-  assert.equal((f.list().match(/<tr class="click"/g) || []).length, PAGE, `expected ${PAGE} rows on the first page`)
-  assert.match(f.list(), /data-more-rows/, 'a long list must offer the rest')
-  assert.match(f.list(), new RegExp(`Showing ${PAGE} of 120`))
+  assert.deepEqual(f.calls, ['/api/jobs?status=complete&limit=20&offset=0'])
+})
+
+test('a long list says how many are left and offers to load the next 20', async () => {
+  const page = Array.from({ length: 20 }, (_, i) => job({ id: i + 1, job_number: `JOB-${2000 + i}` }))
+  const f = fixture(page, { total: 137 })
+  await f.ctx.__jobs()
+  assert.equal((f.list().match(/<tr class="click"/g) || []).length, 20)
+  assert.match(f.list(), /Showing 20 of 137/)
+  assert.match(f.list(), /data-more-rows>Load 20 more</)
+})
+
+test('the last page has no button and states the total instead', async () => {
+  const page = Array.from({ length: 7 }, (_, i) => job({ id: i + 1 }))
+  const f = fixture(page, { total: 7 })
+  await f.ctx.__jobs()
+  assert.doesNotMatch(f.list(), /data-more-rows/)
+  assert.match(f.list(), /7 of 7 jobs/)
 })

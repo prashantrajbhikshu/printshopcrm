@@ -4040,6 +4040,10 @@ app.get('/api/jobs', wrap((req, res) => {
   const status = String(req.query.status ?? 'all')
   const where = status === 'active' || status === 'complete' ? 'j.status = ?' : "j.status IN ('active','complete')"
   const params = status === 'active' || status === 'complete' ? [status] : []
+  // Paged at the source. The default is twenty because that is how many fit on the screen a shop
+  // actually scrolls; `?limit=` is clamped so a hand-written URL cannot ask for everything.
+  const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 20))
+  const offset = Math.max(0, Number(req.query.offset) || 0)
   const rows = all(`SELECT j.id, j.job_number, j.title, j.status, j.stage, j.decoration, j.garment,
       j.assigned_to, j.rush, j.due_date, j.created_at, j.updated_at,
       c.name AS contact_name, c.company,
@@ -4056,8 +4060,12 @@ app.get('/api/jobs', wrap((req, res) => {
     LEFT JOIN invoices i ON i.id = j.invoice_id
     LEFT JOIN estimates e ON e.id = j.estimate_id
     WHERE ${where}
-    ORDER BY j.updated_at DESC, j.id DESC`, todayIso(), ...params)
-  res.json(rows)
+    ORDER BY j.updated_at DESC, j.id DESC
+    LIMIT ? OFFSET ?`, todayIso(), ...params, limit, offset)
+  // A shop six months in has thousands of completed jobs. Sending them all so the browser can show
+  // twenty is a 400-row payload and a 12,000px page on a phone; `total` is what lets the button say
+  // how many more there are without counting on the client.
+  res.json({ rows, total: get(`SELECT COUNT(*) AS n FROM jobs j WHERE ${where}`, ...params).n, limit, offset })
 }))
 
 app.get('/api/invoices/:id', wrap((req, res) => {

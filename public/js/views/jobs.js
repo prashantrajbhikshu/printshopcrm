@@ -1,5 +1,5 @@
 import { api, $, $$, esc, money, fmtDate, pill, setPage, empty, go, on, onOnce, routeToken, routeIsCurrent } from '../core.js'
-import { listState, applyList, sortTh, toggleSort, listFoot, PAGE } from '../shared/list-tools.js'
+import { listState, applyList, sortTh, toggleSort } from '../shared/list-tools.js'
 
 /* The board only ever shows `status='active'`, so a job that reached the final stage left the
  * screen and there was no list anywhere that still contained it. This is that list: everything
@@ -18,6 +18,12 @@ const TABS = [
 ]
 
 let tab = 'complete'
+
+/* Twenty at a time, fetched in pages from the server rather than all at once and cut on the client.
+ * A shop a year in has thousands of completed jobs; sending every one so the browser can show
+ * twenty is a 400-row payload. `total` comes back from /api/jobs so the button can say how many
+ * are left without counting anything here. */
+const PAGE_SIZE = 20
 
 /** The second line of the Title cell: what the job was decorated and printed on. */
 const sub = (j) => [j.decoration, j.garment].filter(Boolean).join(' · ')
@@ -62,6 +68,7 @@ export async function jobsView() {
   setPage('Job history', '<a class="btn" href="#/board">Open the board</a>')
   const ls = listState('updated', 'desc')
   let rows = []
+  let total = 0
 
   const cols = {
     number: (j) => j.job_number,
@@ -75,13 +82,25 @@ export async function jobsView() {
   }
   const text = (j) => `${j.job_number || ''} ${j.title || ''} ${j.contact_name || ''} ${j.company || ''} ${j.assigned_to || ''}`
 
+  /** "Showing 20 of 137 · Load 20 more". Nothing is drawn when everything already fits. */
+  const foot = () => {
+    const shown = rows.length
+    if (!total) return ''
+    if (shown >= total) return `<div class="dim list-foot">${shown} of ${total} ${total === 1 ? 'job' : 'jobs'}</div>`
+    const next = Math.min(PAGE_SIZE, total - shown)
+    return `<div class="list-foot">
+      <span class="dim">Showing ${shown} of ${total}</span>
+      <button type="button" class="btn ghost" data-more-rows>Load ${next} more</button>
+    </div>`
+  }
+
   const paint = () => {
     const r = applyList(rows, ls, cols, text)
     const noun = tab === 'complete' ? 'completed job' : 'job'
     // The default order is "most recently touched first", which is the useful one on the completed
     // tab (the job finished last sits at the top) but reads as nonsense under the Created column.
     // So the sort key has no column of its own; the headings simply override it once clicked.
-    $('#sum').innerHTML = rows.length ? `<span class="dim">${r.matched}${r.matched !== rows.length ? ` of ${rows.length}` : ''} ${rows.length === 1 ? noun : `${noun}s`}</span>` : ''
+    $('#sum').innerHTML = total ? `<span class="dim">${total} ${noun}${total === 1 ? '' : 's'}</span>` : ''
     $('#list').innerHTML = !rows.length
       ? (tab === 'complete'
         ? empty('board', 'Nothing completed yet', 'Jobs move here when their stage is set to complete. The board keeps everything still in progress.', '<a class="btn" href="#/board">Go to the board</a>')
@@ -107,22 +126,25 @@ export async function jobsView() {
             <td class="jv-paid" data-label="Paid">${paidCell(j)}</td>
             <td class="num jv-amt" data-label="Amount">${moneyCell(j)}</td>
           </tr>`
-        }).join('')}</tbody></table></div>${listFoot(r, noun)}`
+        }).join('')}</tbody></table></div>${foot()}`
   }
 
   // A late answer must never paint another screen: the tab can be clicked faster than the query.
   const nav = routeToken()
   let seq = 0
-  const render = async () => {
+  // One fetch per page. `append` keeps what is already on screen and adds the next slice.
+  const fetchPage = async (append) => {
     const mine = ++seq
-    const got = await api.get(`/api/jobs?status=${tab}`)
+    const offset = append ? rows.length : 0
+    const got = await api.get(`/api/jobs?status=${tab}&limit=${PAGE_SIZE}&offset=${offset}`)
     if (mine !== seq || !routeIsCurrent(nav)) return
-    rows = Array.isArray(got) ? got : []
-    // Not `rows.length`: that defeated the 50-row page, so "Show more" could never appear and the
-    // footer still counted "Showing 8 of 8" under every table. Reset to the first page per fetch.
-    ls.shown = PAGE
+    const page = Array.isArray(got) ? got : (got.rows || [])
+    total = Array.isArray(got) ? page.length : Number(got.total) || 0
+    rows = append ? rows.concat(page) : page
+    ls.shown = rows.length // the page is already the right size; applyList only searches and sorts
     paint()
   }
+  const render = () => fetchPage(false)
 
   $('#view').innerHTML = `<div class="searchbar">
       <div class="tabs" id="tabs" role="group" aria-label="Filter jobs by status">${TABS.map((t) => `<button type="button" data-s="${t.key}" class="${tab === t.key ? 'on' : ''}" aria-pressed="${tab === t.key}">${t.label}</button>`).join('')}</div>
@@ -136,12 +158,17 @@ export async function jobsView() {
     toggleSort(ls, t.dataset.sort, ['created', 'completed', 'amount'].includes(t.dataset.sort) ? 'desc' : 'asc')
     paint()
   })
-  onOnce($('#list'), '[data-more-rows]', () => { ls.shown += PAGE; paint() })
+  // onOnce binds one handler for the life of #list, so it must read the CURRENT rows — hence the
+  // fetch rather than a client-side slice.
+  onOnce($('#list'), '[data-more-rows]', async (e, t) => {
+    t.disabled = true
+    await fetchPage(true)
+  })
   $('#list-q').oninput = (e) => { ls.q = e.target.value; paint() }
   on($('#tabs'), '[data-s]', (_e, t) => {
     tab = t.dataset.s
     $$('#tabs button').forEach((b) => { const on = b.dataset.s === tab; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)) })
-    ls.shown = PAGE
+    rows = []; total = 0
     render()
   })
   await render()

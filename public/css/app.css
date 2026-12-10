@@ -2096,8 +2096,14 @@ th[aria-sort] .th-sort-dir { opacity: 1; }
 .jobswrap::-webkit-scrollbar-thumb { background: var(--line-2); border-radius: 4px; }
 
 /* Tier 1 — keep the table a table; stop long prose from deciding its width. */
-.jobs-list td.jv-title, .jobs-list td.jv-sub, .jobs-list td.jv-cust { max-width: 22ch; }
-.jobs-list .jv-clamp { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The prose columns are held to a fixed width rather than a max-width hint. A `max-width` on a td
+   is advisory in an auto-layout table — the browser widens the column if the content demands it —
+   so a long garment name could still push the last columns out of view. `width` on the th and td
+   of the same column is what actually holds it, and it is what makes the wrapper's floor meaningful. */
+.jobs-list th:nth-child(2), .jobs-list td.jv-title { width: 22ch; max-width: 22ch; }
+.jobs-list th:nth-child(3), .jobs-list td.jv-cust { width: 18ch; max-width: 18ch; }
+/* Clip only where there is a hard width to clip against — the div, inside the held column. */
+.jobs-list .jv-clamp { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .jobs-list .jv-title { font-weight: 600; }
 .jobs-list .jv-sub { font-size: var(--fs-3xs); color: var(--txt-3); min-height: 1em; }
 .jobs-list .jv-when { font-size: var(--fs-3xs); white-space: nowrap; }
@@ -2108,13 +2114,25 @@ th[aria-sort] .th-sort-dir { opacity: 1; }
    scroll is on `.tbl-wrap`, so this overflows correctly at every width above the card tier —
    including 901-1150px, where no global rule applies at all. */
 @media (min-width: 721px) and (max-width: 1150px) {
-  /* `display: table` is restored on purpose. The global <=900px rule turns every `.tbl` into
-     `display:block; overflow-x:auto` — its own scroll box — which would nest inside this wrapper
-     and produce two scrollbars with the header row scrolling independently of the body.
-     `.jobswrap > table.tbl.jobs-list` is [0,3,1] against that rule's [0,2,1], so it wins. */
-  .jobswrap > table.tbl.jobs-list { display: table; min-width: 840px; overflow-x: visible; }
+  /* THIS IS THE SCROLL. Three things had to be true at once, and the first version got none right.
+
+     1. `width: auto` — NOT the global `table.tbl { width: 100% }`. A table pinned to 100% can never
+        be wider than its container, so it never overflows and the wrapper has nothing to scroll;
+        the clamped cells simply clip. `min-width` alone cannot beat `width: 100%`.
+     2. `display: table` — the global <=900px rule turns every `.tbl` into `display:block;
+        overflow-x:auto`, i.e. its own scroll box, which would nest a second scrollbar inside this
+        wrapper with the header scrolling independently of the body.
+     3. `table-layout: auto` with the prose columns held down (below), so the table cannot shrink
+        to fit. `.jobswrap > table.tbl.jobs-list` is [0,3,1] against those rules' [0,2,1].
+
+     The floor is a little wider than the sum of the clamped columns, so the table genuinely
+     overflows between 721 and 1150 and the user gets a scrollbar. */
+  .jobswrap > table.tbl.jobs-list {
+    display: table; width: auto; min-width: 900px; max-width: none;
+    table-layout: auto; overflow-x: visible;
+  }
   .jobswrap > table.tbl.jobs-list > thead,
-  .jobswrap > table.tbl.jobs-list > tbody { min-width: 0; }
+  .jobswrap > table.tbl.jobs-list > tbody { min-width: 0; width: auto; }
   .jobs-list .jv-title { max-width: 30ch; }
 }
 
@@ -2155,12 +2173,13 @@ th[aria-sort] .th-sort-dir { opacity: 1; }
 
   /* Title: the second thing anyone reads, so its own full row. The clamp is released — on a card
      there is no neighbour to protect from a long garment name. */
-  table.tbl.jobs-list td.jv-title { grid-column: 1 / -1; max-width: none; }
+  table.tbl.jobs-list td.jv-title,
+  table.tbl.jobs-list td.jv-cust { grid-column: 1 / -1; width: auto; max-width: none; }
   table.tbl.jobs-list td.jv-title .jv-title { white-space: normal; overflow-wrap: anywhere; }
   table.tbl.jobs-list td.jv-title .jv-sub { white-space: normal; max-width: none; }
 
   /* Customer and Assigned to share the middle band. */
-  table.tbl.jobs-list td.jv-cust { grid-column: 1 / 2; max-width: none; }
+  table.tbl.jobs-list td.jv-cust { grid-column: 1 / 2; width: auto; max-width: none; }
   table.tbl.jobs-list td.jv-cust .jv-cust { white-space: normal; overflow-wrap: anywhere; }
   table.tbl.jobs-list td[data-label="Assigned to"] { grid-column: 2 / 3; }
 
@@ -2187,3 +2206,13 @@ th[aria-sort] .th-sort-dir { opacity: 1; }
   table.tbl.jobs-list tbody tr { padding: var(--sp-4) var(--sp-5); }
   table.tbl.jobs-list td.jv-amt { font-size: var(--fs-md); }
 }
+
+/* The paging bar under the job list. Separated from the rows by a rule so a short last page does
+   not look like the end of the table, and the button sits at the end of the line rather than
+   centred, so it does not move between pages. */
+.list-foot {
+  display: flex; align-items: center; gap: var(--sp-5); flex-wrap: wrap;
+  padding: var(--sp-5) var(--sp-6); border-top: 1px solid var(--line); font-size: var(--fs-xs);
+}
+.list-foot > span { margin-right: auto; }
+.list-foot:not(:has(button)) { justify-content: center; font-size: var(--fs-2xs); }
