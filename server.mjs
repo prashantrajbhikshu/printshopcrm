@@ -4042,6 +4042,14 @@ app.get('/api/jobs', wrap((req, res) => {
   const params = status === 'active' || status === 'complete' ? [status] : []
   // Paged at the source. The default is twenty because that is how many fit on the screen a shop
   // actually scrolls; `?limit=` is clamped so a hand-written URL cannot ask for everything.
+  //
+  // The paged shape is opt-in, by the presence of `limit`/`offset`. A client that asks for neither
+  // gets the bare array this route used to return. That is not politeness: the SPA imports its view
+  // modules by fixed path, so a tab left open across an upgrade keeps running the OLD jobs.js from
+  // memory, and that version read `Array.isArray(got) ? got : []`. Against a `{rows,total}` object
+  // it silently rendered an empty list — the shop's "job history doesn't show anything" — with no
+  // error anywhere. Answering both shapes costs one branch and makes the old screen keep working.
+  const paged = req.query.limit !== undefined || req.query.offset !== undefined
   const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 20))
   const offset = Math.max(0, Number(req.query.offset) || 0)
   const rows = all(`SELECT j.id, j.job_number, j.title, j.status, j.stage, j.decoration, j.garment,
@@ -4060,11 +4068,11 @@ app.get('/api/jobs', wrap((req, res) => {
     LEFT JOIN invoices i ON i.id = j.invoice_id
     LEFT JOIN estimates e ON e.id = j.estimate_id
     WHERE ${where}
-    ORDER BY j.updated_at DESC, j.id DESC
-    LIMIT ? OFFSET ?`, todayIso(), ...params, limit, offset)
+    ORDER BY j.updated_at DESC, j.id DESC${paged ? '\n    LIMIT ? OFFSET ?' : ''}`, todayIso(), ...params, ...(paged ? [limit, offset] : []))
   // A shop six months in has thousands of completed jobs. Sending them all so the browser can show
   // twenty is a 400-row payload and a 12,000px page on a phone; `total` is what lets the button say
   // how many more there are without counting on the client.
+  if (!paged) return res.json(rows)
   res.json({ rows, total: get(`SELECT COUNT(*) AS n FROM jobs j WHERE ${where}`, ...params).n, limit, offset })
 }))
 

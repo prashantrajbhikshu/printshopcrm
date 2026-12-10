@@ -286,3 +286,37 @@ test('the last page has no button and states the total instead', async () => {
   assert.doesNotMatch(f.list(), /data-more-rows/)
   assert.match(f.list(), /7 of 7 jobs/)
 })
+
+/* ---------- the two-shape contract ----------
+ * The SPA imports its view modules by fixed path, so a tab left open across an upgrade runs the
+ * OLD jobs.js against the NEW server. That pairing shipped once and the screen silently rendered
+ * nothing: the old view did `Array.isArray(got) ? got : []` and the new server answered
+ * `{rows,total}`, so rows was [] and the empty state was drawn with no error anywhere. Both sides
+ * now accept both shapes; these pin the view half. */
+
+test('the view survives a server that answers with a bare array (the old contract)', async () => {
+  const many = [job({ id: 1, job_number: 'JOB-1' }), job({ id: 2, job_number: 'JOB-2' })]
+  const f = fixture(many)
+  f.ctx.api.get = async (p) => { f.calls.push(p); return many } // array, not { rows }
+  await f.ctx.__jobs()
+  assert.equal((f.list().match(/<tr class="click"/g) || []).length, 2,
+    'an array response must still render — a stale server must not blank the screen')
+  assert.match(f.list(), /2 of 2 jobs|JOB-1/)
+})
+
+test('a { rows } response is read through rows, not through the envelope', async () => {
+  const page = [job({ id: 1, job_number: 'JOB-1' })]
+  const f = fixture(page, { total: 1 })
+  await f.ctx.__jobs()
+  assert.equal((f.list().match(/<tr class="click"/g) || []).length, 1)
+})
+
+test('an empty object or a null response renders the empty state instead of throwing', async () => {
+  for (const bad of [{}, null, undefined, { rows: null }]) {
+    const f = fixture([job()])
+    f.ctx.api.get = async () => bad
+    await f.ctx.__jobs()
+    assert.equal((f.list().match(/<tr class="click"/g) || []).length, 0)
+    assert.match(f.list(), /Nothing completed yet|No jobs/)
+  }
+})
