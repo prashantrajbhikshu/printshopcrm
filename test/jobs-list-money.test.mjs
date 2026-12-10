@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { money, fmtDate, esc, pill } from '../public/js/core.js'
 
 /**
@@ -45,4 +46,26 @@ test('pill() gives the four money statuses distinct colours, and blank is not "u
   // A job with no invoice is rendered as a dim dash, never through pill(), so it cannot inherit
   // the amber "unpaid" styling that would claim money is owed.
   assert.doesNotMatch(pill('paid'), /amber/)
+})
+
+/**
+ * The app is served inside a hosted preview pane, which frames it from a different origin than the
+ * app's own URL. Before this, every screen was blank there: `frame-ancestors 'self'` plus
+ * X-Frame-Options: SAMEORIGIN is a real protection, but it also makes an embedded preview
+ * unusable. The opt-in must stay opt-in — the shipped browser tests run under PSC_DEMO, and if
+ * demo mode alone granted framing those tests would stop testing the protection at all.
+ */
+test('framing is denied by default and granted only when explicitly asked for', async () => {
+  // Read the source for the decision, because booting twice in a unit test is slow and the mapping
+  // is one line. The behaviour is then confirmed against the live preview by hand.
+  const src = readFileSync(new URL('../server.mjs', import.meta.url), 'utf8')
+  assert.match(src, /const FRAME_ANY = process\.env\.PSC_FRAME_ANCESTORS_ANY === '1'/,
+    'framing-any must be an explicit opt-in env flag, set to exactly "1"')
+  assert.match(src, /embeddable \|\| FRAME_ANY \? 'frame-ancestors \*' : "frame-ancestors 'self'"/,
+    'the CSP must still deny framing unless the flag is set')
+  assert.match(src, /if \(!embeddable && !FRAME_ANY\) res\.setHeader\('X-Frame-Options', 'SAMEORIGIN'\)/,
+    'X-Frame-Options must still be sent unless the flag is set')
+  // The dangerous variant: inferring it from demo mode, which the shipped browser tests run under.
+  assert.doesNotMatch(src, /FRAME_ANY = [^\n]*PSC_DEMO/,
+    'demo mode must never grant framing — the browser tests run under it')
 })

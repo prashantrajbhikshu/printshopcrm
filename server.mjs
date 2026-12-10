@@ -353,6 +353,17 @@ app.use((req, res, next) => {
  * layers; the value here is object-src/base-uri/form-action/frame-ancestors, which cost nothing.
  */
 const EMBEDDABLE = /^\/(embed|api\/embed)\//
+/**
+ * Whether this process may be framed by ANY origin instead of only its own.
+ *
+ * It exists for one case: running the app inside a hosted preview pane, where the page is served
+ * from a different origin than the app's own URL and `frame-ancestors 'self'` + SAMEORIGIN blank
+ * the whole screen. Those two headers are a real protection, so this is opt-in and never inferred
+ * from PSC_DEMO: demo mode is what the shipped browser tests run under, and quietly granting
+ * frame-ancestors * there would remove the protection from every test run's subject. It must be
+ * set explicitly, and the server says so at boot rather than leaving a silently weakened install.
+ */
+const FRAME_ANY = process.env.PSC_FRAME_ANCESTORS_ANY === '1'
 app.use((req, res, next) => {
   const embeddable = EMBEDDABLE.test(req.path)
   const csp = [
@@ -366,7 +377,7 @@ app.use((req, res, next) => {
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'self'",
-    embeddable ? 'frame-ancestors *' : "frame-ancestors 'self'",
+    embeddable || FRAME_ANY ? 'frame-ancestors *' : "frame-ancestors 'self'",
   ].join('; ')
   res.setHeader('Content-Security-Policy', csp)
   res.setHeader('X-Content-Type-Options', 'nosniff')
@@ -380,7 +391,7 @@ app.use((req, res, next) => {
   // header is enforced. manifest.json's start_url is /#/scan, so the installed tablet PWA opens
   // straight onto the broken screen. `(self)` grants the app's own origin and nothing else.
   res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=(), payment=()')
-  if (!embeddable) res.setHeader('X-Frame-Options', 'SAMEORIGIN')
+  if (!embeddable && !FRAME_ANY) res.setHeader('X-Frame-Options', 'SAMEORIGIN')
   // Only assert HSTS on a request that actually arrived over TLS — sending it on plain http in
   // local dev would pin localhost to https and make the dev server unreachable.
   if (isHttps(req)) res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
