@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
 import { readFileSync } from 'node:fs'
-import { listState, applyList, sortTh, toggleSort, listFoot } from '../public/js/shared/list-tools.js'
+import { PAGE, listState, applyList, sortTh, toggleSort, listFoot } from '../public/js/shared/list-tools.js'
 
 /**
  * "Where do the completed jobs go?" — a job that reached the final stage left the board, because
@@ -50,7 +50,7 @@ function fixture(rows) {
     onOnce: (root, sel, fn) => { (ctx.__bindings ||= new Map()).set(sel, fn) },
     routeToken: () => 1, routeIsCurrent: () => true,
     // The real list helpers, so search/sort/paging are exercised as they ship rather than stubbed.
-    listState, applyList, sortTh, toggleSort, listFoot,
+    PAGE, listState, applyList, sortTh, toggleSort, listFoot,
   })
   vm.runInContext(source + '\n;globalThis.__jobs = jobsView', ctx)
   // #view.innerHTML replaces the recorded #list node, so read the live one rather than the
@@ -161,4 +161,64 @@ test('the screen offers no total, so a shared invoice cannot be added up twice',
   // …but nothing anywhere sums them.
   assert.doesNotMatch(html, /\$5862\.90/)
   assert.match(f.sum(), /2 completed jobs/)
+})
+
+/* ---------- responsive ----------
+ * The shipped `.tbl.stack` treatment stacks every cell at full width. On an eight-field job row
+ * that is an eight-line card with the money below the fold, so this table opts out of it and
+ * carries its own tiered layout in app.css. What the view must guarantee is the *hooks* that
+ * layout addresses — a stable class on the table and on each field — because CSS cannot select a
+ * cell by its label, and styling on `td:nth-child(6)` would silently follow any column reorder. */
+
+const css = readFileSync(new URL('../public/css/app.css', import.meta.url), 'utf8')
+
+test('the job table opts out of the generic stacking and names its own fields', async () => {
+  const f = fixture([job()])
+  await f.ctx.__jobs()
+  const html = f.list()
+  assert.match(html, /<table class="tbl stack jobs-list">/, 'the table needs .jobs-list for its own layout rules')
+  for (const cls of ['jv-title', 'jv-cust', 'jv-when', 'jv-paid', 'jv-amt']) {
+    assert.match(html, new RegExp(`class="[^"]*${cls}`), `${cls} must be on the cell so the CSS can address it`)
+  }
+})
+
+test('every cell still carries a data-label, which is what the card tier shows', async () => {
+  const f = fixture([job()])
+  await f.ctx.__jobs()
+  const labels = [...f.list().matchAll(/data-label="([^"]+)"/g)].map((m) => m[1])
+  assert.deepEqual(labels, ['Job #', 'Title', 'Customer', 'Assigned to', 'Created', 'Completed', 'Paid', 'Amount'])
+})
+
+test('the CSS is scoped to .jobs-list so no other screen changes', () => {
+  const blocks = css.slice(css.indexOf('Job history: one row that survives every width'))
+  // Every rule in this block must be scoped, or it leaks onto the estimates/invoices tables.
+  const selectors = [...blocks.matchAll(/^\s*([^@{}\n][^{}\n]*)\{/gm)].map((m) => m[1].trim())
+  const unscoped = selectors.filter((sel) => !sel.includes('jobs-list') && !sel.startsWith('/*') && !sel.startsWith('@'))
+  assert.deepEqual(unscoped, [], `these rules escape .jobs-list: ${unscoped.join(' | ')}`)
+})
+
+test('the three width tiers exist, and the phone tier is triggered last', () => {
+  const block = css.slice(css.indexOf('Job history: one row that survives every width'))
+  const queries = [...block.matchAll(/@media[^{]+/g)].map((m) => m[0])
+  assert.ok(queries.some((q) => q.includes('1150px')), 'a laptop tier is missing')
+  assert.ok(queries.some((q) => q.includes('720px')), 'the card tier is missing')
+  assert.ok(queries.some((q) => q.includes('380px')), 'the small-phone tier is missing')
+})
+
+test('the card tier releases the clamp, so a title is readable on a phone', () => {
+  const block = css.slice(css.indexOf('Job history: one row that survives every width'))
+  const phone = block.slice(block.indexOf('@media (max-width: 720px)'))
+  assert.match(phone, /\.jv-title \{ white-space: normal/, 'the one-line clamp must be released on cards')
+  assert.match(phone, /\.jobs-list thead \{ display: none/, 'the header row must not render above cards')
+})
+
+test('paging uses the shared page size, so Show more actually appears', async () => {
+  // The bug this pins: `ls.shown = rows.length` meant the 50-row page never cut anything, so a
+  // shop with 900 completed jobs got one giant table and a footer saying "Showing 900 of 900".
+  const many = Array.from({ length: 120 }, (_, i) => job({ id: i + 1, job_number: `JOB-${2000 + i}` }))
+  const f = fixture(many)
+  await f.ctx.__jobs()
+  assert.equal((f.list().match(/<tr class="click"/g) || []).length, PAGE, `expected ${PAGE} rows on the first page`)
+  assert.match(f.list(), /data-more-rows/, 'a long list must offer the rest')
+  assert.match(f.list(), new RegExp(`Showing ${PAGE} of 120`))
 })

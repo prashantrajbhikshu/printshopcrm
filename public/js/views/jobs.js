@@ -1,5 +1,5 @@
 import { api, $, $$, esc, money, fmtDate, pill, setPage, empty, go, on, onOnce, routeToken, routeIsCurrent } from '../core.js'
-import { listState, applyList, sortTh, toggleSort, listFoot } from '../shared/list-tools.js'
+import { listState, applyList, sortTh, toggleSort, listFoot, PAGE } from '../shared/list-tools.js'
 
 /* The board only ever shows `status='active'`, so a job that reached the final stage left the
  * screen and there was no list anywhere that still contained it. This is that list: everything
@@ -21,6 +21,20 @@ let tab = 'complete'
 
 /** The second line of the Title cell: what the job was decorated and printed on. */
 const sub = (j) => [j.decoration, j.garment].filter(Boolean).join(' · ')
+
+/* Responsive strategy, in one place.
+ *
+ * A job row is genuinely wide — eight fields, two of them free text a shop can make arbitrarily
+ * long ("Bella+Canvas 8800 — Heather Orange"). The table is therefore allowed to stay a table while
+ * there is room, and the two prose columns clamp instead of stretching it. Below that it becomes a
+ * list of cards in which every field keeps its own label, and the fields that are only
+ * supporting detail on a phone (when it was created, the garment and decoration) drop to a
+ * footnote line instead of each taking a row of their own.
+ *
+ * The classes here are read by app.css under `.jobs-list`, so the generic `.tbl.stack` mobile
+ * treatment the other screens use is switched off for this table — it stacks every cell at full
+ * width, which turns one job into an eight-line card and buries the money. */
+const CLAMP = 'jv-clamp'
 
 /** Amount, and for a part-paid invoice the balance still owed beside it. */
 function moneyCell(j) {
@@ -74,7 +88,7 @@ export async function jobsView() {
         : empty('board', 'No jobs', 'Create one from the board, or import a job list.', '<a class="btn" href="#/board">Go to the board</a>'))
       : !r.matched
         ? empty('board', 'Nothing matches', `No job matches “${esc(ls.q)}”. Try a job number, a title or a customer.`)
-        : `<table class="tbl stack">
+        : `<table class="tbl stack jobs-list">
         <thead><tr>
           ${sortTh('Job #', 'number', ls)}${sortTh('Title', 'title', ls)}${sortTh('Customer', 'customer', ls)}
           ${sortTh('Assigned to', 'assigned', ls)}${sortTh('Created', 'created', ls, 'num')}
@@ -85,13 +99,13 @@ export async function jobsView() {
           const done = j.status === 'complete'
           return `<tr class="click" data-id="${j.id}">
             <td class="mono" data-label="Job #" style="color:var(--txt)">${esc(j.job_number)}${j.rush ? ' <span class="pill amber">rush</span>' : ''}</td>
-            <td data-label="Title" class="jtitle"><div style="font-weight:600">${esc(j.title || '—')}</div><div class="dim" style="font-size:12px" title="${esc(sub(j))}">${esc(sub(j))}</div></td>
-            <td data-label="Customer"><div>${esc(j.contact_name || '—')}</div><div class="dim" style="font-size:12px">${esc(j.company || '')}</div></td>
+            <td data-label="Title"><div class="jv-title jv-clamp" title="${esc(j.title || '')}">${esc(j.title || '—')}</div><div class="jv-sub jv-clamp" title="${esc(sub(j))}">${esc(sub(j))}</div></td>
+            <td data-label="Customer"><div class="jv-cust jv-clamp" title="${esc(j.contact_name || '')}">${esc(j.contact_name || '—')}</div><div class="jv-sub jv-clamp">${esc(j.company || '')}</div></td>
             <td data-label="Assigned to">${esc(j.assigned_to || '—')}</td>
-            <td class="num" data-label="Created" style="font-size:12px"><span class="dim">${fmtDate(j.created_at)}</span></td>
-            <td class="num" data-label="Completed" style="font-size:12px">${done ? fmtDate(j.updated_at) : '<span class="dim">—</span>'}</td>
-            <td data-label="Paid">${paidCell(j)}</td>
-            <td class="num" data-label="Amount">${moneyCell(j)}</td>
+            <td class="num jv-when" data-label="Created"><span class="dim">${fmtDate(j.created_at)}</span></td>
+            <td class="num jv-when" data-label="Completed">${done ? fmtDate(j.updated_at) : '<span class="dim">—</span>'}</td>
+            <td class="jv-paid" data-label="Paid">${paidCell(j)}</td>
+            <td class="num jv-amt" data-label="Amount">${moneyCell(j)}</td>
           </tr>`
         }).join('')}</tbody></table>${listFoot(r, noun)}`
   }
@@ -104,7 +118,9 @@ export async function jobsView() {
     const got = await api.get(`/api/jobs?status=${tab}`)
     if (mine !== seq || !routeIsCurrent(nav)) return
     rows = Array.isArray(got) ? got : []
-    ls.shown = rows.length
+    // Not `rows.length`: that defeated the 50-row page, so "Show more" could never appear and the
+    // footer still counted "Showing 8 of 8" under every table. Reset to the first page per fetch.
+    ls.shown = PAGE
     paint()
   }
 
@@ -120,12 +136,12 @@ export async function jobsView() {
     toggleSort(ls, t.dataset.sort, ['created', 'completed', 'amount'].includes(t.dataset.sort) ? 'desc' : 'asc')
     paint()
   })
-  onOnce($('#list'), '[data-more-rows]', () => { ls.shown += 50; paint() })
+  onOnce($('#list'), '[data-more-rows]', () => { ls.shown += PAGE; paint() })
   $('#list-q').oninput = (e) => { ls.q = e.target.value; paint() }
   on($('#tabs'), '[data-s]', (_e, t) => {
     tab = t.dataset.s
     $$('#tabs button').forEach((b) => { const on = b.dataset.s === tab; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)) })
-    ls.shown = 50
+    ls.shown = PAGE
     render()
   })
   await render()
