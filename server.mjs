@@ -4599,6 +4599,12 @@ app.get('/api/jobs/:id', wrap((req, res) => {
     ticket_url: shareUrl('ticket', j.id), // tokenized internal work-ticket link for staff printing
     art: all('SELECT * FROM art_versions WHERE job_id = ? ORDER BY version DESC', j.id).map((a) => ({ ...a, url: artUrl(a), drive: !!a.drive_file_id }))
       .map((a) => ({ ...a, share_url: shareUrl('art', a.id) })),
+    /* The job page can now record and correct payments, so it has to be able to show them. Debtor
+     * control and "who paid what, when" are the two things a shop asks at the counter, and until
+     * now the only place either existed was one click away on the invoice screen. */
+    payments: j.invoice_id
+      ? all('SELECT * FROM payments WHERE invoice_id = ? ORDER BY id DESC', j.invoice_id)
+      : [],
     activities: all('SELECT * FROM activities WHERE job_id = ? ORDER BY created_at DESC, id DESC LIMIT 30', j.id),
   })
 }))

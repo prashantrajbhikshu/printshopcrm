@@ -1,4 +1,4 @@
-import { api, store, session, $, $$, el, esc, icon, money, fmtDate, relTime, pill, setPage, empty, toast, undoable, go, on, modal, closeModal, confirmModal, promptModal, formData, dueClass, dueLabel, daysOut, initials, onceClick, routeToken, routeIsCurrent } from '../core.js'
+import { api, store, session, $, $$, el, esc, icon, money, fmtDate, relTime, pill, setPage, empty, toast, undoable, go, on, modal, closeModal, confirmModal, promptModal, formData, dueClass, dueLabel, daysOut, initials, onceClick, routeToken, routeIsCurrent, shopSymbol } from '../core.js'
 import { SIZES, sizeSummary, sizeKeys } from '../shared/pricing.js'
 import { contactForm } from './contacts.js'
 import { mountArtProduction } from '../art-production.js'
@@ -661,6 +661,7 @@ const artStatusOptions = (current, locked) => ART_STATUSES.map(([k, l]) => {
 }).join('')
 
 export async function jobDetailView(id) {
+  const canManagePay = window.__me?.can_manage !== false
   const nav = routeToken()
   const [j, roi] = await Promise.all([api.get(`/api/jobs/${id}`), api.get(`/api/roi/${id}`).catch(() => null)])
   if (!routeIsCurrent(nav)) return
@@ -782,14 +783,46 @@ export async function jobDetailView(id) {
     </div>
 
     <div class="stack">
-      ${j.invoice_number ? `<div class="card"><div class="card-h"><h3>Money</h3></div><div class="card-b">
+      ${j.invoice_number ? (() => {
+        /* Money, as the counter asks it.
+         *
+         * The invoice screen could already record a payment, but the job page — the screen a shop
+         * actually has open while the customer is in front of them — showed a balance and offered
+         * no way to settle it. "Paid fully, partly or not at all" is one question with three
+         * answers, so it is presented as one control rather than a link into another screen. */
+        const due = Number(j.amount_due) || 0
+        const paid = Number(j.amount_paid) || 0
+        const bal = Math.round((due - paid) * 100) / 100
+        // The state is derived, never stored: the invoice's own amount_paid is the single source of
+        // truth, and inferring the label from it is what keeps this card from disagreeing with the
+        // invoice it links to.
+        const state = paid <= 0.005 ? 'unpaid' : bal <= 0.005 ? 'paid' : 'partial'
+        const pays = j.payments || []
+        return `<div class="card" id="money-card"><div class="card-h"><h3>Money</h3><div class="spacer"></div>
+          <a href="#/invoices/${j.invoice_id}" class="dim" style="font-size:12px">invoice</a></div><div class="card-b">
         <div class="row" style="justify-content:space-between;margin-bottom:7px">
-          <a href="#/invoices/${j.invoice_id}" class="mono" style="color:var(--accent)">${esc(j.invoice_number)} →</a>${pill(j.invoice_status)}</div>
-        <div class="row" style="justify-content:space-between"><span class="dim" style="font-size:12.5px">Total</span><strong>${money(j.amount_due)}</strong></div>
+          <a href="#/invoices/${j.invoice_id}" class="mono" style="color:var(--accent)">${esc(j.invoice_number)} →</a>${pill(state === 'partial' ? 'partial' : state)}</div>
+        <div class="row" style="justify-content:space-between"><span class="dim" style="font-size:12.5px">Total</span><strong>${money(due)}</strong></div>
+        <div class="row" style="justify-content:space-between"><span class="dim" style="font-size:12.5px">Paid</span><strong>${money(paid)}</strong></div>
         <div class="row" style="justify-content:space-between"><span class="dim" style="font-size:12.5px">Balance</span>
-          <strong style="color:${j.amount_due - j.amount_paid > 0 ? 'var(--amber)' : 'var(--accent)'}">${money(j.amount_due - j.amount_paid)}</strong></div>
+          <strong style="color:${bal > 0 ? 'var(--amber)' : 'var(--accent)'}">${money(bal)}</strong></div>
+        <div class="row" style="gap:7px;margin-top:11px;flex-wrap:wrap">
+          <button class="btn sm" type="button" data-pay-set="paid"${state === 'paid' ? ' disabled' : ''}>Paid in full</button>
+          <button class="btn ghost sm" type="button" data-pay-set="partial">Part payment</button>
+          <button class="btn ghost sm" type="button" data-pay-set="unpaid"${state === 'unpaid' ? ' disabled' : ''}>Not paid</button>
+        </div>
+        ${pays.length ? `<div style="margin-top:13px;border-top:1px solid var(--line);padding-top:10px">
+          <div class="dim" style="font-size:11px;text-transform:uppercase;letter-spacing:.5px;font-weight:700;margin-bottom:6px">Payments</div>
+          ${pays.map((p) => `<div class="row" style="justify-content:space-between;align-items:baseline;gap:8px;padding:3px 0">
+            <span style="font-size:12px">${money(p.amount)} <span class="dim">${esc(p.method || '')}${p.note ? ` · ${esc(String(p.note).slice(0, 40))}` : ''}</span></span>
+            <span class="row" style="gap:6px;align-items:baseline">
+              <span class="dim" style="font-size:11px">${fmtDate(p.paid_at || p.created_at)}</span>
+              ${canManagePay ? `<button class="btn ghost sm" type="button" data-pay-del="${p.id}" title="Remove this payment" aria-label="Remove payment of ${money(p.amount)}">✕</button>` : ''}
+            </span></div>`).join('')}
+        </div>` : ''}
         ${j.estimate_number ? `<a href="#/estimates/${j.estimate_id}" class="dim" style="font-size:12px;display:block;margin-top:9px">From ${esc(j.estimate_number)} →</a>` : ''}
-      </div></div>` : ''}
+      </div></div>`
+      })() : ''}
 
       ${roi && roi.revenue ? (() => {
         const vc = { good: 'var(--accent)', warn: 'var(--amber)', bad: 'var(--red)' }[roi.verdict.level] || 'var(--txt-2)'
@@ -832,6 +865,70 @@ export async function jobDetailView(id) {
       <div class="card"><div class="card-b"><button class="btn danger sm" id="del" style="width:100%">Delete job</button></div></div>
     </div>
   </div>`
+
+  /* ---------- Money: record, correct, remove ----------
+   * "Paid fully, partly or not at all" is one question, so these three buttons share one dialog
+   * rather than three separate flows. The dialog always posts to the invoice routes that already
+   * exist — the over-payment guard, the duplicate-payment question, the void refusal and the
+   * QuickBooks/automation side effects all live there, and re-implementing any of them here would
+   * be a second source of truth for money. */
+  const due = () => Math.round(((Number(j.amount_due) || 0) - (Number(j.amount_paid) || 0)) * 100) / 100
+  const payDialog = (mode) => {
+    const bal = due()
+    const prefill = mode === 'paid' ? Math.max(0, bal) : mode === 'partial' ? '' : 0
+    modal({
+      title: mode === 'partial' ? 'Record a part payment' : mode === 'unpaid' ? 'Mark as not paid' : 'Record full payment',
+      body: mode === 'unpaid'
+        ? `<p class="muted" style="line-height:1.6;font-size:13px">Use this when money recorded against ${esc(j.invoice_number)} was entered by mistake — the customer has not actually paid.</p>
+           <p class="muted" style="font-size:12.5px">${money(Number(j.amount_paid) || 0)} is currently recorded as paid. Removing it clears the balance back to ${money(Number(j.amount_due) || 0)}.</p>
+           ${(j.payments || []).length ? `<div class="card-b dim" style="font-size:12px;padding:0;margin-top:8px">${(j.payments || []).map((p) => `<div>${money(p.amount)} · ${esc(p.method || 'other')} · ${fmtDate(p.paid_at || p.created_at)}</div>`).join('')}</div>` : '<p class="muted" style="font-size:12.5px">No payments are recorded, so the invoice already reads as unpaid.</p>'}`
+        : `<div class="field"><label for="pay-amount">Amount (${esc(shopSymbol())})</label>
+             <input class="input" id="pay-amount" name="amount" type="number" inputmode="decimal" step="0.01" value="${prefill === '' ? '' : prefill.toFixed(2)}"></div>
+           <div class="field"><label>Method</label><select class="input" name="method">
+             ${[['card', 'Card'], ['check', 'Check'], ['cash', 'Cash'], ['ach', 'Bank transfer (ACH)'], ['other', 'Other']].map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></div>
+           <div class="field"><label>Note</label><input class="input" name="note" placeholder="Check #1042, deposit, etc."></div>
+           <p class="muted" style="font-size:12.5px">Balance due is ${money(bal)}. A smaller amount is fine; the job then shows as partly paid.</p>
+           <p id="pay-dup" role="alert" hidden style="font-size:12px;color:var(--amber);margin-top:8px"></p>`,
+      footer: `<button class="btn ghost" data-close>Cancel</button>${mode === 'unpaid'
+        ? (canManagePay && (j.payments || []).length ? `<button class="btn danger" id="go">Remove the payments</button>` : '<button class="btn" disabled>Nothing to remove</button>')
+        : '<button class="btn" id="go">Record payment</button>'}`,
+      onMount: (bg) => {
+        const go = $('#go', bg)
+        if (!go) return
+        // Same in-flight guard as the invoice screen: this dialog can post a partial payment, which
+        // the server's over-payment check does not catch if it is doubled.
+        let confirmDuplicate = false
+        go.onclick = async () => {
+          go.disabled = true; go.textContent = mode === 'unpaid' ? 'Removing…' : 'Recording…'
+          try {
+            if (mode === 'unpaid') {
+              for (const p of (j.payments || [])) await api.del(`/api/payments/${p.id}`)
+              closeModal(); toast('Payments removed'); jobDetailView(id); return
+            }
+            await api.post(`/api/invoices/${j.invoice_id}/payments`, { ...formData(bg), ...(confirmDuplicate ? { confirm: true } : {}) })
+            closeModal(); toast('Payment recorded'); jobDetailView(id)
+          } catch (e) {
+            go.disabled = false
+            go.textContent = mode === 'unpaid' ? 'Remove the payments' : 'Record payment'
+            if (e.data?.code === 'duplicate_payment' && !confirmDuplicate) {
+              confirmDuplicate = true
+              const d = $('#pay-dup', bg); if (d) { d.textContent = `${e.message} Press again to record it anyway.`; d.hidden = false }
+              go.textContent = 'Record it anyway'
+              return
+            }
+            toast(e.message, true)
+          }
+        }
+      },
+    })
+  }
+  $$('#money-card [data-pay-set]').forEach((b) => { b.onclick = () => payDialog(b.dataset.paySet) })
+  $$('#money-card [data-pay-del]').forEach((b) => {
+    b.onclick = async () => {
+      const r = await api.del(`/api/payments/${b.dataset.payDel}`).catch((e) => { toast(e.message, true); return null })
+      if (r) { toast('Payment removed'); jobDetailView(id) }
+    }
+  })
 
   mountArtProduction($('#art-production'), id, j)
   // Remembered per browser: a shop that works from these files keeps them open; most never open them.

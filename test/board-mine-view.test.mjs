@@ -558,3 +558,59 @@ test('the name is handed to contactForm as its starting value', () => {
     'the form must use it as the name field\'s starting value')
   assert.match(src, /value="\$\{esc\(startName\)\}"/, 'pre-filled, not just remembered')
 })
+
+/* ---------- money on the job page ----------
+ * The shop asked for a way to mark a job paid in full, part paid, or not paid from the job itself,
+ * because the only route was one screen away on the invoice. The state is DERIVED from the invoice
+ * amounts — never stored — so this card cannot disagree with the invoice it links to. */
+const moneyJob = (over) => ({
+  id: 1, job_number: 'JOB-1', title: 'Tees', stage: 'production', contact_id: 1, contact_name: 'Acme',
+  sizes: '{}', art: [], activities: [], invoice_id: 7, invoice_number: 'INV-1007', payments: [],
+  ...over,
+})
+
+test('an unpaid invoice offers "Paid in full" and "Part payment" but not "Not paid"', async () => {
+  const f = fixture({ d: board(), staff: { members: [] }, detail: moneyJob({ amount_due: 1000, amount_paid: 0 }) })
+  await f.ctx.__detail(1)
+  const html = f.view.innerHTML
+  assert.match(html, /id="money-card"/)
+  assert.match(html, /data-pay-set="paid"(?![^>]*disabled)/, 'offering "paid in full" is the whole point')
+  assert.match(html, /data-pay-set="partial"(?![^>]*disabled)/)
+  // Already unpaid: disabling it stops a shop recording a no-op and wondering if it worked.
+  assert.match(html, /data-pay-set="unpaid" disabled/)
+})
+
+test('a fully paid invoice can no longer be marked paid, but can be corrected', async () => {
+  const f = fixture({ d: board(), staff: { members: [] }, detail: moneyJob({ amount_due: 1000, amount_paid: 1000 }) })
+  await f.ctx.__detail(1)
+  const html = f.view.innerHTML
+  assert.match(html, /data-pay-set="paid" disabled/)
+  assert.match(html, /data-pay-set="unpaid"(?![^>]*disabled)/, 'a wrongly recorded payment must be removable')
+})
+
+test('a part-paid invoice shows what is paid and what is left, and both actions stay live', async () => {
+  const f = fixture({ d: board(), staff: { members: [] }, detail: moneyJob({ amount_due: 1000, amount_paid: 400 }) })
+  await f.ctx.__detail(1)
+  const html = f.view.innerHTML
+  const card = html.slice(html.indexOf('id="money-card"'), html.indexOf('id="money-card"') + 2600)
+  // The fixture's money() is String, so the values are bare; assert the pairing, not the locale.
+  assert.match(card, /Paid<\/span><strong>400/)
+  assert.match(card, /Balance<\/span>\s*<strong[^>]*>600/)
+  assert.match(card, /data-pay-set="paid"(?![^>]*disabled)/)
+  assert.match(card, /data-pay-set="unpaid"(?![^>]*disabled)/)
+})
+
+test('each recorded payment is listed with a way to remove it', async () => {
+  const f = fixture({ d: board(), staff: { members: [] }, detail: moneyJob({ amount_due: 1000, amount_paid: 400,
+    payments: [{ id: 11, amount: 400, method: 'cash', note: 'deposit', paid_at: '2026-12-01 10:00:00' }] }) })
+  await f.ctx.__detail(1)
+  const html = f.view.innerHTML
+  assert.match(html, /data-pay-del="11"/)
+  assert.match(html, /deposit/)
+})
+
+test('a job with no invoice shows no money card at all', async () => {
+  const f = fixture({ d: board(), staff: { members: [] }, detail: moneyJob({ invoice_id: null, invoice_number: null }) })
+  await f.ctx.__detail(1)
+  assert.doesNotMatch(f.view.innerHTML, /id="money-card"/)
+})
