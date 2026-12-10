@@ -88,7 +88,7 @@ export async function jobsView() {
         : empty('board', 'No jobs', 'Create one from the board, or import a job list.', '<a class="btn" href="#/board">Go to the board</a>'))
       : !r.matched
         ? empty('board', 'Nothing matches', `No job matches “${esc(ls.q)}”. Try a job number, a title or a customer.`)
-        : `<table class="tbl stack jobs-list">
+        : `<div class="tbl-wrap jobswrap"><table class="tbl stack jobs-list">
         <thead><tr>
           ${sortTh('Job #', 'number', ls)}${sortTh('Title', 'title', ls)}${sortTh('Customer', 'customer', ls)}
           ${sortTh('Assigned to', 'assigned', ls)}${sortTh('Created', 'created', ls, 'num')}
@@ -107,7 +107,7 @@ export async function jobsView() {
             <td class="jv-paid" data-label="Paid">${paidCell(j)}</td>
             <td class="num jv-amt" data-label="Amount">${moneyCell(j)}</td>
           </tr>`
-        }).join('')}</tbody></table>${listFoot(r, noun)}`
+        }).join('')}</tbody></table></div>${listFoot(r, noun)}`
   }
 
   // A late answer must never paint another screen: the tab can be clicked faster than the query.

@@ -189,12 +189,58 @@ test('every cell still carries a data-label, which is what the card tier shows',
   assert.deepEqual(labels, ['Job #', 'Title', 'Customer', 'Assigned to', 'Created', 'Completed', 'Paid', 'Amount'])
 })
 
-test('the CSS is scoped to .jobs-list so no other screen changes', () => {
-  const blocks = css.slice(css.indexOf('Job history: one row that survives every width'))
-  // Every rule in this block must be scoped, or it leaks onto the estimates/invoices tables.
-  const selectors = [...blocks.matchAll(/^\s*([^@{}\n][^{}\n]*)\{/gm)].map((m) => m[1].trim())
-  const unscoped = selectors.filter((sel) => !sel.includes('jobs-list') && !sel.startsWith('/*') && !sel.startsWith('@'))
-  assert.deepEqual(unscoped, [], `these rules escape .jobs-list: ${unscoped.join(' | ')}`)
+test('the CSS is scoped to the job list so no other screen changes', () => {
+  const block = css.slice(css.indexOf('Job history: one row that survives every width'))
+  const selectors = [...block.matchAll(/^\s*([^@{}\n][^{}\n]*)\{/gm)].map((m) => m[1].trim())
+  // `.jobswrap` is this view's own wrapper class; everything else must name `.jobs-list` or the
+  // wrapper. Nothing may reach a bare `table.tbl` or a bare element.
+  const unscoped = selectors.filter((sel) =>
+    !sel.includes('jobs-list') && !sel.includes('jobswrap') && !sel.startsWith('/*') && !sel.startsWith('@'))
+  assert.deepEqual(unscoped, [], `these rules escape the job list: ${unscoped.join(' | ')}`)
+})
+
+/* ---------- the horizontal scroll ----------
+ * First attempt put `overflow-x:auto` and `min-width:840px` on the SAME element (the table). A
+ * scroll container sized to its own min-width has nothing to scroll, so the table simply pushed
+ * the page sideways — the shop reported "the table is not scrollable". The floor must be on the
+ * table and the overflow on a wrapper. These pin that split, because it is invisible in review and
+ * only shows up as a broken screen. */
+
+test('the table sits inside a scroll wrapper, so a width floor has somewhere to overflow to', async () => {
+  const f = fixture([job()])
+  await f.ctx.__jobs()
+  const html = f.list()
+  assert.match(html, /<div class="tbl-wrap jobswrap"><table class="[^"]*jobs-list"/,
+    'the table must be wrapped in .tbl-wrap.jobswrap')
+  assert.match(html, /<\/table><\/div>/, 'the wrapper must be closed')
+})
+
+test('overflow lives on the wrapper and the width floor lives on the table — never both on one', () => {
+  const block = css.slice(css.indexOf('Job history: one row that survives every width'))
+  // The wrapper scrolls…
+  assert.match(block, /\.jobswrap \{[^}]*overflow-x:\s*(auto|visible|hidden)/, 'the wrapper needs overflow-x')
+  // …and the table carries the floor, separately.
+  assert.match(block, /\.jobswrap > table\.tbl\.jobs-list \{[^}]*min-width:\s*840px/, 'the table needs the floor')
+  // The specific mistake: a rule that sets BOTH on the table.
+  for (const m of block.matchAll(/([^{}]+)\{([^}]*)\}/g)) {
+    const sel = m[1].trim(); const body = m[2]
+    if (!/^table\.tbl\.jobs-list$/.test(sel)) continue
+    assert.doesNotMatch(body, /overflow-x:\s*auto/, `${sel} must not be its own scroll container`)
+  }
+})
+
+test('above 720px the table is restored to display:table, so there is only ONE scrollbar', () => {
+  const block = css.slice(css.indexOf('Job history: one row that survives every width'))
+  // The global <=900px rule makes every .tbl a block scroll box. Left alone it would nest inside
+  // the wrapper: two scrollbars, and the header row scrolling independently of the body.
+  assert.match(block, /@media \(min-width: 721px\) and \(max-width: 1150px\)/,
+    'the scroll tier must exclude the card tier explicitly')
+  assert.match(block, /\.jobswrap > table\.tbl\.jobs-list \{ display: table;[^}]*overflow-x: visible/,
+    'the table must be restored to a real table and stop being its own scroll box')
+  // …and the card tier must release both, or the cards sit in a sideways-scrolling box.
+  const phone = block.slice(block.indexOf('@media (max-width: 720px)'))
+  assert.match(phone, /\.jobswrap \{ overflow-x: visible/)
+  assert.match(phone, /\.jobswrap > table\.tbl\.jobs-list \{ min-width: 0; overflow-x: visible/)
 })
 
 test('the three width tiers exist, and the phone tier is triggered last', () => {

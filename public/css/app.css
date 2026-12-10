@@ -2074,41 +2074,61 @@ th[aria-sort] .th-sort-dir { opacity: 1; }
 
 /* ============ Job history: one row that survives every width ============
    Eight columns, two of them free text a shop can make arbitrarily long ("Bella+Canvas 8800 —
-   Heather Orange"). Left alone, that table is wider than a laptop and pushes Amount off the right
-   edge. Three tiers, because one breakpoint cannot serve a 1400px desktop and a 360px phone:
+   Heather Orange"). Left alone the table is wider than a laptop and pushes Amount off the edge.
 
-     > 1150px   a real table; the two prose columns clamp instead of stretching it
-     721-1150   a real table that scrolls sideways inside its own card, page never scrolls
-     <= 720px   cards: every field keeps its label, supporting detail drops to a footnote line
+   THE STRUCTURE THIS RELIES ON: `<div class="tbl-wrap jobswrap"><table class="tbl jobs-list">`.
+   The overflow goes on the wrapper and the width floor on the table. An earlier version put the
+   scroll on the table itself, which cannot work — a scroll container sized to its own min-width
+   never overflows itself, so there is nothing to scroll and the table just overflows the page.
 
-   Everything is scoped to .jobs-list, so no other screen's table changes. */
+   Two tiers:
+     > 1150px   a real table; the prose columns clamp instead of stretching it
+     <= 720px   cards, arranged by what a phone actually needs to read
 
-/* Tier 1 — keep the table a table, and stop long prose from deciding its width. */
+   The 721-1150px middle is covered by the wrapper scrolling, plus the global <=900px rule that
+   already turns any `.tbl` into a block scroll box. Everything is scoped to .jobs-list, so no
+   other screen's table changes. */
+
+/* The scroll container. `overscroll-behavior-x: contain` stops a sideways swipe at the end of the
+   table from becoming a browser back-navigation. */
+.jobswrap { position: relative; overscroll-behavior-x: contain; }
+.jobswrap::-webkit-scrollbar { height: 8px; }
+.jobswrap::-webkit-scrollbar-thumb { background: var(--line-2); border-radius: 4px; }
+
+/* Tier 1 — keep the table a table; stop long prose from deciding its width. */
 .jobs-list td.jv-title, .jobs-list td.jv-sub, .jobs-list td.jv-cust { max-width: 22ch; }
 .jobs-list .jv-clamp { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .jobs-list .jv-title { font-weight: 600; }
 .jobs-list .jv-sub { font-size: var(--fs-3xs); color: var(--txt-3); min-height: 1em; }
 .jobs-list .jv-when { font-size: var(--fs-3xs); white-space: nowrap; }
 .jobs-list .jv-amt { white-space: nowrap; }
-/* A row is a tap target; say so on hover for the whole row, not just the job number. */
 .jobs-list tbody tr.click:hover td.jv-title { color: var(--accent); }
 
-/* Tier 2 — below laptop width the table scrolls inside the card rather than off the page. The
-   `display:block` scroll container the global <=900px rule sets applies here, so only the inner
-   width needs a floor; without it, percentage columns collapse to nothing in a block box. */
-@media (max-width: 1150px) {
-  table.tbl.jobs-list { min-width: 860px; }
+/* Below laptop width, give the table a floor worth scrolling to. The floor is on the TABLE and the
+   scroll is on `.tbl-wrap`, so this overflows correctly at every width above the card tier —
+   including 901-1150px, where no global rule applies at all. */
+@media (min-width: 721px) and (max-width: 1150px) {
+  /* `display: table` is restored on purpose. The global <=900px rule turns every `.tbl` into
+     `display:block; overflow-x:auto` — its own scroll box — which would nest inside this wrapper
+     and produce two scrollbars with the header row scrolling independently of the body.
+     `.jobswrap > table.tbl.jobs-list` is [0,3,1] against that rule's [0,2,1], so it wins. */
+  .jobswrap > table.tbl.jobs-list { display: table; min-width: 840px; overflow-x: visible; }
+  .jobswrap > table.tbl.jobs-list > thead,
+  .jobswrap > table.tbl.jobs-list > tbody { min-width: 0; }
   .jobs-list .jv-title { max-width: 30ch; }
 }
 
-/* Tier 3 — cards. The generic `.tbl.stack` treatment stacks every cell full width, which makes one
-   job an eight-line card and puts Amount below the fold. Here each job is a compact card: the job
-   number is the title, Amount and Paid sit side by side, and Created / Completed / decoration /
-   garment collapse into one quiet footnote because on a phone they are context, not decisions. */
+/* Tier 3 — cards. Written as `table.tbl.jobs-list ...` deliberately: the global `table.tbl.stack tr`
+   selector is [0,2,2], so a plain `.jobs-list tbody tr` at [0,2,1] would lose and never apply. */
 @media (max-width: 720px) {
-  table.tbl.jobs-list { min-width: 0; }
+  /* The wrapper must stop scrolling here: the table is about to become block-level cards, and a
+     leftover min-width from the tier above would leave the cards in a sideways-scrolling box. */
+  .jobswrap { overflow-x: visible; }
+  .jobswrap > table.tbl.jobs-list { min-width: 0; overflow-x: visible; }
+
+  table.tbl.jobs-list { display: block; width: 100%; }
   table.tbl.jobs-list thead { display: none; }
-  table.tbl.jobs-list tbody { display: block; min-width: 0; }
+  table.tbl.jobs-list tbody { display: block; width: 100%; min-width: 0; }
   table.tbl.jobs-list tbody tr {
     display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-2) var(--sp-5);
     border: 1px solid var(--line); border-radius: var(--r-md); background: var(--panel-2);
@@ -2119,57 +2139,50 @@ th[aria-sort] .th-sort-dir { opacity: 1; }
     display: block; padding: 0; border: 0; text-align: left;
     grid-column: 1 / -1; min-width: 0; max-width: none;
   }
-  /* The label is a small caps kicker above the value — the same language the other stacked
-     tables use, so the two read as one product. */
+  /* A small-caps kicker above each value — the same language the other stacked tables use. */
   table.tbl.jobs-list tbody td::before {
     content: attr(data-label); display: block; color: var(--txt-3);
     font-size: var(--fs-3xs); text-transform: uppercase; letter-spacing: .5px;
     font-weight: 700; margin-bottom: 2px;
   }
 
-  /* Job number: the card's title, spanning the full width, with a rule under it. */
+  /* Job number: the card's title, full width, with a rule under it. */
   table.tbl.jobs-list tbody td:first-child {
     font-size: var(--fs-lg); font-weight: 700; padding-bottom: var(--sp-3);
     margin-bottom: var(--sp-2); border-bottom: 1px solid var(--line);
   }
   table.tbl.jobs-list tbody td:first-child::before { display: none; }
 
-  /* Title: the job name is the second thing anyone reads, so it gets its own full row and the
-     clamp is released — on a card there is no neighbour to protect from it. */
-  table.tbl.jobs-list td.jv-title, table.tbl.jobs-list td.jv-cust { grid-column: 1 / -1; }
-  table.tbl.jobs-list td.jv-title { max-width: none; }
+  /* Title: the second thing anyone reads, so its own full row. The clamp is released — on a card
+     there is no neighbour to protect from a long garment name. */
+  table.tbl.jobs-list td.jv-title { grid-column: 1 / -1; max-width: none; }
   table.tbl.jobs-list td.jv-title .jv-title { white-space: normal; overflow-wrap: anywhere; }
   table.tbl.jobs-list td.jv-title .jv-sub { white-space: normal; max-width: none; }
 
-  /* Customer + Assigned to share the middle band. */
+  /* Customer and Assigned to share the middle band. */
   table.tbl.jobs-list td.jv-cust { grid-column: 1 / 2; max-width: none; }
   table.tbl.jobs-list td.jv-cust .jv-cust { white-space: normal; overflow-wrap: anywhere; }
   table.tbl.jobs-list td[data-label="Assigned to"] { grid-column: 2 / 3; }
 
-  /* Money is why the screen is open: Paid and Amount sit side by side, larger than the rest. */
+  /* Money is why the screen is open: Paid and Amount side by side, Amount the largest thing. */
   table.tbl.jobs-list td.jv-paid { grid-column: 1 / 2; }
-  table.tbl.jobs-list td.jv-amt { grid-column: 2 / 3; text-align: right; }
+  table.tbl.jobs-list td.jv-amt { grid-column: 2 / 3; text-align: right; font-size: var(--fs-lg); font-weight: 700; }
   table.tbl.jobs-list td.jv-amt::before, table.tbl.jobs-list td.jv-paid::before { margin-bottom: var(--sp-2); }
-  table.tbl.jobs-list td.jv-amt { font-size: var(--fs-lg); font-weight: 700; }
 
-  /* Created / Completed: one quiet footnote line, not two more labelled blocks. */
+  /* Created / Completed / decoration / garment: one quiet footnote line, not four more blocks. */
   table.tbl.jobs-list td.jv-when {
     grid-column: auto; display: inline-flex; gap: var(--sp-3); align-items: baseline;
     font-size: var(--fs-2xs); color: var(--txt-3);
   }
   table.tbl.jobs-list td.jv-when::before {
     display: inline; margin-bottom: 0; font-size: inherit; letter-spacing: 0;
-    text-transform: none; font-weight: 600; color: var(--txt-3); opacity: .8;
+    text-transform: none; font-weight: 600; opacity: .8;
   }
-  table.tbl.jobs-list td.jv-when::after { content: ""; }
-  table.tbl.jobs-list tr > td.jv-when:last-child::before { content: attr(data-label); }
   table.tbl.jobs-list td.jv-when:first-of-type::after { content: "·"; margin-left: var(--sp-3); }
 
-  /* An empty cell is noise on a card. */
   table.tbl.jobs-list td:empty { display: none; }
 }
 
-/* A very narrow phone: two columns of money still fit, but the labels need the room. */
 @media (max-width: 380px) {
   table.tbl.jobs-list tbody tr { padding: var(--sp-4) var(--sp-5); }
   table.tbl.jobs-list td.jv-amt { font-size: var(--fs-md); }
