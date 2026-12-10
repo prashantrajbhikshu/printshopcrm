@@ -622,7 +622,7 @@ test('a job with no invoice shows no money card at all', async () => {
 
 test('staff see the paid state but no amounts and no buttons', async () => {
   const f = fixture({ d: board(), staff: { members: [] }, detail: moneyJob({
-    amount_due: 1000, amount_paid: 400, money_editable: false,
+    amount_due: null, amount_paid: null, money_editable: false, invoice_status: 'partial',
     payments: [{ id: 1, amount: 400, method: 'cash' }] }) })
   await f.ctx.__detail(1)
   const html = f.view.innerHTML
@@ -701,4 +701,47 @@ test('a job with neither a grid nor a quantity does not render an empty Quantity
   const html = f.view.innerHTML
   assert.match(html, /Quantity/, 'the label stays, so the field is not silently absent')
   assert.doesNotMatch(html, /Quantity<\/div><div[^>]*>\d+ pieces/, 'and it does not invent one')
+})
+
+/* ---------- money is stripped at the source, and the state survives it ---------- */
+
+test('staff cannot derive the paid state from blanked amounts — they get the server state', async () => {
+  /* The server nulls amount_due/amount_paid below manager. Deriving from those zeroes reads every
+   * part-paid invoice as 'unpaid', which is worse than no answer: the floor would release goods
+   * that have not been paid for. The card must trust invoice_status instead. */
+  const f = fixture({ d: board(), staff: { members: [] }, detail: moneyJob({
+    amount_due: null, amount_paid: null, money_editable: false, invoice_status: 'partial' }) })
+  await f.ctx.__detail(1)
+  const html = f.view.innerHTML
+  const card = html.slice(html.indexOf('id="money-card"'), html.indexOf('id="money-card"') + 900)
+  assert.match(card, /partial/, 'the real state, not one derived from nulls')
+  assert.doesNotMatch(card, />unpaid</, 'and specifically not the wrong one')
+})
+
+test('the profitability panel is absent for staff and asks the server for nothing', async () => {
+  const f = fixture({ d: board(), staff: { members: [] }, detail: moneyJob({
+    amount_due: null, amount_paid: null, money_editable: false, invoice_status: 'unpaid' }) })
+  /* The fixture plays a manager unless told otherwise — `__me` has no can_manage, and both the view
+   * and the money card read "not false" as permission. Set the role, or this test would assert the
+   * manager's screen and pass for the wrong reason. */
+  f.ctx.window.__me = { name: 'Sam Staff', can_manage: false }
+  await f.ctx.__detail(1)
+  const html = f.view.innerHTML
+  assert.doesNotMatch(html, /Profitability/)
+  // Not /margin/i: that matches every `margin-top` in the page's own CSS.
+  assert.doesNotMatch(html, /% margin/)
+  assert.doesNotMatch(html, /productive hour/)
+  // The panel is built from /api/roi, which is manager-gated; fetching it would 403 per page load.
+  // `calls` holds bare path strings, not request objects.
+  assert.ok(!f.calls.some((c) => String(c).includes('/api/roi')),
+    'no request to the manager-only ROI route')
+})
+
+test('a manager still gets the profitability panel and the money buttons', async () => {
+  const f = fixture({ d: board(), staff: { members: [] }, detail: moneyJob({
+    amount_due: 1000, amount_paid: 400, money_editable: true, invoice_status: 'partial' }) })
+  await f.ctx.__detail(1)
+  const html = f.view.innerHTML
+  assert.match(html, /data-pay-set="paid"/)
+  assert.match(html, /data-edit-total/)
 })

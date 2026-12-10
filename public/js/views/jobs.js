@@ -42,6 +42,23 @@ const sub = (j) => [j.decoration, j.garment].filter(Boolean).join(' · ')
  * width, which turns one job into an eight-line card and buries the money. */
 const CLAMP = 'jv-clamp'
 
+/**
+ * Whether this viewer may see money on the list.
+ *
+ * The server already blanks amount_due/amount_paid/estimate_total below manager, so this is not the
+ * security boundary — it stops the table rendering an Amount column full of empty dashes, which
+ * reads as broken rather than as restricted. The column is dropped, not blanked, for the same
+ * reason the invoice card hides its buttons instead of disabling them into a puzzle.
+ *
+ * `can_manage` is absent on a no-auth install, where everyone is effectively the owner, so the
+ * default has to be "yes" rather than "no".
+ *
+ * Guarded rather than dereferenced: `window` is a browser global and this module is also loaded
+ * into a bare vm context by the test harness, where the identifier does not exist at all and a
+ * bare `window.__me` is a ReferenceError, not `undefined`.
+ */
+const showsMoney = () => (typeof window === 'undefined' ? true : window.__me?.can_manage !== false)
+
 /** Amount, and for a part-paid invoice the balance still owed beside it. */
 function moneyCell(j) {
   const due = j.amount_due
@@ -112,7 +129,7 @@ export async function jobsView() {
           ${sortTh('Job #', 'number', ls)}${sortTh('Title', 'title', ls)}${sortTh('Customer', 'customer', ls)}
           ${sortTh('Assigned to', 'assigned', ls)}${sortTh('Created', 'created', ls, 'num')}
           ${sortTh('Completed', 'completed', ls, 'num')}${sortTh('Paid', 'paid', ls)}
-          ${sortTh('Amount', 'amount', ls, 'num')}
+          ${showsMoney() ? sortTh('Amount', 'amount', ls, 'num') : ''}
         </tr></thead>
         <tbody>${r.rows.map((j) => {
           const done = j.status === 'complete'
@@ -124,7 +141,7 @@ export async function jobsView() {
             <td class="num jv-when" data-label="Created"><span class="dim">${fmtDate(j.created_at)}</span></td>
             <td class="num jv-when" data-label="Completed">${done ? fmtDate(j.updated_at) : '<span class="dim">—</span>'}</td>
             <td class="jv-paid" data-label="Paid">${paidCell(j)}</td>
-            <td class="num jv-amt" data-label="Amount">${moneyCell(j)}</td>
+            ${showsMoney() ? `<td class="num jv-amt" data-label="Amount">${moneyCell(j)}</td>` : ''}
           </tr>`
         }).join('')}</tbody></table></div>${foot()}`
   }
