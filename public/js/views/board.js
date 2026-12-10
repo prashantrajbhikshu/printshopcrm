@@ -663,7 +663,14 @@ const artStatusOptions = (current, locked) => ART_STATUSES.map(([k, l]) => {
 export async function jobDetailView(id) {
   const canManagePay = window.__me?.can_manage !== false
   const nav = routeToken()
-  const [j, roi] = await Promise.all([api.get(`/api/jobs/${id}`), api.get(`/api/roi/${id}`).catch(() => null)])
+  /* Profit and margin are the owner's numbers. Asking for them at all when the caller cannot have
+   * them would put a 403 in the console on every job page a press operator opens; the server would
+   * refuse the request, not the panel. So the fetch itself is conditional, and the panel inherits
+   * `roi === null`. */
+  const [j, roi] = await Promise.all([
+    api.get(`/api/jobs/${id}`),
+    canManagePay ? api.get(`/api/roi/${id}`).catch(() => null) : null,
+  ])
   if (!routeIsCurrent(nav)) return
   const STAGES = [['new', 'New'], ['art_approval', 'Art Approval'], ['prepress', 'Prepress'], ['production', 'Production'], ['qc', 'QC'], ['shipping', 'Shipping'], ['complete', 'Complete']]
   const grid = (() => { try { return JSON.parse(j.sizes || '{}') } catch { return {} } })()
@@ -813,7 +820,13 @@ export async function jobDetailView(id) {
         const bal = Math.round((due - paid) * 100) / 100
         // Derived, never stored: the invoice's own amount_paid is the single source of truth, which
         // is what stops this card disagreeing with the invoice it links to.
-        const state = paid <= 0.005 ? 'unpaid' : bal <= 0.005 ? 'paid' : 'partial'
+        /* Staff do not receive the amounts, so they cannot derive the state — and deriving it from
+         * zeroes read every part-paid invoice as 'unpaid', which is a worse answer than no answer:
+         * the floor would release goods that have not been paid for. The server sends
+         * `invoice_status`, an effective status with no money in it, and that is what they get. */
+        const state = editable
+          ? (paid <= 0.005 ? 'unpaid' : bal <= 0.005 ? 'paid' : 'partial')
+          : (['paid', 'partial', 'unpaid', 'overdue', 'void'].includes(j.invoice_status) ? j.invoice_status : 'unpaid')
         const pays = j.payments || []
 
         // No invoice yet: unbilled work. This is the only way a job booked straight onto the board
@@ -861,7 +874,7 @@ export async function jobDetailView(id) {
       </div></div>`
       })() : ''}
 
-      ${roi && roi.revenue ? (() => {
+      ${canManagePay && roi && roi.revenue ? (() => {
         const vc = { good: 'var(--accent)', warn: 'var(--amber)', bad: 'var(--red)' }[roi.verdict.level] || 'var(--txt-2)'
         const row = (k, v, sub) => `<div class="row" style="justify-content:space-between;margin-bottom:6px"><span class="dim" style="font-size:12.5px">${k}${sub ? ` <span style="opacity:.6">${sub}</span>` : ''}</span><span>${v}</span></div>`
         return `<div class="card"><div class="card-h"><h3>Profitability</h3><div class="spacer"></div>

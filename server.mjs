@@ -2429,8 +2429,13 @@ app.get('/api/dashboard', wrap((_req, res) => {
   const jobsByStage = {}
   for (const r of all(`SELECT stage, COUNT(*) AS c FROM jobs WHERE status = 'active' GROUP BY stage`)) jobsByStage[r.stage] = r.c
 
+  /* The dashboard's money tiles are the same numbers by another route. Blanked for non-managers
+   * rather than removed, because the KPI object is consumed by name throughout the dashboard view
+   * and a missing key there renders "undefined"; the tiles themselves are hidden client-side. */
+  // The handler's request param is `_req` on this route, not `req`.
+  const canSeeMoney = hasRole(_req, 'manager')
   res.json({
-    kpis: { revenue_mtd, outstanding, overdue, open_estimates,
+    kpis: { revenue_mtd: canSeeMoney ? revenue_mtd : null, outstanding: canSeeMoney ? outstanding : null, overdue: canSeeMoney ? overdue : null, open_estimates,
       active_jobs: get(`SELECT COUNT(*) AS c FROM jobs WHERE status = 'active'`).c,
       due_this_week: get(`SELECT COUNT(*) AS c FROM jobs WHERE status='active' AND due_date <= ?`, isoDaysFrom(7)).c },
     jobs_by_stage: jobsByStage,
@@ -4004,7 +4009,10 @@ app.get('/api/estimates/:id/pdf', wrap((req, res) => {
 
 /* ================= INVOICES ================= */
 
-app.get('/api/invoices', wrap((req, res) => {
+/* Invoices are money: totals, balances, payment history. Manager and up, reads included — a
+ * screen hidden from the sidebar is not a route the browser cannot call. The public API (/api/v1)
+ * and the customer-facing pay/approve links keep their own paths and are deliberately not this. */
+app.get('/api/invoices', requireRole('manager'), wrap((req, res) => {
   const status = String(req.query.status ?? '') // a repeated ?status= is an array, and node:sqlite refuses to bind one
   // Report and filter on the EFFECTIVE status so this list agrees with the dashboard's
   // money-at-risk figure, which has always been computed live from due_date.
@@ -4072,11 +4080,23 @@ app.get('/api/jobs', wrap((req, res) => {
   // A shop six months in has thousands of completed jobs. Sending them all so the browser can show
   // twenty is a 400-row payload and a 12,000px page on a phone; `total` is what lets the button say
   // how many more there are without counting on the client.
+  /* Same rule as the job detail: the paid STATE is production information, the AMOUNTS are not.
+   * The list screen has an Amount column and a balance-under-the-total; below manager those are
+   * blanked in the payload so the column has nothing to print, rather than being printed and hidden
+   * with CSS. estimate_total goes too — it is the same money by another name. */
+  if (!hasRole(req, 'manager'))
+    for (const r of rows) { r.amount_due = null; r.amount_paid = null; r.estimate_total = null }
+  /* Unpaged callers get the bare array this route returned before paging existed. That is not
+   * politeness: the SPA imports its view modules by fixed path, so a tab left open across an
+   * upgrade keeps running the OLD jobs.js from memory, and that version read
+   * `Array.isArray(got) ? got : []`. Against a `{rows,total}` object it rendered an empty list —
+   * the shop's "job history doesn't show anything" — with no error anywhere. This line was lost in
+   * a refactor of the block above; without it that bug comes straight back. */
   if (!paged) return res.json(rows)
   res.json({ rows, total: get(`SELECT COUNT(*) AS n FROM jobs j WHERE ${where}`, ...params).n, limit, offset })
 }))
 
-app.get('/api/invoices/:id', wrap((req, res) => {
+app.get('/api/invoices/:id', requireRole('manager'), wrap((req, res) => {
   // The stored `status` column does not know what day it is — the same defect the v1 detail route
   // carries a comment about, fixed there and not here. The LIST computes the effective status, so
   // an invoice showed as OVERDUE on the Invoices screen and the shop clicked through to a detail
@@ -4434,7 +4454,7 @@ app.post('/api/invoices/:id/send', outboundLimit, wrap((req, res) => {
   res.json({ ok: true, emailed_to: sentTo, email_live: notifyStatus(s).shop_email, send_email: s.send_email || 'email', delivered: emailMode(s) && !!sentTo })
 }))
 
-app.get('/api/invoices/:id/pdf', wrap((req, res) => {
+app.get('/api/invoices/:id/pdf', requireRole('manager'), wrap((req, res) => {
   const i = get('SELECT * FROM invoices WHERE id = ?', +req.params.id)
   if (!i) return res.status(404).send('Not found')
   const est = i.estimate_id ? get('SELECT * FROM estimates WHERE id = ?', i.estimate_id) : null
@@ -4632,18 +4652,20 @@ app.get('/api/jobs/:id', wrap((req, res) => {
     ticket_url: shareUrl('ticket', j.id), // tokenized internal work-ticket link for staff printing
     art: all('SELECT * FROM art_versions WHERE job_id = ? ORDER BY version DESC', j.id).map((a) => ({ ...a, url: artUrl(a), drive: !!a.drive_file_id }))
       .map((a) => ({ ...a, share_url: shareUrl('art', a.id) })),
-    /* The job page can now record and correct payments, so it has to be able to show them. Debtor
-     * control and "who paid what, when" are the two things a shop asks at the counter, and until
-     * now the only place either existed was one click away on the invoice screen.
+    /* Money, for managers only — and stripped here rather than in the template.
      *
-     * The full payment history is for managers only. That is not the same as hiding the card: a
-     * press operator still gets amount_due/amount_paid on the job row above, because "this cannot
-     * leave the building until the balance is settled" is information the floor needs. What is
-     * withheld is the individual entries — who paid, when, by which method — which is the shop's
-     * banking detail rather than its production state. */
+     * Hiding a figure in the rendered card hides nothing: the payload is one line of the browser's
+     * console, and a staff member reading `amount_due` off GET /api/jobs/<id> is exactly as informed
+     * as one looking at it. The card's visibility rule and this one are the same rule, so it lives
+     * in one place and the browser is never trusted to enforce it.
+     *
+     * The paid STATE still goes out — `invoice_status` is an effective status, not an amount — and
+     * it is what the floor actually needs: whether an order may leave the building. */
     payments: j.invoice_id && canSeeMoney
       ? all('SELECT * FROM payments WHERE invoice_id = ? ORDER BY id DESC', j.invoice_id)
       : [],
+    amount_due: canSeeMoney ? j.amount_due : null,
+    amount_paid: canSeeMoney ? j.amount_paid : null,
     /* Whether this caller may edit money on this job. Sent so the card can hide its buttons without
      * guessing from /api/auth/me, which is not re-read on navigation. */
     money_editable: canSeeMoney,
@@ -6333,9 +6355,13 @@ app.post('/api/ai/draft', async (req, res) => {
 
 /* ================= ROI / JOB COSTING ================= */
 
-app.get('/api/roi', wrap((req, res) => res.json(shopRoi({ completedOnly: req.query.completed === '1' }))))
+/* Profit and margin are the shop's cost structure: a staff member who can read the margin on every
+ * job knows what the shop pays for blanks and what it charges, which is the owner's position to
+ * disclose, not the app's to leak. Gated at the route for the same reason as the amounts above —
+ * a hidden panel is not a hidden number. */
+app.get('/api/roi', requireRole('manager'), wrap((req, res) => res.json(shopRoi({ completedOnly: req.query.completed === '1' }))))
 
-app.get('/api/roi/:jobId', wrap((req, res) => {
+app.get('/api/roi/:jobId', requireRole('manager'), wrap((req, res) => {
   const j = get('SELECT * FROM jobs WHERE id = ?', +req.params.jobId)
   if (!j) return res.status(404).json({ error: 'Job not found' })
   res.json(jobRoi(j))
