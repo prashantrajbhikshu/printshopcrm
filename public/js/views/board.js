@@ -669,6 +669,18 @@ export async function jobDetailView(id) {
   const grid = (() => { try { return JSON.parse(j.sizes || '{}') } catch { return {} } })()
   const sizes = sizeKeys(grid).map((s) => [s, grid[s]])
   const total = sizes.reduce((s, [, n]) => s + n, 0)
+  /* Quantity, however this job happens to express it.
+   *
+   * The piece count existed on this page only as the heading of the size breakdown, and that block
+   * is gated on `sizes` — the parsed size grid. Only garment work has one. A 20-piece vinyl job, or
+   * a wide-format job quoted as "2 in / 12 in / 4 in", leaves `sizes` as '{}' and keeps its number
+   * in the free-text `quantities` field, so those jobs showed no quantity anywhere on the one page
+   * you open to check it. Five of the twelve jobs in a working shop looked like that.
+   *
+   * Order matters: the grid is the better answer when it exists, because it is real per-size data
+   * rather than a typed string. `quantities` is the fallback, not a second figure. */
+  const qtyText = String(j.quantities || '').trim()
+  const quantity = total > 0 ? `${total} pieces` : (qtyText || null)
   // Screens/inks recorded on jobs that were separated before that tool was removed. Read-only:
   // the data still feeds capacity and costing, so it stays visible rather than silently vanishing.
   const sep = (() => { try { return j.separation ? JSON.parse(j.separation) : null } catch { return null } })()
@@ -763,7 +775,7 @@ export async function jobDetailView(id) {
       <div class="card"><div class="card-h"><h3>Job Details</h3><div class="spacer"></div>
         <button class="btn ghost sm" id="print-ticket">Work ticket</button></div><div class="card-b">
         <div class="grid2" style="gap:14px">
-          ${[['Decoration', j.decoration], ['Garment', j.garment], ['Due date', fmtDate(j.due_date)], ['Assigned to', j.assigned_to || '—']]
+          ${[['Quantity', quantity], ['Decoration', j.decoration], ['Garment', j.garment], ['Due date', fmtDate(j.due_date)], ['Assigned to', j.assigned_to || '—']]
             .map(([k, v]) => `<div><div class="dim" style="font-size:10px;text-transform:uppercase;letter-spacing:.6px">${k}</div><div>${esc(v || '—')}</div></div>`).join('')}
         </div>
         ${sizes.length ? `<div style="margin-top:14px;padding-top:14px;border-top:1px solid var(--line)">

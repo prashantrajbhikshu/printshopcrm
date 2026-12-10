@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
 import { readFileSync } from 'node:fs'
+import { SIZES, sizeSummary, sizeKeys } from '../public/js/shared/pricing.js'
 
 /**
  * "On the jobs page the employee's own task should be highlighted, with an option to see only
@@ -85,7 +86,9 @@ function fixture({ d: board, staff, detail, customers }) {
     formData: () => ({}),
     dueClass: () => '', dueLabel: (v) => String(v ?? ''), daysOut: () => 4, initials: (n) => String(n || '').slice(0, 2),
     onceClick: (node, _l, fn) => { if (node) { node.listeners = node.listeners || {}; node.listeners.click = fn } }, routeToken: () => 1, routeIsCurrent: () => true,
-    SIZES: [], sizeSummary: () => '', sizeKeys: () => [], contactForm() {}, mountArtProduction() {},
+    // The real size logic, not a stub. A stub that answers [] makes every size grid look empty, so
+    // a test can never tell the grid path from the fallback — which is exactly the bug being fixed.
+    SIZES, sizeSummary, sizeKeys, contactForm() {}, mountArtProduction() {},
     window: { addEventListener() {}, __me: { shop_name: 'Test shop' } },
     // jobDetailView paints its cards into #view and then walks the painted markup by id
     // (document.getElementById). The Node stand-in above only records innerHTML, so this returns
@@ -659,4 +662,43 @@ test('a job with no invoice and no permission shows nothing to press', async () 
     invoice_id: null, invoice_number: null, money_editable: false, contact_id: 1 }) })
   await f.ctx.__detail(1)
   assert.doesNotMatch(f.view.innerHTML, /data-make-invoice/)
+})
+
+/* ---------- quantity is shown however the job expresses it ---------- */
+
+test('a garment job shows its number of pieces from the size grid', async () => {
+  const f = fixture({ d: board(), staff: { members: [] }, detail: moneyJob({
+    sizes: JSON.stringify({ S: 12, M: 30, L: 40 }), quantities: '12 S / 30 M / 40 L' }) })
+  await f.ctx.__detail(1)
+  const html = f.view.innerHTML
+  assert.match(html, /Quantity/)
+  const row = html.match(/Quantity<\/div><div[^>]*>([^<]*)</)
+  assert.equal(row?.[1], '82 pieces', 'the grid total, not the typed string')
+})
+
+test('a job with no size grid still shows its quantity', async () => {
+  /* The bug: the piece count lived only in the size-breakdown heading, which is gated on `sizes`.
+   * Vinyl and wide-format work keeps its number in free-text `quantities` and has an empty grid, so
+   * those jobs showed no quantity anywhere. */
+  const f = fixture({ d: board(), staff: { members: [] }, detail: moneyJob({
+    sizes: '{}', quantities: '20', garment: null, decoration: 'Vinyl' }) })
+  await f.ctx.__detail(1)
+  const html = f.view.innerHTML
+  assert.match(html, /Quantity/)
+  assert.match(html, />20</, 'the typed quantity appears')
+})
+
+test('wide-format quantities, which are inches rather than pieces, are shown as typed', async () => {
+  const f = fixture({ d: board(), staff: { members: [] }, detail: moneyJob({
+    sizes: '{}', quantities: '2 in 12 in 4in 12 in' }) })
+  await f.ctx.__detail(1)
+  assert.match(f.view.innerHTML, /2 in 12 in 4in 12 in/)
+})
+
+test('a job with neither a grid nor a quantity does not render an empty Quantity row for a number', async () => {
+  const f = fixture({ d: board(), staff: { members: [] }, detail: moneyJob({ sizes: '{}', quantities: null }) })
+  await f.ctx.__detail(1)
+  const html = f.view.innerHTML
+  assert.match(html, /Quantity/, 'the label stays, so the field is not silently absent')
+  assert.doesNotMatch(html, /Quantity<\/div><div[^>]*>\d+ pieces/, 'and it does not invent one')
 })
