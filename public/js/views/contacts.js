@@ -1,4 +1,4 @@
-import { api, $, $$, esc, money, money0, fmtDate, relTime, pill, setPage, empty, modal, closeModal, confirmModal, formData, toast, go, initials, on , onOnce, onceClick, copyText, moreMenu } from '../core.js'
+import { api, session, $, $$, esc, money, money0, fmtDate, relTime, pill, setPage, empty, modal, closeModal, confirmModal, formData, toast, go, initials, on , onOnce, onceClick, copyText, moreMenu } from '../core.js'
 import { billingFields, bindBillingFields } from '../shared/billing-recipients.js'
 
 
@@ -142,10 +142,24 @@ export async function contactsView() {
   }
   let t
   $('#q').oninput = (e) => { ++sequence; disableExport(); clearTimeout(t); t = setTimeout(() => render(e.target.value), 180) }
-  $('#new-c').onclick = () => contactForm(null, (saved) => { render($('#q').value); offerNext(saved) })
+  $('#new-c').onclick = () => contactForm(null, (saved) => afterNewCustomer(saved, () => render($('#q').value)))
   $('#import-c').onclick = () => importContacts(() => render($('#q').value))
   $('#import-o').onclick = () => importOrders(() => render($('#q').value))
-  if (new URLSearchParams(location.hash.split('?')[1] || '').get('new')) { history.replaceState(null, '', location.hash.split('?')[0]); contactForm(null, (saved) => { render($('#q').value); offerNext(saved) }) }
+  // ?new=1 opens the form. ?after=job means the shop came here from a job it is still writing, so
+  // saving the customer returns to the board with them already chosen — see afterNewCustomer().
+  const params = new URLSearchParams(location.hash.split('?')[1] || '')
+  if (params.get('new')) {
+    const cameFromJob = params.get('after') === 'job'
+    // The name typed into the job form, so the shop is not asked for it twice.
+    let typedName = ''
+    if (cameFromJob) {
+      try { typedName = JSON.parse(session.get('psc-job-draft') || 'null')?.new_customer_name || '' } catch { /* no draft */ }
+    }
+    // Cleared before contactForm opens, so the shop's own hash never advertises ?new=1 — a reload
+    // must not pop the form again.
+    history.replaceState(null, '', location.hash.split('?')[0])
+    contactForm(null, (saved) => afterNewCustomer(saved, () => render($('#q').value), cameFromJob), { name: typedName, fromJob: cameFromJob })
+  }
   await render()
 }
 
@@ -272,6 +286,29 @@ export function importOrders(after) {
   })
 }
 
+/**
+ * What happens after a customer is created.
+ *
+ * From Customers, the useful next step is a choice (their page, an estimate) — that is offerNext().
+ * From a job in progress, the only useful next step is the job: the shop was sent here mid-form
+ * because the customer was not on file, and the draft it left behind is waiting. So this goes
+ * straight back to the board and hands the new id over as ?contact=, which reopens the job form
+ * with them filled in. Asking "what next?" there would be one more dialog between the shop and the
+ * work it was doing a minute ago.
+ */
+function afterNewCustomer(saved, refresh, cameFromJob) {
+  // The ?after=job marker is read BEFORE contactForm opens, then handed in: the form's own save
+  // path replaces the hash, so by the time this runs the query that said where to go is gone.
+  const back = cameFromJob === true
+  if (back && saved?.id) {
+    toast(`${saved.name} added — taking you back to the job`)
+    return go(`/board?new=1&contact=${saved.id}`)
+  }
+  if (back) return go('/board?new=1')
+  refresh?.()
+  offerNext(saved)
+}
+
 /** A customer was just added by hand. The next thing is nearly always a quote for them. */
 function offerNext(saved) {
   if (!saved?.id) return
@@ -283,11 +320,21 @@ function offerNext(saved) {
   })
 }
 
-export function contactForm(c, after) {
+/**
+ * The new/edit customer form.
+ *
+ * `opts.name` is the name a shop typed into a job before discovering the customer was not on file.
+ * It arrives here rather than being asked for a second time: the shop has already said who it is
+ * booking for, and making it retype that name is how a job ends up filed under "Bella Vsta".
+ * `opts.cameFromJob` only changes where the form goes when it is done.
+ */
+export function contactForm(c, after, opts = {}) {
+  const startName = c?.name || opts.name || ''
   modal({
     title: c ? 'Edit customer' : 'New customer',
-    body: `<div class="grid2">
-        <div class="field"><label>Name *</label><input class="input" name="name" value="${esc(c?.name || '')}" placeholder="Jamie Rivera"></div>
+    body: `${opts.fromJob ? `<p class="dim" id="cf-return" style="font-size:12px;margin:-2px 0 10px;padding:8px 10px;background:var(--panel-2);border-radius:var(--r-sm)">Save and you go back to the job you were writing, with this customer filled in.</p>` : ''}
+      <div class="grid2">
+        <div class="field"><label>Name *</label><input class="input" name="name" value="${esc(startName)}" placeholder="Jamie Rivera"></div>
         <div class="field"><label>Company</label><input class="input" name="company" value="${esc(c?.company || '')}" placeholder="Lakeside High School"></div>
       </div>
       <div class="grid2">
@@ -335,7 +382,9 @@ export function contactForm(c, after) {
           const saved = c ? await api.put(`/api/contacts/${c.id}`, d) : await api.post('/api/contacts', d)
           closeModal()
           toast(c ? 'Customer saved' : 'Customer created')
-          after?.(saved)
+          // A form opened from a job hands the created customer back to that job; a form opened
+          // from Customers hands back null and keeps today's "what next?" behaviour.
+          after?.(saved, opts.fromJob ? { fromJob: true } : null)
         } catch (e) { toast(e.message, true) }
       })
     },

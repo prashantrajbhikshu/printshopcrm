@@ -1772,8 +1772,15 @@ await t('the art card offers a re-send and a recorded approval on a rejected pro
   const row = src.slice(src.lastIndexOf('wrap-row', i), i)
   assert.match(row, /a\.status === 'draft' \|\| a\.status === 'rejected'/,
     'Send must be reachable on a rejected proof, not only a draft')
-  assert.match(row, /data-decide=/, 'and an approval that arrived by phone must have somewhere to be recorded')
-  assert.match(src, /decision: 'approved'/, 'with a handler behind it')
+  // The status control sits on the version's header line, not in the action row, so this reads the
+  // whole card: a proof that arrived on WhatsApp must have somewhere for the answer to be recorded.
+  assert.match(src, /data-art-status=/, 'and an approval that arrived on WhatsApp must have somewhere to be recorded')
+  assert.match(src, /artStatusOptions\(\s*a\.status/, 'the status control must show the version\u2019s own value')
+  // The fallback branch is what keeps an older version read-only: a replaced version gets the pill,
+  // and the server refuses to decide one anyway.
+  assert.match(src, /: pill\(a\.status\)\}\$\{a\.id!==j\.art\[0\]\?\.id/, 'and only on the current version')
+  assert.match(src, /decision: 'approved'/, 'with an approval handler behind it')
+  assert.match(src, /decision: 'rejected'/, 'and a way to record a rejection, which no staff screen had before')
 })
 
 section('the Autopilot finish screen reports what actually happened')
@@ -2085,6 +2092,42 @@ await t('the invoice list total excludes void as well as paid', async () => {
   // something other than the total printed above them.
   assert.match(src, /rows\.filter\(owes\)/, 'the header total must use that predicate')
   assert.match(src, /const late = owes\(i\)/, 'and so must the per-row "late" flag')
+})
+
+/* The job history list reads its money from a LEFT JOIN onto invoices. EFFECTIVE_STATUS_SQL ends in
+ * `ELSE 'unpaid'`, so without a guard a job that was never invoiced is reported as unpaid — the
+ * screen then claims a customer owes money the shop has not asked them for. Executed, not read: the
+ * query is run against a real (empty) database with one invoiced and one uninvoiced job. */
+section('a job that was never invoiced does not read as unpaid')
+await t('the job list leaves the invoice status null when there is no invoice', async () => {
+  const { DatabaseSync } = await import('node:sqlite')
+  const { mkdtempSync, rmSync, readFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join, dirname } = await import('node:path')
+  const { fileURLToPath } = await import('node:url')
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..')
+  const src = readFileSync(join(root, 'server.mjs'), 'utf8')
+  assert.match(src, /CASE WHEN i\.id IS NULL THEN NULL ELSE \$\{EFFECTIVE_STATUS_SQL\} END AS invoice_status/,
+    'the job list must guard EFFECTIVE_STATUS_SQL against a null invoice, or "never billed" prints as "unpaid"')
+
+  // And prove the guard is what makes the difference, by running both forms.
+  const dir = mkdtempSync(join(tmpdir(), 'gate-jobs-'))
+  try {
+    const db = new DatabaseSync(join(dir, 'x.db'))
+    db.exec(`CREATE TABLE jobs(id INTEGER PRIMARY KEY, invoice_id INTEGER);
+      CREATE TABLE invoices(id INTEGER PRIMARY KEY, status TEXT, amount_due REAL, amount_paid REAL, due_date TEXT);
+      INSERT INTO jobs(id,invoice_id) VALUES (1,1),(2,NULL);
+      INSERT INTO invoices(id,status,amount_due,amount_paid,due_date) VALUES (1,'unpaid',100,0,'2099-01-01');`)
+    const EFF = `(CASE WHEN i.status='void' THEN 'void' WHEN i.amount_paid>=i.amount_due-0.005 THEN 'paid'
+      WHEN i.due_date IS NOT NULL AND i.due_date!='' AND i.due_date < '2026-12-07' THEN 'overdue'
+      WHEN i.amount_paid>0 THEN 'partial' ELSE 'unpaid' END)`
+    const bare = db.prepare(`SELECT j.id, ${EFF} AS s FROM jobs j LEFT JOIN invoices i ON i.id=j.invoice_id ORDER BY j.id`).all()
+    const guarded = db.prepare(`SELECT j.id, CASE WHEN i.id IS NULL THEN NULL ELSE ${EFF} END AS s FROM jobs j LEFT JOIN invoices i ON i.id=j.invoice_id ORDER BY j.id`).all()
+    assert.equal(bare[1].s, 'unpaid', 'the unguarded form is the bug this rule exists to prevent')
+    assert.equal(guarded[1].s, null, 'a job with no invoice must report no status at all')
+    assert.equal(guarded[0].s, 'unpaid', 'a job that IS invoiced and unpaid must still read unpaid')
+    db.close()
+  } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 
 section('webhooks: delivery history has a retention policy')
@@ -3443,7 +3486,8 @@ await t('a decoration outside the eight built-ins survives an edit', async () =>
   assert.ok(!decoOptions('<img src=x onerror=alert(1)>').includes('<img'), 'the stored value is escaped')
 
   // And the form really uses it.
-  assert.match(src, /name="decoration">\s*\$\{decoOptions\(job\?\.decoration\)\}/,
+  // The value comes from the job, or from the draft a job carries back from Customers → New.
+  assert.match(src, /name="decoration">\s*\$\{decoOptions\(job\?\.decoration \|\| draft\?\.decoration\)\}/,
     'the select must be built from the helper')
 })
 
@@ -15421,8 +15465,13 @@ section('a brand-new shop can open its first deal')
 
   await t('sanity: the sibling dialog that gets this right still does', () => {
     const board = read('public/js/views/board.js')
-    assert.match(board, /Add your first customer/, 'board.js is the pattern being mirrored — if it changed, re-read this rule')
-    assert.match(board, /Choose a customer…/, 'board.js should still offer the empty first option')
+    // board.js solved this by asking the customer's NAME rather than offering a <select>, and by
+    // making "+ New customer" the last row of the suggestion list — not a button that only exists
+    // when the book is empty. The hazard the sibling rules guard is unchanged: a control that
+    // silently pre-selects somebody. Here there is nothing selected until the shop picks or types.
+    assert.match(board, /id="cac-list"/, 'board.js is the pattern being mirrored — if it changed, re-read this rule')
+    assert.match(board, /data-cac-new/, 'and always offers to create the customer it cannot find')
+    assert.match(board, /placeholder="Start typing a name, company or email/, 'with an empty box, not a default choice')
   })
 
   await t('the deal dialog offers a way to make the customer it demands', () => {

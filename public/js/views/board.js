@@ -1,4 +1,4 @@
-import { api, store, $, $$, el, esc, icon, money, fmtDate, relTime, pill, setPage, empty, toast, undoable, go, on, modal, closeModal, confirmModal, formData, dueClass, dueLabel, daysOut, initials, onceClick, routeToken, routeIsCurrent } from '../core.js'
+import { api, store, session, $, $$, el, esc, icon, money, fmtDate, relTime, pill, setPage, empty, toast, undoable, go, on, modal, closeModal, confirmModal, promptModal, formData, dueClass, dueLabel, daysOut, initials, onceClick, routeToken, routeIsCurrent } from '../core.js'
 import { SIZES, sizeSummary, sizeKeys } from '../shared/pricing.js'
 import { contactForm } from './contacts.js'
 import { mountArtProduction } from '../art-production.js'
@@ -150,7 +150,15 @@ export async function boardView() {
     if (!e.target.closest('[data-nodrag]')) go(`/jobs/${t.dataset.id}`)
   })
   $('#new-job').onclick = () => jobForm(null, boardView)
-  if (new URLSearchParams(location.hash.split('?')[1] || '').get('new')) { history.replaceState(null, '', location.hash.split('?')[0]); jobForm(null, boardView) }
+  const openWith = new URLSearchParams(location.hash.split('?')[1] || '')
+  if (openWith.get('new')) {
+    // The customer comes from Customers → New, which sends ?contact=<id> back with the board. The
+    // query is cleared before the form opens — a reload must not reopen it — so the id is handed
+    // over rather than re-read off a hash that no longer has it.
+    const contact = +openWith.get('contact') || 0
+    history.replaceState(null, '', location.hash.split('?')[0])
+    jobForm(null, boardView, { contact })
+  }
 }
 
 function card(j, myNames = []) {
@@ -327,7 +335,11 @@ export function assigneeOptions(members, current = '', knownNames = []) {
     + (members.length ? '' : `<option value="__new">+ Someone else…</option>`)
 }
 
-export async function jobForm(job, after) {
+/** Where an unsaved job waits while its new customer is being created. Session, not local: the
+ *  draft is a one-trip hand-off, and a shop that abandons it should not find it days later. */
+const JOB_DRAFT_KEY = 'psc-job-draft'
+
+export async function jobForm(job, after, opts) {
   // Who works here, for the Assigned-to dropdown. Fetched alongside the customers so the form opens
   // in one round trip; a failure here must not stop a job being created, so it degrades to the
   // typed-name field the form had before.
@@ -345,31 +357,56 @@ export async function jobForm(job, after) {
   // board. With neither there is exactly one person and no list, so the field stays the free-text
   // input it has always been rather than a select with a single option in it.
   const namesOnOffer = members.length > 0 || knownNames.length > 0
+  /* Coming back from Customers → New.
+   *
+   * A shop that had no customer on file was sent there mid-job, and the job it was writing has to
+   * still be there: title, garment, quantities, due date, assignee. The draft is read once and
+   * cleared immediately — a version that lingered would refill a form the shop had since abandoned
+   * and, worse, overwrite a blank form on an unrelated job an hour later. */
+  let draft = null
+  if (!job) {
+    try {
+      draft = JSON.parse(session.get(JOB_DRAFT_KEY) || 'null')
+      session.remove(JOB_DRAFT_KEY)
+    } catch { draft = null }
+  }
+  // The name typed before sending the shop to Customers → New. Once a customer has been chosen it
+  // has a name of its own, so this is only useful (and only kept) when nothing is chosen yet.
+  const typedName = draft?.new_customer_name || ''
+  // The customer just created comes back as an explicit id (see boardView), so the job reopens
+  // with them already chosen rather than asking the shop to type the name it entered a moment ago.
+  const pre = opts?.contact ? contacts.find((c) => c.id === +opts.contact) || null : null
   // The garment is what the purchase order buys. A job typed onto the board had no field for it
   // anywhere in the product, so its PO came back with no SKU and no cost and could never be
   // submitted. The datalist is the shop's own catalogue, and the style number has to stay ahead
   // of the first em-dash because that is what costFor() reads. (Fetched above, with the rest.)
   modal({
     title: job ? `Edit ${job.job_number}` : 'New job',
-    body: `<div class="field"><label>Customer *</label>${job || contacts.length
-        ? `<select class="input" name="contact_id" ${job ? 'disabled' : ''}>
-            ${job ? '' : '<option value="">Choose a customer…</option>'}
-            ${contacts.map((c) => `<option value="${c.id}" ${c.id === job?.contact_id ? 'selected' : ''}>${esc(c.name)}${c.company ? ` — ${esc(c.company)}` : ''}</option>`).join('')}</select>`
-        : `<div class="dim" style="font-size:13px">No customers yet — every job belongs to one.</div>
-          <button class="btn ghost sm" id="add-contact" style="margin-top:7px">+ Add your first customer</button>`}</div>
-      <div class="field"><label>Job title *</label><input class="input" name="title" value="${esc(job?.title || '')}" placeholder="200 tees — 2 color front"></div>
+    body: `<div class="field"><label for="job-customer">Customer *</label>
+        <div class="cac" id="cac">
+          <input class="input" id="job-customer" autocomplete="off" role="combobox" aria-autocomplete="list"
+                 aria-expanded="false" aria-controls="cac-list" aria-describedby="cac-hint"
+                 value="${esc(job?.contact_name || pre?.name || '')}${(job?.company || pre?.company) ? esc(` — ${job?.company || pre?.company}`) : ''}"
+                 ${job ? 'disabled' : ''} placeholder="Start typing a name, company or email…">
+          <input type="hidden" name="contact_id" value="${job?.contact_id ?? pre?.id ?? ''}">
+          <div class="cac-list" id="cac-list" role="listbox" hidden></div>
+        </div>
+        <div id="cac-hint" class="dim" style="font-size:11.5px;margin-top:5px">${job
+          ? 'The customer is fixed once a job exists.'
+          : 'Suggestions appear as you type. Not in the list? Create them — the job comes back with them already chosen.'}</div></div>
+      <div class="field"><label>Job title *</label><input class="input" name="title" value="${esc(job?.title || draft?.title || '')}" placeholder="200 tees — 2 color front"></div>
       <div class="grid2">
         <div class="field"><label>Decoration</label><select class="input" name="decoration">
-          ${decoOptions(job?.decoration)}</select></div>
-        <div class="field"><label>Quantities</label><input class="input" name="quantities" value="${esc(job?.quantities || '')}" placeholder="24 S / 60 M / 80 L / 36 XL"></div>
+          ${decoOptions(job?.decoration || draft?.decoration)}</select></div>
+        <div class="field"><label>Quantities</label><input class="input" name="quantities" value="${esc(job?.quantities || draft?.quantities || '')}" placeholder="24 S / 60 M / 80 L / 36 XL"></div>
       </div>
       <div class="field"><label>Garment</label>
-        <input class="input" name="garment" list="garment-styles" value="${esc(job?.garment || '')}"
+        <input class="input" name="garment" list="garment-styles" value="${esc(job?.garment || draft?.garment || '')}"
                placeholder="Gildan 5000 Heavy Cotton Tee — Black">
         <datalist id="garment-styles">${garments.map((g) => `<option value="${esc([g.brand, g.style, g.name].filter(Boolean).join(' '))}">`).join('')}</datalist>
         <div class="dim" style="font-size:11.5px;margin-top:4px">What the purchase order buys. Keep the style number first.</div></div>
       <div class="grid2">
-        <div class="field"><label>Due date</label><input class="input" name="due_date" type="date" value="${esc(job?.due_date || '')}"></div>
+        <div class="field"><label>Due date</label><input class="input" name="due_date" type="date" value="${esc(job?.due_date || draft?.due_date || '')}"></div>
         <div class="field"><label for="job-assigned">Assigned to</label>${namesOnOffer
           ? `<select class="input" id="job-assigned" name="assigned_to">${assigneeOptions(members, job?.assigned_to || '', knownNames)}</select>
              <input class="input" id="job-assigned-new" maxlength="80" placeholder="Their name" hidden style="margin-top:6px" aria-label="New employee name">
@@ -397,13 +434,108 @@ export async function jobForm(job, after) {
         pick.addEventListener('change', sync)
         sync()
       }
-      if (!job) $('[name="contact_id"]', bg)?.addEventListener('change', event => {
-        const contact = contacts.find(c => c.id === +event.target.value)
-        $('#job-shipping-address', bg).value = contact?.shipping_address || contact?.billing_address || ''
+      /* Customer, typed rather than scrolled.
+       *
+       * A shop's customer list is long and the person booking the job already knows the name, so a
+       * <select> of everyone was the wrong shape: forty entries to hunt through, no way to search,
+       * and the only "add" affordance appeared when the book was completely empty — meaning a
+       * walk-in could not be created from the second customer onwards. Typing now filters, and the
+       * last row always offers to create whoever is missing and continue.
+       *
+       * The dropdown is a plain div rather than <datalist>: a datalist cannot carry an "Add new"
+       * action or say WHY a new customer is needed, and mobile browsers render it so differently
+       * that the row would appear to do nothing on a phone. */
+      const box = $('#job-customer', bg)
+      const list = $('#cac-list', bg)
+      const hidden = $('[name="contact_id"]', bg)
+      let matches = [], active = -1
+      // The text a customer's row is printed as, so accepting a suggestion puts back exactly what
+      // is shown — picking and re-typing must not disagree about capitalisation or dashes.
+      const labelOf = (c) => `${c.name}${c.company ? ` — ${c.company}` : ''}`
+      const chosen = () => contacts.find((c) => String(c.id) === String(hidden.value))
+      const closeList = () => { list.hidden = true; list.innerHTML = ''; box.setAttribute('aria-expanded', 'false'); active = -1 }
+
+      /** Everyone not offered yet — asked of the server, so a customer added in another tab (or by
+       *  another person on the counter) is in the list without a reload. */
+      const searchCustomers = async (q) => {
+        try {
+          const r = await api.get(`/api/contacts?q=${encodeURIComponent(q)}`)
+          return r.contacts || []
+        } catch { return contacts }   // the list loaded with the form is still a usable answer
+      }
+
+      const createRow = () => `<button type="button" class="cac-new" role="option" data-cac-new aria-selected="false">
+          ${box.value.trim() ? `＋ New customer “${esc(box.value.trim())}”` : '＋ New customer'}
+        </button>`
+
+      const draw = () => {
+        const q = box.value.trim()
+        // Three is enough: the shop is typing a name they already know, and a long list pushes the
+        // fields they are trying to reach off a phone screen.
+        list.innerHTML = matches.slice(0, 3).map((c, i) => `<button type="button" class="cac-row${i === active ? ' on' : ''}"
+            role="option" data-cac-id="${c.id}" aria-selected="${i === active}">${esc(labelOf(c))}</button>`).join('') + createRow()
+        list.hidden = false
+        box.setAttribute('aria-expanded', 'true')
+      }
+
+      const accept = (i) => {
+        const c = matches[i]
+        if (!c) return
+        hidden.value = c.id
+        box.value = labelOf(c)
+        // Shipping prefills from the customer, as the old <select> did.
+        const ship = $('#job-shipping-address', bg)
+        if (ship) ship.value = c.shipping_address || c.billing_address || ''
+        closeList()
+      }
+
+      let seq = 0
+      box?.addEventListener('input', async () => {
+        // Typing after choosing someone means the choice no longer stands: leaving the id behind
+        // would file the job against a customer whose name is no longer on screen.
+        hidden.value = ''
+        const q = box.value.trim()
+        const mine = ++seq
+        matches = await searchCustomers(q)
+        if (mine !== seq) return          // a slower earlier keystroke must not repaint the list
+        active = -1
+        draw()
       })
-      // Opening the customer form closes this modal, so reopen the job form once it saves —
-      // it refetches contacts, which now includes the one just created.
-      $('#add-contact', bg)?.addEventListener('click', () => contactForm(null, () => jobForm(job, after)))
+
+      box?.addEventListener('keydown', (e) => {
+        const open = !list.hidden && list.childElementCount > 0
+        if (e.key === 'ArrowDown' && open) { e.preventDefault(); active = Math.min(active + 1, matches.slice(0, 3).length - 1); draw(); return }
+        if (e.key === 'ArrowUp' && open) { e.preventDefault(); active = Math.max(active - 1, -1); draw(); return }
+        if (e.key === 'Escape' && open) { e.preventDefault(); closeList(); return }
+        if (e.key === 'Enter' && open) {
+          // Enter inside the dropdown picks a customer instead of submitting the whole job form —
+          // which, with no customer chosen yet, is the "pick a customer" refusal it looks nothing
+          // like from the outside.
+          const row = list.querySelector('[aria-selected="true"]') || list.querySelector('.cac-row')
+          if (row && matches.length) { e.preventDefault(); accept(active >= 0 ? active : 0) }
+        }
+      })
+
+      // Clicking outside closes the list; mousedown rather than click, so it is gone before the
+      // click lands on whatever the shop actually meant to press.
+      bg.addEventListener('mousedown', (e) => { if (!e.target.closest('#cac')) closeList() })
+
+      on(list, '[data-cac-id]', (_e, t) => {
+        const id = Number(t.dataset.cacId)
+        accept(matches.findIndex((c) => c.id === id))
+      })
+      on(list, '[data-cac-new]', () => {
+        // The job is not saved yet, so "new customer" has to remember what was typed into it —
+        // title, garment, quantities, due date — and put it all back once the customer exists.
+        // The customer form closes this modal, so the draft has to survive that.
+        //
+        // `new_customer_name` is the box's own text. formData() collects only [name]d fields and
+        // this box is deliberately unnamed (it is not something the job save posts), so without it
+        // the one thing the shop actually typed would be the one thing not carried across — and
+        // the customer form would open on an empty name box asking the question again.
+        session.set(JOB_DRAFT_KEY, JSON.stringify({ ...formData(bg), new_customer_name: box.value.trim() }))
+        go('/contacts?new=1&after=job')
+      })
       onceClick($('#save', bg), job ? 'Saving…' : 'Creating…', async () => {
         const d = formData(bg)
         if (d.assigned_to === '__new') d.assigned_to = String($('#job-assigned-new', bg)?.value || '').trim()
@@ -500,6 +632,34 @@ function splitForm(job, lines, rest, after) {
 
 /* ---------- job detail ---------- */
 
+/**
+ * What a shop can say about a proof version, in the order the work happens.
+ *
+ * The three middle values are the customer's answer: draft (not asked yet), sent (asked, waiting),
+ * approved, rejected. `superseded` is not a choice — it is what a replaced version already is, and
+ * the server refuses to decide one, so it is only ever shown as the current value for an older
+ * version. `decided` mirrors the /decide guard so the select cannot offer a change the server will
+ * refuse: once a version is approved or rejected, that IS the record of what the customer said, and
+ * changing it would re-fire art.approved (and the "proof approved → email them" automation with it).
+ */
+const ART_STATUSES = [
+  ['draft', 'Not sent'],
+  ['sent', 'Sent — waiting'],
+  ['approved', 'Approved'],
+  ['rejected', 'Changes requested'],
+  ['superseded', 'Replaced'],
+]
+const ART_DECIDED = ['approved', 'rejected']
+
+const artStatusOptions = (current, locked) => ART_STATUSES.map(([k, l]) => {
+  // A decided version keeps its own value selectable so the control still displays it, but every
+  // other choice is disabled — the select reads as a record, not a menu.
+  const other = locked && ART_DECIDED.includes(current) && k !== current
+  // No stray spaces around the attributes: a select's markup is read by the gate and by tests, and
+  // `<option value="x" selected >` is hard to match on.
+  return `<option value="${k}"${k === current ? ' selected' : ''}${other ? ' disabled' : ''}>${esc(l)}</option>`
+}).join('')
+
 export async function jobDetailView(id) {
   const nav = routeToken()
   const [j, roi] = await Promise.all([api.get(`/api/jobs/${id}`), api.get(`/api/roi/${id}`).catch(() => null)])
@@ -558,7 +718,21 @@ export async function jobDetailView(id) {
               ${(a.mime || '').startsWith('image/') ? `<img class="art-thumb" src="${esc(a.url || `/uploads/${a.filename}`)}" alt="v${a.version}">`
                 : `<div class="art-thumb" style="display:grid;place-items:center;font-size:26px">◈</div>`}
               <div style="padding:10px">
-                <div class="row"><strong style="font-size:12.5px">v${a.version}</strong><div class="sp"></div>${pill(a.status)}${a.id!==j.art[0]?.id?'<span class="tag">Superseded</span>':''}</div>
+                <div class="row"><strong style="font-size:12.5px">v${a.version}</strong><div class="sp"></div>${a.id===j.art[0]?.id
+                  /* The status used to be a read-only pill. Most of this shop's artwork arrives already
+                     approved — a mockup on WhatsApp, a "yes, print it" by voice — so the proof never
+                     needed to be sent, and the only way to record the approval was a button gated on
+                     `status === 'sent'`. The workaround was to email the customer asking for approval
+                     they had just given. So the status itself is the control: pick "Approved" and the
+                     shop records what the customer said. Every option still goes through /decide, which
+                     is the route that moves the job to prepress, restarts the turnaround clock, fires
+                     art.approved and logs who did it. 'sent' says "I emailed them" and is the only one
+                     that needs a customer address, so it stays the send route. */
+                  ? `<label class="sr-only" for="art-status-${a.id}">Status of proof v${a.version}</label>
+                     <select class="input" id="art-status-${a.id}" style="width:auto;padding:2px 6px;font-size:12px"
+                             data-art-status="${a.id}" data-v="${a.version}" data-now="${esc(a.status)}"
+                             title="What the customer has said about this version">${artStatusOptions(a.status, true)}</select>`
+                  : pill(a.status)}${a.id!==j.art[0]?.id?'<span class="tag">Superseded</span>':''}</div>
                 <div class="dim" style="font-size:11px;margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(a.original_name || '')}</div>
                 ${a.notes ? `<div class="muted" style="font-size:11.5px;margin-top:5px;font-style:italic">"${esc(a.notes)}"</div>` : ''}
                 <div class="wrap-row" style="margin-top:8px">
@@ -571,7 +745,6 @@ export async function jobDetailView(id) {
                         only these two conditions stopped it. */''}
                   ${a.id===j.art[0]?.id && (a.status === 'draft' || a.status === 'rejected') ? `<button class="btn sm" data-send="${a.id}">${a.status === 'rejected' ? 'Send it again' : 'Send for approval'}</button>` : ''}
                   ${a.status !== 'draft' ? `<a class="btn ghost sm" href="${esc(a.share_url)}" target="_blank">Proof link</a>` : ''}
-                  ${a.id===j.art[0]?.id && a.status === 'sent' ? `<button class="btn ghost sm" data-decide="${a.id}" data-v="${a.version}">Approved by phone</button>` : ''}
                   <a class="btn ghost sm" href="${esc(a.url || `/uploads/${a.filename}`)}" target="_blank">Open</a>
                   <button class="btn ghost sm" data-delart="${a.id}" data-v="${a.version}" data-st="${a.status}">Delete</button>
                 </div>
@@ -675,7 +848,7 @@ export async function jobDetailView(id) {
     const owed = j.invoice_id ? Math.round(((Number(j.amount_due) || 0) - (Number(j.amount_paid) || 0)) * 100) / 100 : 0
     if (to >= order.indexOf('production') && was < order.indexOf('production') && !approved)
       return ['No approved proof yet', (j.art || []).length
-        ? 'The customer has not approved the proof on this job. If they approved by phone or email, use “Approved by phone” on the proof first so it is on record. Move it to the press anyway?'
+        ? 'The customer has not approved the proof on this job. If they approved on WhatsApp, by phone or by replying to the email, set the proof status to Approved first so it is on record. Move it to the press anyway?'
         : 'Nothing has been uploaded for the customer to approve. Move it to the press anyway?', 'Move it anyway']
     if (stage === 'complete' && j.stage !== 'complete' && owed > 0)
       return ['This job is not paid yet', `${money(owed)} is still owed on its invoice. Mark the job complete anyway? The invoice stays open either way.`, 'Mark complete']
@@ -728,19 +901,74 @@ export async function jobDetailView(id) {
       jobDetailView(id)
     } catch (e) { toast(e.message, true); t.disabled = false }
   })
-  /* The other way out of a rejection: the customer approved by phone or by replying to the email
-   * rather than clicking the button on the proof page, which is how a good half of approvals
-   * actually happen. Without it, an approval that came in any other way had nowhere to be
-   * recorded and the job sat in art_approval forever. The route has always existed. */
-  on($('#art-list'), '[data-decide]', (_e, t) => confirmModal(`Record approval of v${t.dataset.v}?`,
-    'Use this when the customer approved by phone or email instead of clicking Approve on the proof page. The job releases to prepress and the approval is logged against you.',
-    async () => {
+  /* The status control. A shop receives most approvals outside the product — a WhatsApp "yes",
+   * a phone call, a reply to the email — and before this the only way to write that down was a
+   * button that appeared solely on a proof already marked sent, so the honest response was to
+   * email the customer for approval they had just given. Choosing a status here records what was
+   * actually said, and every value still goes through the route that carries the consequences.
+   *
+   * Both actions are keyed on the change, not the control: a select fires change on the same value
+   * if the shop merely opens it, and re-deciding is refused by the server anyway — but a no-op that
+   * still costs a request and a full repaint is worse than one that never happens. */
+  on($('#art-list'), '[data-art-status]', async (_e, t) => {
+    const now = t.dataset.now
+    const want = t.value
+    // Opening the list and closing it on the same value is not a decision. Put it back and stop.
+    if (want === now) return
+    const v = t.dataset.v
+    // NOT `id` — that is the job this page is showing, and shadowing it here would repaint the
+    // wrong job (or a 404) after every decision.
+    const artId = t.dataset.artStatus
+    const restore = () => { t.value = now }
+    if (want === 'sent') {
+      // "I emailed them": the send route stamps sent_at, queues the mail and moves an
+      // approval-gated job to art_approval — the reason it is not just a status write. It also
+      // refuses a customer with no email address, because a proof nobody was written to is a job
+      // that waits forever; that refusal arrives as the route's own message.
+      t.disabled = true
       try {
-        await api.post(`/api/art/${t.dataset.decide}/decide`, { decision: 'approved', by: 'recorded by the shop' })
-        toast('Approval recorded')
+        const r = await api.post(`/api/art/${artId}/send`)
+        toast(r?.delivered ? 'Proof emailed to the customer' : 'Marked sent — nothing emailed. Copy the approval link to send it yourself')
         jobDetailView(id)
-      } catch (e) { toast(e.message, true) }
-    }, 'Record approval'))
+      } catch (err) { restore(); t.disabled = false; toast(err.message, true) }
+      return
+    }
+    if (want === 'rejected') {
+      // A rejection carries a reason, and the proof page shows it back to the customer as what
+      // they asked for. promptModal resolves null on every way out, including Cancel — so an
+      // abandoned dialog leaves the proof alone rather than recording a rejection with no note.
+      restore()
+      const note = await promptModal({
+        title: `Record changes requested on v${v}?`,
+        label: 'What did the customer ask for?',
+        placeholder: 'Back print in the wrong colour…',
+        okLabel: 'Record',
+        hint: 'This goes on the proof and the job timeline. The job stays where it is and waits for a corrected version.',
+      })
+      if (note == null) return
+      try {
+        await api.post(`/api/art/${artId}/decide`, { decision: 'rejected', notes: note, by: window.__me?.name || 'recorded by the shop' })
+        toast('Changes requested — recorded')
+        jobDetailView(id)
+      } catch (err) { toast(err.message, true) }
+      return
+    }
+    if (want === 'approved') {
+      restore()
+      return confirmModal(`Record approval of v${v}?`,
+        'Use this when the customer approved on WhatsApp, by phone or by replying to the email. The job releases to prepress, the turnover starts from now, and the approval is logged against you.',
+        async () => {
+          try {
+            await api.post(`/api/art/${artId}/decide`, { decision: 'approved', by: window.__me?.name || 'recorded by the shop' })
+            toast('Approval recorded')
+            jobDetailView(id)
+          } catch (err) { toast(err.message, true) }
+        }, 'Record approval')
+    }
+    // superseded is what a replaced version already is. Nothing to write.
+    restore()
+    toast('That version was replaced by a newer one — set the status on the current version.', true)
+  }, 'change')
   // Taking a proof back off the job. Until this existed there was no way to remove artwork
   // uploaded to the wrong job — the proof page and the raw file both kept serving it to anyone
   // holding the emailed link, and the only route that deleted art refused job art by construction.

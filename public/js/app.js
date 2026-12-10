@@ -18,6 +18,7 @@ import { contactsView, contactDetailView } from './views/contacts.js'
 import { estimatesView, estimateEditor, estimateDetailView } from './views/estimates.js'
 import { invoicesView, invoiceDetailView } from './views/invoices.js'
 import { boardView, jobDetailView } from './views/board.js'
+import { jobsView } from './views/jobs.js'
 import { mockupComposerView } from './views/mockup-composer.js'
 import { artView, activityView, outboxView, settingsView } from './views/misc.js'
 import { adminView } from './views/admin.js'
@@ -67,6 +68,7 @@ const NAV = [
   { href: '/contacts', ico: 'customers', name: 'Customers' },
   { href: '/estimates', ico: 'estimates', name: 'Estimates' },
   { href: '/board', ico: 'board', name: 'Jobs', badge: 'active_jobs' },
+  { href: '/jobs', ico: 'board', name: 'Job history' },
   { href: '/invoices', ico: 'invoices', name: 'Invoices', badge: 'open_invoices' },
   { href: '/conversations', ico: 'conversations', name: 'Messages', badge: 'unread' },
   { href: '/auto-follow-ups', ico: 'followups', name: 'Auto follow-ups', manage: true },
@@ -171,6 +173,7 @@ route(/^\/agent-keys$/, agentKeysView)
 route(/^\/slack-assistant$/, slackOperatorView)
 route(/^\/shipping-labels$/, shippingLabelsSetupView)
 route(/^\/capacity$/, capacityView)
+route(/^\/jobs$/, jobsView)
 route(/^\/jobs\/(\d+)$/, jobDetailView)
 route(/^\/art$/, artView)
 route(/^\/gangsheet$/, gangSheetView)
@@ -246,7 +249,14 @@ function tabbarItems() {
 const icon = (name, cls) => `<svg class="${cls}" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><use href="#i-${name}"></use></svg>`
 
 function isActive(href, path) {
-  return href === '/' ? path === '/' : path.startsWith(href) || (href === '/board' && path.startsWith('/jobs'))
+  if (href === '/') { return path === '/' }
+  // The job DETAIL page lives at /jobs/:id but is reached from the board, and the board's own
+  // nav item is what should stay lit while you are reading a job. The job HISTORY list is /jobs
+  // exactly, and is a destination in its own right — so it must not also light the board, or two
+  // sidebar items would be highlighted at once on one screen.
+  if (href === '/board') { return path === '/board' || /^\/jobs\/\d+/.test(path) }
+  if (href === '/jobs') { return path === '/jobs' || path.startsWith('/jobs?') }
+  return path.startsWith(href) || (href === '/board' && path.startsWith('/jobs'))
 }
 
 /**

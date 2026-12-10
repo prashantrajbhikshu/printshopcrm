@@ -353,6 +353,17 @@ app.use((req, res, next) => {
  * layers; the value here is object-src/base-uri/form-action/frame-ancestors, which cost nothing.
  */
 const EMBEDDABLE = /^\/(embed|api\/embed)\//
+/**
+ * Whether this process may be framed by ANY origin instead of only its own.
+ *
+ * It exists for one case: running the app inside a hosted preview pane, where the page is served
+ * from a different origin than the app's own URL and `frame-ancestors 'self'` + SAMEORIGIN blank
+ * the whole screen. Those two headers are a real protection, so this is opt-in and never inferred
+ * from PSC_DEMO: demo mode is what the shipped browser tests run under, and quietly granting
+ * frame-ancestors * there would remove the protection from every test run's subject. It must be
+ * set explicitly, and the server says so at boot rather than leaving a silently weakened install.
+ */
+const FRAME_ANY = process.env.PSC_FRAME_ANCESTORS_ANY === '1'
 app.use((req, res, next) => {
   const embeddable = EMBEDDABLE.test(req.path)
   const csp = [
@@ -366,7 +377,7 @@ app.use((req, res, next) => {
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'self'",
-    embeddable ? 'frame-ancestors *' : "frame-ancestors 'self'",
+    embeddable || FRAME_ANY ? 'frame-ancestors *' : "frame-ancestors 'self'",
   ].join('; ')
   res.setHeader('Content-Security-Policy', csp)
   res.setHeader('X-Content-Type-Options', 'nosniff')
@@ -380,7 +391,7 @@ app.use((req, res, next) => {
   // header is enforced. manifest.json's start_url is /#/scan, so the installed tablet PWA opens
   // straight onto the broken screen. `(self)` grants the app's own origin and nothing else.
   res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=(), payment=()')
-  if (!embeddable) res.setHeader('X-Frame-Options', 'SAMEORIGIN')
+  if (!embeddable && !FRAME_ANY) res.setHeader('X-Frame-Options', 'SAMEORIGIN')
   // Only assert HSTS on a request that actually arrived over TLS — sending it on plain http in
   // local dev would pin localhost to https and make the dev server unreachable.
   if (isHttps(req)) res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
@@ -4005,6 +4016,56 @@ app.get('/api/invoices', wrap((req, res) => {
   if (status && status !== 'all') { sql += ` WHERE ${EFFECTIVE_STATUS_SQL} = ?`; params.push(today, status) }
   sql += ' ORDER BY i.id DESC'
   res.json(all(sql, ...params))
+}))
+
+/**
+ * The job list — every job the shop has, active or complete, in one place.
+ *
+ * The board only ever reads `status='active'`, so a job that reached the final stage left the
+ * screen and there was nowhere to look it up short of searching for its number. The customer page
+ * and the search box both still knew about it; no list did. This is that list.
+ *
+ * Two deliberate choices about the money columns:
+ *
+ * 1. `jobs` has no money of its own. What the customer was billed lives on `invoices` and, for
+ *    work that has not been invoiced yet, on `estimates`. A job that has neither shows blank —
+ *    which is honest, and is why both joins are LEFT.
+ * 2. One invoice can cover several jobs (two garments on one order, billed once), so `amount_due`
+ *    is NOT a sum-able revenue column. It is repeated on each job on purpose: the shop asked to
+ *    see the amount beside each completed job, and de-duplicating it here would mean deciding
+ *    which of the two jobs "owns" the invoice. No total is offered anywhere on the screen, so the
+ *    repetition cannot be mistaken for a sum.
+ */
+app.get('/api/jobs', wrap((req, res) => {
+  const status = String(req.query.status ?? 'all')
+  const where = status === 'active' || status === 'complete' ? 'j.status = ?' : "j.status IN ('active','complete')"
+  const params = status === 'active' || status === 'complete' ? [status] : []
+  // Paged at the source. The default is twenty because that is how many fit on the screen a shop
+  // actually scrolls; `?limit=` is clamped so a hand-written URL cannot ask for everything.
+  const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 20))
+  const offset = Math.max(0, Number(req.query.offset) || 0)
+  const rows = all(`SELECT j.id, j.job_number, j.title, j.status, j.stage, j.decoration, j.garment,
+      j.assigned_to, j.rush, j.due_date, j.created_at, j.updated_at,
+      c.name AS contact_name, c.company,
+      i.id AS invoice_id, i.invoice_number, i.due_date AS invoice_due_date,
+      i.amount_due, i.amount_paid,
+      /* EFFECTIVE_STATUS_SQL ends in ELSE 'unpaid', so it answers unpaid for a NULL invoice as
+       * surely as for an unpaid one. A job that was never invoiced would then read as owing money —
+       * the difference between "we have not billed this" and "we billed it and they have not paid".
+       * The CASE guard keeps the two apart. */
+      CASE WHEN i.id IS NULL THEN NULL ELSE ${EFFECTIVE_STATUS_SQL} END AS invoice_status,
+      e.id AS estimate_id, e.estimate_number, e.total AS estimate_total, e.status AS estimate_status
+    FROM jobs j
+    LEFT JOIN contacts c ON c.id = j.contact_id
+    LEFT JOIN invoices i ON i.id = j.invoice_id
+    LEFT JOIN estimates e ON e.id = j.estimate_id
+    WHERE ${where}
+    ORDER BY j.updated_at DESC, j.id DESC
+    LIMIT ? OFFSET ?`, todayIso(), ...params, limit, offset)
+  // A shop six months in has thousands of completed jobs. Sending them all so the browser can show
+  // twenty is a 400-row payload and a 12,000px page on a phone; `total` is what lets the button say
+  // how many more there are without counting on the client.
+  res.json({ rows, total: get(`SELECT COUNT(*) AS n FROM jobs j WHERE ${where}`, ...params).n, limit, offset })
 }))
 
 app.get('/api/invoices/:id', wrap((req, res) => {
