@@ -52,7 +52,11 @@ function render() {
 }
 
 function renderEditor(m) {
-  const subtypes = m.subtypes.map(s => `<div class="dc-inline" data-subrow="${val(s.id)}"><input class="input" data-edit="subtype.${val(s.id)}.name" aria-label="Subtype name" value="${val(s.name)}"><label class="dc-check"><input type="checkbox" data-edit="subtype.${val(s.id)}.active" ${s.active?'checked':''}> Active</label><button class="btn ghost sm" data-remove-subtype="${val(s.id)}">Remove</button></div>`).join('')
+  const subtypes = m.subtypes.map(s => {
+    const linked=state.machines.find(x=>x.id===Number(s.machine_id))
+    const choices=state.machines.filter(x=>x.active||x.id===Number(s.machine_id)).map(x=>[x.id,`${x.name} · ${x.method}`])
+    return `<div class="dc-subtype" data-subrow="${val(s.id)}"><div class="dc-inline"><input class="input" data-edit="subtype.${val(s.id)}.name" aria-label="Subtype name" value="${val(s.name)}"><label class="dc-check"><input type="checkbox" data-edit="subtype.${val(s.id)}.active" ${s.active?'checked':''}> Active</label><button class="btn ghost sm" data-remove-subtype="${val(s.id)}">Remove</button></div><div class="grid2">${select(`subtype.${s.id}.machine_id`,s.machine_id??'',[[ '', 'No machine linked'],...choices],'Registered machine · optional')}</div>${linked?`<p class="dim dc-machine-summary">${money(linked.hourly_cost)} / hour · ${linked.output_hour||'Output not set'} units/hour · ${linked.setup_minutes||0} min setup</p>`:'<p class="dim dc-machine-summary">Choose a costing machine. Machine rates are edited in Machine &amp; job costs; no machine assignment is required.</p>'}</div>`
+  }).join('')
   const allowedMaterials = m.materials.map(l => {
     const mat = state.materials.find(x => x.id === l.id)
     return `<div class="dc-inline"><strong>${val(mat?.name || 'Missing material')}</strong><div class="dc-chipchecks">${m.subtypes.length ? m.subtypes.map(s => `<label class="dc-check"><input type="checkbox" data-link="${val(l.id)}" data-sub="${val(s.id)}" ${l.subtypes.includes(s.id)?'checked':''}> ${val(s.name)}</label>`).join('') : '<span class="dim">Available to this method</span>'}</div><button class="btn ghost sm" data-unlink="${val(l.id)}">Unlink</button></div>`
@@ -65,7 +69,7 @@ function renderEditor(m) {
   const rules = m.rules.map((r,i)=>ruleEditor(m,r,i)).join('')
   const fields = m.fields.map((f,i)=>fieldEditor(m,f,i)).join('')
   const activeMaterials = m.materials.map(l=>state.materials.find(x=>x.id===l.id)).filter(Boolean)
-  return `${card('Method settings',`<div class="grid2">${text('name',m.name,'Method name')}${check('active',m.active,'Available for future selection')}</div>${text('description',m.description,'Description · optional',{placeholder:'Shown only to managers configuring this service'})}${check('allowCustomer',m.allowCustomer,'Allow customer-supplied materials (waive material charge)')}<div class="row dc-controls"><button class="btn ghost sm" data-move="up" ${state.methods[0]?.id===m.id?'disabled':''}>↑ Move up</button><button class="btn ghost sm" data-move="down" ${state.methods.at(-1)?.id===m.id?'disabled':''}>↓ Move down</button><button class="btn ghost sm" id="dc-duplicate">Duplicate method</button></div>`, '<span class="pill">'+(m.active?'Active':'Disabled')+'</span>')}
+  return `${card('Method settings',`<div class="grid2">${text('name',m.name,'Method name')}${check('active',m.active,'Available for future selection')}</div>${text('description',m.description,'Description · optional',{placeholder:'Shown only to managers configuring this service'})}${check('allowCustomer',m.allowCustomer,'Allow customer-supplied materials (waive material charge)')}<div class="row dc-controls"><button class="btn ghost sm" data-move="up" ${state.methods[0]?.id===m.id?'disabled':''}>↑ Move up</button><button class="btn ghost sm" data-move="down" ${state.methods.at(-1)?.id===m.id?'disabled':''}>↓ Move down</button><button class="btn ghost sm" id="dc-duplicate">Duplicate method</button><button class="btn ghost sm dc-delete" data-delete-method="${val(m.id)}">Delete type</button></div>`, '<span class="pill">'+(m.active?'Active':'Disabled')+'</span>')}
     ${card('Subtypes',`<p class="dim">Optional next-level choices, such as Fiber, CO₂ or rotary. They are generic labels, not special-case pricing logic.</p><div class="dc-list-rows">${subtypes || '<p class="dim">No subtypes. Add them when the method needs another choice.</p>'}</div><div class="dc-add-row"><input class="input" id="dc-new-subtype" placeholder="e.g. Foil, fiber, single-pass"><button class="btn ghost sm" id="dc-add-subtype">Add subtype</button></div>`)}
     ${card('Reusable materials',`<p class="dim">Material definitions are shared across methods. Connect only the compatible materials; grades can represent thickness, GSM or another shop-specific variant. This is a selectable specification, not inventory.</p><div class="dc-list-rows">${allowedMaterials||'<p class="dim">No materials linked to this method.</p>'}</div>${m.subtypes.length?'<p class="dim">No subtype boxes selected means the material is compatible with every subtype.</p>':''}<div class="dc-add-row">${select('unused','',[[ '', 'Choose a material to link…'],...materialChoices],'Add material','input dc-unused')}<button class="btn ghost sm" id="dc-link-material" ${materialChoices.length?'':'disabled'}>Link material</button></div>`)}
     ${card('Size and measurement',`<p class="dim">Decoration dimensions are separate from the product size. Area pricing converts between millimetres, centimetres, inches and feet before calculating.</p>${size(m.size)}<hr class="dc-divider"><h4>Product size</h4>${product}`)}
@@ -172,7 +176,10 @@ function changeEdit(key,value) {
   if(key==='name') m.name=value
   else if(['active','allowCustomer'].includes(key)) m[key]=value
   else if(key==='description') m.description=value
-  else if(key.startsWith('subtype.')) pathSet(m.subtypes.find(s=>s.id===key.split('.')[1]),key.split('.').slice(2).join('.'),value)
+  else if(key.startsWith('subtype.')) {
+    const [,sid,...rest]=key.split('.'), field=rest.join('.'), subtype=m.subtypes.find(s=>s.id===sid)
+    if(subtype) subtype[field]=field==='machine_id'?(value===''?null:Number(value)):value
+  }
   else if(key.startsWith('field.')) {
     const [,fid,field]=key.split('.'), f=m.fields.find(x=>x.id===fid); if(!f)return
     if(field==='optionsText') f.options=value.split(',').map(x=>x.trim()).filter(Boolean)
@@ -218,8 +225,9 @@ function bind() {
   onOnce(root,'[data-edit]',(_e,el)=>{if(el.type==='text'||el.type==='number') {changeEdit(el.dataset.edit,el.value);mark()}},'input')
   onOnce(root,'[data-material]',(_e,el)=>{changeMaterial(el.dataset.material,el.type==='checkbox'?el.checked:el.value);mark()},'change')
   onOnce(root,'[data-material]',(_e,el)=>{if(el.type==='text'){changeMaterial(el.dataset.material,el.value);mark()}},'input')
-  onOnce(root,'[data-add-subtype]',()=>{const v=$('#dc-new-subtype')?.value.trim();if(!v)return toast('Name the subtype');method().subtypes.push({id:id('sub'),name:v,active:true});mark();render()})
-  onOnce(root,'[data-remove-subtype]',(_e,el)=>{const m=method(), sid=el.dataset.removeSubtype;const used=m.rules.some(r=>r.subtype===sid)||m.fields.some(f=>f.subtype===sid)||m.materials.some(l=>l.subtypes.includes(sid));if(used)return toast('Remove this subtype from its rules, fields and material links first.',true);m.subtypes=m.subtypes.filter(s=>s.id!==sid);mark();render()})
+  onOnce(root,'[data-add-subtype]',()=>{const v=$('#dc-new-subtype')?.value.trim();if(!v)return toast('Name the subtype');method().subtypes.push({id:id('sub'),name:v,active:true,machine_id:null});mark();render()})
+  onOnce(root,'[data-remove-subtype]',(_e,el)=>{const m=method(),sid=el.dataset.removeSubtype;m.rules=m.rules.filter(r=>r.subtype!==sid);for(const f of m.fields)if(f.subtype===sid)f.subtype='';m.materials.forEach(l=>l.subtypes=l.subtypes.filter(x=>x!==sid));m.subtypes=m.subtypes.filter(s=>s.id!==sid);mark();render()})
+  onOnce(root,'[data-delete-method]',(_e,el)=>{const m=state.methods.find(x=>x.id===el.dataset.deleteMethod);if(!m)return;confirmModal('Delete this decoration type?',`“${m.name}” will be removed from future selections and its saved decoration labels will be removed from estimates, jobs and invoices. Prices and quantities stay unchanged.`,()=>{state.methods=state.methods.filter(x=>x.id!==m.id);selected=state.methods[0]?.id||'';sample={};mark();render()},'Delete type')})
   onOnce(root,'[data-link-material]',()=>{const id=$('.dc-unused')?.value;if(!id)return toast('Choose a material');method().materials.push({id,subtypes:[]});mark();render()})
   onOnce(root,'[data-unlink]',(_e,el)=>{const m=method(),mid=el.dataset.unlink;if(m.rules.some(r=>r.material===mid)||m.fields.some(f=>f.material===mid))return toast('Remove this material from pricing rules and fields first.',true);m.materials=m.materials.filter(l=>l.id!==mid);mark();render()})
   onOnce(root,'[data-sub]',(_e,el)=>{const l=method().materials.find(x=>x.id===el.dataset.link);if(!l)return; l.subtypes=el.checked?[...l.subtypes,el.dataset.sub]:l.subtypes.filter(s=>s!==el.dataset.sub);mark()},'change')

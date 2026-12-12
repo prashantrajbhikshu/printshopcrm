@@ -20,7 +20,7 @@ import * as agentProduction from './lib/production.mjs'
 import { operatorConfig, saveOperatorConfig, operatorMessage } from './lib/slack-operator.mjs'
 import { validBrandColor, BRAND_THEMES } from './public/js/shared/branding.js'
 import { registerCostingRoutes } from './lib/costing-routes.mjs'
-import { registerDecorationRoutes, linkedDecoration } from './lib/decorations.mjs'
+import { registerDecorationRoutes, linkedDecoration, resolveDecorationSelection } from './lib/decorations.mjs'
 import { forgetMember } from './lib/member-cleanup.mjs'
 import { registerProductionRoutes } from './lib/production-routes.mjs'
 import { tvSnapshot } from './lib/tv.mjs'
@@ -3110,6 +3110,8 @@ function sanitizeEstimateItems(items, rejected = []) {
   return freezeUpcharges(items.map((it) => {
     if (!it || typeof it !== 'object' || Array.isArray(it)) return {}
     const out = { ...it }
+    if (out.decoration_id) Object.assign(out, resolveDecorationSelection(out.decoration_id, out.decoration_subtype_id || ''))
+    else if (out.decoration_subtype_id) throw lineRefusal('Choose a decoration type before choosing a subtype.', 'invalid_decoration')
     if (out.size_upcharges != null) out.size_upcharges = sanitizeUpcharges(out.size_upcharges)
     // `taxable: "false"` — a form post, a spreadsheet column — is a no, and it was being taxed:
     // computeTotals exempts only the boolean false. The v1 API has always read the strings; the
@@ -3955,8 +3957,8 @@ app.post('/api/estimates/:id/convert', wrap((req, res) => {
     const decoLine = items.find((i) => i.sizes && (i.decoration || i.matrix?.name))
       || items.find((i) => i.decoration || i.matrix?.name)
     const decoration = decoLine?.decoration || decoLine?.matrix?.name || 'Screen Print'
-    const jobId = Number(run('INSERT INTO jobs (contact_id, estimate_id, invoice_id, job_number, title, status, stage, decoration, garment, sizes, line_sizes, quantities, due_date, turnaround_days, rush, notes, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-      e.contact_id, id, invId, jobNum, title, 'active', 'new', decoration, garmentText || null,
+    const jobId = Number(run('INSERT INTO jobs (contact_id, estimate_id, invoice_id, job_number, title, status, stage, decoration, decoration_id, decoration_subtype_id, decoration_subtype, garment, sizes, line_sizes, quantities, due_date, turnaround_days, rush, notes, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      e.contact_id, id, invId, jobNum, title, 'active', 'new', decoration, decoLine?.decoration_id || null, decoLine?.decoration_subtype_id || null, decoLine?.decoration_subtype || '', garmentText || null,
       JSON.stringify(sizes), JSON.stringify(lines), sizeSummary(sizes) || `${qty} pcs`,
       sched.due_date, sched.turnaround_days, sched.rush, e.notes || '', now(), now()).lastInsertRowid)
     return { invId, jobId, invNum, jobNum }
@@ -4782,13 +4784,16 @@ app.post('/api/jobs', wrap((req, res) => {
   const stage = STAGE_KEYS.includes(b.stage) ? b.stage : 'new'
   const num = nextJobNumber()
   const grid = gridFromQuantities(str(b.quantities))
+  const decoration = b.decoration_id && b.decoration_id !== '__legacy'
+    ? resolveDecorationSelection(b.decoration_id,b.decoration_subtype_id||'')
+    : {decoration_id:null,decoration_subtype_id:null,decoration_subtype:'',decoration:str(b.decoration)||'Screen Print'}
   // `garment` is what costFor() reads to pick the SKU the purchase order spends money on. A job
   // typed onto the board never had a way to carry one — the column existed and no route bound it —
   // so its PO came back sku:null, est_cost 0, and submitting it said "set the exact style first"
   // with no field anywhere in the product to do that in. 17 columns, 17 placeholders, 17 values.
-  const id = Number(run('INSERT INTO jobs (contact_id, estimate_id, invoice_id, job_number, title, status, stage, decoration, garment, quantities, sizes, due_date, notes, assigned_to, rush, created_at, updated_at, shipping_address) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+  const id = Number(run('INSERT INTO jobs (contact_id, estimate_id, invoice_id, job_number, title, status, stage, decoration, decoration_id, decoration_subtype_id, decoration_subtype, garment, quantities, sizes, due_date, notes, assigned_to, rush, created_at, updated_at, shipping_address) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
     contactId, links.estimate_id, links.invoice_id, num, str(b.title) || 'Untitled job', statusForStage(stage),
-    stage, str(b.decoration) || 'Screen Print', str(b.garment).trim() || null, str(b.quantities),
+    stage, decoration.decoration, decoration.decoration_id, decoration.decoration_subtype_id, decoration.decoration_subtype, str(b.garment).trim() || null, str(b.quantities),
     grid || '{}', String(b.due_date || '').trim() || null, str(b.notes), str(b.assigned_to), b.rush ? 1 : 0, now(), now(), Object.hasOwn(b,'shipping_address') ? addresses.shipping_address : null).lastInsertRowid)
   stampShipDate({ id, ship_date: null }, stage)
   logActivity('job', `Job ${num} created — ${str(b.title) || 'Untitled job'}`, { contact_id: contactId, job_id: id })
@@ -4938,7 +4943,12 @@ app.put('/api/jobs/:id', wrap((req, res) => {
   if (JSON.stringify(normalizedGrid(parse(nextSizes,{}))) === JSON.stringify(normalizedGrid(parse(j.sizes,{})))) nextSizes = j.sizes
   const effectiveNext = jobLines({ ...j, garment: nextGarment, sizes: nextSizes, line_sizes: nextLines })
   if (JSON.stringify(normalizedLines(effectiveNext)) === JSON.stringify(normalizedLines(jobLines(j)))) nextLines = j.line_sizes
-  const artChanged = str(b.decoration,j.decoration) !== j.decoration || nextGarment !== j.garment || nextQuantities !== j.quantities || nextSizes !== j.sizes || nextLines !== j.line_sizes
+  const nextDecoration = b.decoration_id === '__legacy' || (b.decoration_id === undefined && b.decoration === undefined)
+    ? {decoration:j.decoration||'',decoration_id:j.decoration_id||null,decoration_subtype_id:j.decoration_subtype_id||null,decoration_subtype:j.decoration_subtype||''}
+    : b.decoration_id === undefined
+      ? {decoration:str(b.decoration),decoration_id:null,decoration_subtype_id:null,decoration_subtype:''}
+      : resolveDecorationSelection(b.decoration_id,b.decoration_subtype_id||'')
+  const artChanged = nextDecoration.decoration !== j.decoration || nextDecoration.decoration_id !== (j.decoration_id||null) || nextDecoration.decoration_subtype_id !== (j.decoration_subtype_id||null) || nextGarment !== j.garment || nextQuantities !== j.quantities || nextSizes !== j.sizes || nextLines !== j.line_sizes
   // str() on every free-text field, not just `garment`. node:sqlite refuses to bind an object or
   // an array and — worse — reads a bare object as a NAMED-parameter bag, so `{"title":{"a":1}}`
   // came back "Unknown named parameter" and the route answered a bare 500 with no field named and
@@ -4946,8 +4956,8 @@ app.put('/api/jobs/:id', wrap((req, res) => {
   // field out of seven. An omitted field still means "leave it alone"; a malformed one now falls
   // back to what was already stored rather than taking the route down.
   tx(() => {
-  run('UPDATE jobs SET title=?, decoration=?, garment=?, quantities=?, sizes=?, line_sizes=?, due_date=?, notes=?, assigned_to=?, rush=?, updated_at=?, shipping_address=? WHERE id=?',
-    str(b.title, j.title), str(b.decoration, j.decoration), nextGarment, nextQuantities, nextSizes, nextLines, b.due_date === undefined ? j.due_date : (String(b.due_date ?? '').trim() || null),
+  run('UPDATE jobs SET title=?, decoration=?, decoration_id=?, decoration_subtype_id=?, decoration_subtype=?, garment=?, quantities=?, sizes=?, line_sizes=?, due_date=?, notes=?, assigned_to=?, rush=?, updated_at=?, shipping_address=? WHERE id=?',
+    str(b.title, j.title), nextDecoration.decoration, nextDecoration.decoration_id, nextDecoration.decoration_subtype_id, nextDecoration.decoration_subtype, nextGarment, nextQuantities, nextSizes, nextLines, b.due_date === undefined ? j.due_date : (String(b.due_date ?? '').trim() || null),
     // `??` on every other field, and `b.rush ? 1 : 0` on this one — so any partial update cleared
     // it. PUT /api/jobs/:id {notes:"..."} took a job off RUSH: it dropped down the board's sort,
     // lost its badge on the work ticket and on Today, and stopped being counted by the Rush filter.
@@ -7712,7 +7722,7 @@ const v1List = (res, rows, limit) => res.json({ data: rows.slice(0, limit), has_
 const v1Customer = (c) => c && ({ id: c.id, name: c.name, email: c.email || '', phone: c.phone || '', company: c.company || '', billing_address: c.billing_address || '', shipping_address: c.shipping_address || '', tags: c.tags || '', created_at: c.created_at })
 const v1Estimate = (e) => e && ({ id: e.id, number: e.estimate_number, customer_id: e.contact_id, status: e.status, items: parse(e.items, []), subtotal: e.subtotal, tax: e.tax, total: e.total, notes: e.notes || '', billing_address: e.billing_address || '', shipping_address: e.shipping_address || '', sent_at: e.sent_at, approved_at: e.approved_at, created_at: e.created_at })
 const v1Invoice = (i) => i && ({ id: i.id, number: i.invoice_number, customer_id: i.contact_id, estimate_id: i.estimate_id, status: i.status, amount_due: i.amount_due, amount_paid: i.amount_paid, balance: Math.round(((i.amount_due || 0) - (i.amount_paid || 0)) * 100) / 100, due_date: i.due_date, paid_at: i.paid_at, created_at: i.created_at, payment_review: i.payment_review || '', ...invoiceCreditSummary(i) })
-const v1Job = (j) => j && ({ id: j.id, number: j.job_number, customer_id: j.contact_id, estimate_id: j.estimate_id, invoice_id: j.invoice_id, title: j.title, status: j.status, stage: j.stage, decoration: j.decoration || '', sizes: parse(j.sizes, {}), due_date: j.due_date, rush: !!j.rush, created_at: j.created_at })
+const v1Job = (j) => j && ({ id: j.id, number: j.job_number, customer_id: j.contact_id, estimate_id: j.estimate_id, invoice_id: j.invoice_id, title: j.title, status: j.status, stage: j.stage, decoration: j.decoration || '', decoration_id: j.decoration_id || null, decoration_subtype: j.decoration_subtype || '', decoration_subtype_id: j.decoration_subtype_id || null, sizes: parse(j.sizes, {}), due_date: j.due_date, rush: !!j.rush, created_at: j.created_at })
 const v1Payment = (p) => p && ({ id: p.id, invoice_id: p.invoice_id, amount: p.amount, method: p.method, created_at: p.created_at })
 
 /**
@@ -10018,6 +10028,7 @@ function itemsTable(inv) {
   const rows = items.map((i) => {
     const extra = lineUpcharge(i, up)
     return `<tr><td><strong>${esc(i.description || '')}</strong>`
+      + `${[i.decoration,i.decoration_subtype].filter(Boolean).length ? `<div class="detail">${esc([i.decoration,i.decoration_subtype].filter(Boolean).join(' · '))}</div>` : ''}`
       + `${i.detail ? `<div class="detail">${esc(i.detail)}</div>` : ''}`
       + `${i.sizes && sizeTotal(i.sizes) > 0 ? `<div class="detail">${esc(sizeSummary(i.sizes))}</div>` : ''}</td>`
       + `<td class="num">${esc(lineQty(i) || '')}</td>`
@@ -10148,7 +10159,7 @@ app.get('/p/estimate/:id', pPage((req, res) => {
   const up = getUpcharges()
   const rows = items.map((i) => {
     const extra = lineUpcharge(i, up)
-    return `<tr><td><strong>${esc(plainPrintSpec(i.description || ''))}</strong>${i.detail ? `<div class="detail">${esc(plainPrintSpec(i.detail))}</div>` : ''}${i.sizes && sizeTotal(i.sizes) > 0 ? `<div class="detail">${esc(sizeSummary(i.sizes))}</div>` : ''}</td>
+    return `<tr><td><strong>${esc(plainPrintSpec(i.description || ''))}</strong>${[i.decoration,i.decoration_subtype].filter(Boolean).length ? `<div class="detail">${esc(plainPrintSpec([i.decoration,i.decoration_subtype].filter(Boolean).join(' · ')))}</div>` : ''}${i.detail ? `<div class="detail">${esc(plainPrintSpec(i.detail))}</div>` : ''}${i.sizes && sizeTotal(i.sizes) > 0 ? `<div class="detail">${esc(sizeSummary(i.sizes))}</div>` : ''}</td>
     <td class="num">${esc(lineQty(i) || '')}</td><td class="num">${money(i.unit_price)}${extra ? `<div class="detail">+${money(extra)} sizes</div>` : ''}</td><td class="num">${money(lineAmount(i, up))}</td></tr>`
   }).join('')
   const done = e.status === 'approved' || e.status === 'invoiced'
@@ -10807,7 +10818,7 @@ app.get('/p/ticket/:id', pPage((req, res) => {
           <div class="tk-qr">${qrSvg(`${publicOrigin(req)}/#/jobs/${j.id}`, { size: 84, label: 'Open this job' })}<div class="tk-bc-num">Scan to open the job (staff sign-in)</div></div></div>
       </div>
       <div class="tk-meta">
-        ${[['Decoration', j.decoration], ['Garment', sizeTables.map((b) => b.garment.split('—')[0].trim()).filter(Boolean).join(' + ') || j.garment], ['Stage', String(j.stage || '').replace('_', ' ')],
+        ${[['Decoration', [j.decoration,j.decoration_subtype].filter(Boolean).join(' · ')], ['Garment', sizeTables.map((b) => b.garment.split('—')[0].trim()).filter(Boolean).join(' + ') || j.garment], ['Stage', String(j.stage || '').replace('_', ' ')],
            ['Assigned', j.assigned_to || '—'], ['Invoice', j.invoice_number || '—'], ['Estimate', j.estimate_number || '—']]
           .map(([k, v]) => `<div><span>${esc(k)}</span><strong>${esc(v || '—')}</strong></div>`).join('')}
       </div>
@@ -10872,7 +10883,7 @@ app.get('/p/art/:id', pPage((req, res) => {
   const superseded=!proofIsCurrent(a)
   const decided = a.status === 'approved' || a.status === 'rejected'
   const subject = j
-    ? `<strong>${esc(j.title)}</strong> · ${esc(j.job_number)} · ${esc(j.decoration || '')}`
+    ? `<strong>${esc(j.title)}</strong> · ${esc(j.job_number)} · ${esc([j.decoration,j.decoration_subtype].filter(Boolean).join(' · '))}`
     : `<strong>${esc(ec?.name || 'Your order')}</strong>${ec?.company ? ` · ${esc(ec.company)}` : ''} · ${esc(e.estimate_number)}`
   res.send(page(`Proof v${esc(a.version)}`, `<div class="wrap"><div class="card">
     <div class="head"><div>${logoImg(s)}<div class="shop">${esc(s.shop_name)}</div><div class="tag">Artwork for approval</div></div>
