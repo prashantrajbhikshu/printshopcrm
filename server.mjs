@@ -1244,8 +1244,11 @@ const parseCookies = (req) => {
 // Secure is keyed off the actual request protocol (works behind a TLS-terminating proxy via
 // x-forwarded-proto), not the auth flag — so http://localhost testing works and prod stays secure.
 const isHttps = (req) => req.secure || req.headers['x-forwarded-proto'] === 'https'
+// Lax is the safe default. A hosted, cross-site iframe preview can opt into None; Secure is
+// mandatory in browsers, while the existing Sec-Fetch-Site write guard still rejects CSRF writes.
+const SESSION_COOKIE_SAMESITE = String(process.env.PSC_COOKIE_SAMESITE || 'Lax').toLowerCase() === 'none' ? 'None' : 'Lax'
 const setSessionCookie = (res, tok, req) =>
-  res.setHeader('Set-Cookie', `psc_session=${tok}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${30 * 864e2}${isHttps(req) ? '; Secure' : ''}`)
+  res.setHeader('Set-Cookie', `psc_session=${tok}; Path=/; HttpOnly; SameSite=${SESSION_COOKIE_SAMESITE}; Max-Age=${30 * 864e2}${isHttps(req) || SESSION_COOKIE_SAMESITE === 'None' ? '; Secure' : ''}`)
 const clearSessionCookie = (res) =>
   res.setHeader('Set-Cookie', 'psc_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0')
 

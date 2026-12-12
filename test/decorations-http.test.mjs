@@ -16,6 +16,10 @@ test('decoration setup is scoped, versioned and additive; preview writes neither
     const build = spawnSync(process.execPath, ['bin/demo.mjs', dest, String(server.port)], { encoding: 'utf8', timeout: 90000 })
     assert.equal(build.status, 0, build.stderr)
     const env = JSON.parse(readFileSync(join(dest, 'demo-env.json'), 'utf8'))
+    // Arena's preview runs inside a cross-site iframe: opt into Secure/SameSite=None there while
+    // keeping the default session-cookie policy unchanged for regular self-hosted installs.
+    env.PSC_TRUST_PROXY = '1'
+    env.PSC_COOKIE_SAMESITE = 'none'
     control = new DatabaseSync(join(dest, 'data/control.db'))
     const owner = control.prepare('SELECT * FROM members LIMIT 1').get()
     const sessions = control.prepare("INSERT INTO sessions(token,tenant_id,member_id,expires_at) VALUES(?,?,?,datetime('now','+1 hour'))")
@@ -35,6 +39,19 @@ test('decoration setup is scoped, versioned and additive; preview writes neither
     const otherToken = control.prepare('SELECT token FROM sessions WHERE tenant_id!=? LIMIT 1').get(owner.tenant_id).token
     const start = () => server.start({ cwd: dest, env, args: ['--no-warnings', '--import', './bin/demo-network-guard.mjs', 'server.mjs'] })
     await start()
+    const loginText = readFileSync(join(dest, 'LOGIN.txt'), 'utf8')
+    const credentials = { email: loginText.match(/Email: (.+)/)[1], password: loginText.match(/Password: (.+)/)[1] }
+    const signedIn = await fetch(server.base + '/api/auth/login', { method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-forwarded-proto': 'https' }, body: JSON.stringify(credentials) })
+    assert.equal(signedIn.status, 200)
+    const cookie = signedIn.headers.getSetCookie().find(v => v.startsWith('psc_session='))
+    assert.match(cookie, /SameSite=None/)
+    assert.match(cookie, /; Secure(?:;|$)/)
+    const browserSession = await fetch(server.base + '/api/auth/me', { headers: {
+      cookie: cookie.split(';')[0], 'sec-fetch-site': 'cross-site', 'x-forwarded-proto': 'https',
+    } })
+    assert.equal(browserSession.status, 200)
+    assert.equal((await browserSession.json()).authed, true)
     const path = '/api/decorations', preview = path + '/preview'
     async function call(method = 'GET', url = path, body, token = 'manager', status = 200) {
       const r = await fetch(server.base + url, { method, headers: { 'content-type': 'application/json', cookie: `psc_session=${token}` }, body: JSON.stringify(body) })
