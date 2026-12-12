@@ -42,7 +42,7 @@ your working databases or load your existing `.env`, and its launcher blocks out
 application connections. No hosted account, provider key or real customer information is needed.
 
 ```bash
-git clone https://github.com/ColeLundstrom/printshopcrm.git
+git clone https://github.com/prashantrajbhikshu/printshopcrm.git
 cd printshopcrm
 npm ci
 npm run doctor
@@ -117,7 +117,7 @@ or `attempt to write a readonly database`, on a service that otherwise looks lik
 ```bash
 sudo mkdir -p /opt/printshopcrm
 sudo chown -R printshopcrm:printshopcrm /opt/printshopcrm
-sudo -u printshopcrm git clone https://github.com/ColeLundstrom/printshopcrm.git /opt/printshopcrm
+sudo -u printshopcrm git clone https://github.com/prashantrajbhikshu/printshopcrm.git /opt/printshopcrm
 cd /opt/printshopcrm
 sudo -u printshopcrm npm ci --omit=dev
 # The service runs `current`, never the checkout directly. Point it at the checkout now and a
