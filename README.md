@@ -236,7 +236,7 @@ Full instructions — Node install, nginx reverse proxy, SSL, systemd unit, back
 The short version for a Linux box:
 
 ```bash
-git clone https://github.com/ColeLundstrom/printshopcrm.git /opt/printshopcrm
+git clone https://github.com/prashantrajbhikshu/printshopcrm.git /opt/printshopcrm
 cd /opt/printshopcrm
 npm ci --omit=dev
 
