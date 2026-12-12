@@ -18,7 +18,7 @@ shop's records in SQLite, with uploaded artwork stored separately. Use the docum
 [![Node](https://img.shields.io/badge/node-%3E%3D22.13-brightgreen.svg)](https://nodejs.org)
 
 ```bash
-git clone https://github.com/ColeLundstrom/printshopcrm.git
+git clone https://github.com/prashantrajbhikshu/printshopcrm.git
 cd printshopcrm
 npm ci
 npm run doctor    # check this computer before the first run
