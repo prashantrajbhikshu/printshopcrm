@@ -20,6 +20,7 @@ import * as agentProduction from './lib/production.mjs'
 import { operatorConfig, saveOperatorConfig, operatorMessage } from './lib/slack-operator.mjs'
 import { validBrandColor, BRAND_THEMES } from './public/js/shared/branding.js'
 import { registerCostingRoutes } from './lib/costing-routes.mjs'
+import { registerDecorationRoutes, linkedDecoration } from './lib/decorations.mjs'
 import { forgetMember } from './lib/member-cleanup.mjs'
 import { registerProductionRoutes } from './lib/production-routes.mjs'
 import { tvSnapshot } from './lib/tv.mjs'
@@ -4472,6 +4473,7 @@ app.get('/api/invoices/:id/pdf', requireRole('manager'), wrap((req, res) => {
 }))
 
 registerCostingRoutes(app,{requireRole,listMembers})
+registerDecorationRoutes(app, { requireRole, wrap })
 registerProductionRoutes(app,{requireRole,hasRole,listMembers,broadcast:rtBroadcast,origin:publicOrigin,artUrl})
 
 /* ================= JOBS / BOARD ================= */
@@ -6831,6 +6833,8 @@ app.put('/api/pricebook', requireRole('manager'), wrap((req, res) => {
 const deletePricebookService = wrap((req, res) => {
   const name = String(req.query.name ?? req.params.name ?? '')
   if (!name) return res.status(400).json({ error: 'Name the service to remove.', code: 'no_name' })
+  const method = !Object.hasOwn(STOCK_SERVICES, name) && linkedDecoration('book', name)
+  if (method) return res.status(409).json({ error: `Unlink this rate in Decorations & pricing → ${method} before deleting it.` })
   let saved = {}
   try { saved = JSON.parse(getSettings().price_book || '{}') } catch { saved = {} }
   if (saved.services) delete saved.services[name]
@@ -6909,6 +6913,9 @@ app.post('/api/matrices/:id/default', requireRole('manager'), wrap((req, res) =>
 }))
 
 app.delete('/api/matrices/:id', requireRole('manager'), wrap((req, res) => {
+  // SQLite can reuse a deleted matrix ID. Never let a rule quietly point at another price sheet.
+  const method = linkedDecoration('matrix', Number(req.params.id))
+  if (method) return res.status(409).json({ error: `Unlink this matrix in Decorations & pricing → ${method} before deleting it.` })
   if (!matrices.deleteMatrix(req.params.id)) return res.status(404).json({ error: 'No such price matrix' })
   res.json({ ok: true })
 }))

@@ -141,7 +141,10 @@ function wireList() {
     const m = cache.matrices.find((x) => String(x.id) === el.dataset.del)
     confirmModal('Delete this matrix?',
       `“${m.name}” and its ${m.filled} price${m.filled === 1 ? '' : 's'} are removed. Estimates already priced from it keep their prices — nothing on a saved quote changes.`,
-      async () => { await api.del(`/api/matrices/${m.id}`); toast(`${m.name} deleted`); drawList() })
+      async () => {
+        try { await api.del(`/api/matrices/${m.id}`); toast(`${m.name} deleted`); await drawList() }
+        catch (e) { toast(e.message, true) }
+      })
   })
   $('#mx-new').onclick = () => newMatrixModal()
   onceClick($('#mx-new-blank'), 'Creating…', async () => {

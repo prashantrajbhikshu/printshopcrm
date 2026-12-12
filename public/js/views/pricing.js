@@ -1,4 +1,5 @@
 import { api, $, $$, esc, money, setPage, toast, on, go, modal, closeModal, onOnce, announce, confirmModal, guardLeave, shopSymbol } from '../core.js'
+import { decorationsView } from './decorations.js'
 
 /* Pricing Matrix + margin-floor guard — the shop's whole price grid, generated from its own
    costing inputs, with the real margin of every cell and a hard flag on anything that loses money. */
@@ -11,13 +12,16 @@ let state = { deco: 'Screen Print' }
 let chart = 'screen'
 
 export async function pricingView() {
-  setPage('Pricing')
+  const requested = new URLSearchParams(location.hash.split('?')[1] || '').get('tab')
+  if (requested && ['screen', 'embroidery', 'dtf', 'book', 'matrices', 'decorations'].includes(requested)) chart = requested
+  setPage(chart === 'decorations' ? 'Decorations & pricing' : 'Pricing')
   await loadChart(chart)
 }
 
 async function loadChart(which) {
-  // "Your matrices" is a screen of its own (list + editor + deep links), not a tab body.
+  // "Your matrices" and the configuration workspace are separate bodies under the Pricing tabs.
   if (which === 'matrices') return go('/matrices')
+  if (which === 'decorations') { chart = which; return decorationsView() }
   chart = which
   // Every branch below re-emits chartTabs(), which is the control that was just pressed — so the
   // press destroyed its own button and dropped focus on <body>. board.js carries this rule for
@@ -33,7 +37,7 @@ async function loadChart(which) {
 }
 
 const chartTabs = () => `<div class="tabs" id="pm-tabs" style="margin-bottom:14px" role="tablist" aria-label="Price book views">
-  ${[['screen', 'Screen Print'], ['embroidery', 'Embroidery'], ['dtf', 'DTF'], ['book', 'Your prices'], ['matrices', 'Your matrices']]
+  ${[['screen', 'Screen Print'], ['embroidery', 'Embroidery'], ['dtf', 'DTF'], ['book', 'Your prices'], ['matrices', 'Your matrices'], ...(window.__me?.can_manage === false ? [] : [['decorations', 'Decorations & pricing']])]
     .map(([k, l]) => `<button type="button" role="tab" data-c="${k}" class="${chart === k ? 'on' : ''}" aria-selected="${chart === k}" tabindex="${chart === k ? 0 : -1}">${l}</button>`).join('')}
 </div>`
 
@@ -149,7 +153,7 @@ function wireBook(b) {
   bookData = b
   if (bookBound) return
   bookBound = true
-  onOnce($('#view'), '#pm-tabs button', (e, el) => leaveMatrix(() => loadChart(el.dataset.c)))
+  onOnce($('#view'), '#pm-tabs button', (e, el) => { if (chart === 'decorations') return; leaveMatrix(() => loadChart(el.dataset.c)) })
 
   const readCard = (card) => {
     const g = (f) => card.querySelector(`[data-f="${f}"]`)?.value
