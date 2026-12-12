@@ -6,6 +6,14 @@ import { mountArtProduction } from '../art-production.js'
 // Theme tokens, not dark-palette hex: the light theme redefines every one of these.
 const STAGE_COLOR = { new: 'var(--txt-3)', art_approval: 'var(--amber)', prepress: 'var(--violet)', production: 'var(--blue)', qc: 'var(--accent)', shipping: 'var(--accent)', complete: 'var(--line-2)' }
 const DECORATIONS = ['Screen Print', 'DTF Transfer', 'Embroidery', 'UV DTF', 'Vinyl', 'Patch', 'Laser', 'Promo']
+let decorationMethods = []
+const decorationFields = (mainId='', subtypeId='', legacy='') => {
+  const method=decorationMethods.find(m=>m.id===mainId)||decorationMethods.find(m=>m.name===legacy)
+  const options=decorationMethods.map(m=>`<option value="${esc(m.id)}" ${m.id===mainId?'selected':''}>${esc(m.name)}</option>`).join('')
+  const sub=method?.subtypes||[]
+  const main=`<div class="field"><label for="decoration-main">Decoration type</label><select class="input" id="decoration-main" name="decoration_id"><option value="">Select type…</option>${legacy&&!method?`<option value="__legacy" selected>${esc(legacy)} (legacy)</option>`:''}${options}</select></div>`
+  return `${main}${sub.length||subtypeId?`<div class="field"><label for="decoration-subtype">Subtype <span class="dim">(optional)</span></label><select class="input" id="decoration-subtype" name="decoration_subtype_id"><option value="">No subtype</option>${subtypeId&&!sub.some(s=>s.id===subtypeId)?`<option value="__legacy" selected>Archived subtype</option>`:''}${sub.map(s=>`<option value="${esc(s.id)}" ${s.id===subtypeId?'selected':''}>${esc(s.name)}</option>`).join('')}</select></div>`:''}`
+}
 
 /**
  * The decoration options for a job, INCLUDING whatever this job already says.
@@ -346,11 +354,13 @@ export async function jobForm(job, after, opts) {
   //
   // /api/products is in the SAME round trip. It used to be a third await after these two resolved —
   // a second network wait, in series, on the path to every "New job".
-  const [{ contacts }, staff, { garments = [] }] = await Promise.all([
+  const [{ contacts }, staff, { garments = [] }, deco] = await Promise.all([
     api.get('/api/contacts'),
     api.get('/api/staff').catch(() => ({ members: [], auth: false, me: null })),
     api.get('/api/products').catch(() => ({ garments: [] })),
+    api.get('/api/decorations/options').catch(() => ({methods:[]})),
   ])
+  decorationMethods=deco.methods||[]
   const members = staff?.members || []
   const knownNames = staff?.known || []
   // The dropdown appears as soon as there is anyone to pick: staff logins, or a name already on the
@@ -396,8 +406,7 @@ export async function jobForm(job, after, opts) {
           : 'Suggestions appear as you type. Not in the list? Create them — the job comes back with them already chosen.'}</div></div>
       <div class="field"><label>Job title *</label><input class="input" name="title" value="${esc(job?.title || draft?.title || '')}" placeholder="200 tees — 2 color front"></div>
       <div class="grid2">
-        <div class="field"><label>Decoration</label><select class="input" name="decoration">
-          ${decoOptions(job?.decoration || draft?.decoration)}</select></div>
+        ${decorationFields(job?.decoration_id||draft?.decoration_id||'',job?.decoration_subtype_id||draft?.decoration_subtype_id||'',job?.decoration||draft?.decoration)}
         <div class="field"><label>Quantities</label><input class="input" name="quantities" value="${esc(job?.quantities || draft?.quantities || '')}" placeholder="24 S / 60 M / 80 L / 36 XL"></div>
       </div>
       <div class="field"><label>Garment</label>
@@ -422,6 +431,13 @@ export async function jobForm(job, after, opts) {
       <label class="row" style="gap:7px;cursor:pointer"><input type="checkbox" name="rush" ${job?.rush ? 'checked' : ''}> <span style="font-size:13px">Rush job</span></label>`,
     footer: `<button class="btn ghost" data-close>Cancel</button><button class="btn" id="save">${job ? 'Save' : 'Create job'}</button>`,
     onMount: (bg) => {
+      const main=$('#decoration-main',bg)
+      main?.addEventListener('change',()=>{
+        const item=decorationMethods.find(m=>m.id===main.value),originalMain=job?.decoration_id||draft?.decoration_id||'',sub=main.value===originalMain?(job?.decoration_subtype_id||draft?.decoration_subtype_id||''):''
+        const wrap=$('#decoration-subtype',bg)?.closest('.field')
+        if(wrap)wrap.remove()
+        if(item?.subtypes.length){main.closest('.grid2').insertAdjacentHTML('afterbegin',`<div class="field"><label for="decoration-subtype">Subtype <span class="dim">(optional)</span></label><select class="input" id="decoration-subtype" name="decoration_subtype_id"><option value="">No subtype</option>${item.subtypes.map(s=>`<option value="${esc(s.id)}" ${s.id===sub?'selected':''}>${esc(s.name)}</option>`).join('')}</select></div>`)}
+      })
       // "+ Someone else…" is not a value — it turns the field back into the free text it has always
       // been for one name, and that typed name is what gets saved.
       const pick = $('#job-assigned', bg), addNew = $('#job-assigned-new', bg)
@@ -782,7 +798,7 @@ export async function jobDetailView(id) {
       <div class="card"><div class="card-h"><h3>Job Details</h3><div class="spacer"></div>
         <button class="btn ghost sm" id="print-ticket">Work ticket</button></div><div class="card-b">
         <div class="grid2" style="gap:14px">
-          ${[['Quantity', quantity], ['Decoration', j.decoration], ['Garment', j.garment], ['Due date', fmtDate(j.due_date)], ['Assigned to', j.assigned_to || '—']]
+          ${[['Quantity', quantity], ['Decoration', [j.decoration,j.decoration_subtype].filter(Boolean).join(' · ')], ['Garment', j.garment], ['Due date', fmtDate(j.due_date)], ['Assigned to', j.assigned_to || '—']]
             .map(([k, v]) => `<div><div class="dim" style="font-size:10px;text-transform:uppercase;letter-spacing:.6px">${k}</div><div>${esc(v || '—')}</div></div>`).join('')}
         </div>
         ${sizes.length ? `<div style="margin-top:14px;padding-top:14px;border-top:1px solid var(--line)">

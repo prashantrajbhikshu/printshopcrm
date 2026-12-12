@@ -18,6 +18,7 @@ export async function doJobView() {
   // usually not whoever runs the press — their board would fill with other people's work, and the
   // "your job" mark on that board would say a job is theirs when it is not.
   const staffLater = api.get('/api/staff').catch(() => ({ members: [] }))
+  const decorationsLater = api.get('/api/decorations/options').catch(() => ({methods:[]}))
   $('#view').innerHTML = `<div class="guide">
     <ol class="guide-steps" aria-label="Steps"><li class="on" aria-current="step" id="dj-s1"><span class="gs-n">1</span>Who is it for?</li><li id="dj-s2"><span class="gs-n">2</span>What and when?</li></ol>
     <section class="guide-card" style="max-width:760px" id="dj-body"></section>
@@ -27,8 +28,9 @@ export async function doJobView() {
     // The picker does not need the staff list, but the optional assignee select does — so it is
     // awaited HERE, behind "who is it for", where the customer has already been chosen and the
     // wait is invisible. On a fast network it has long since resolved.
-    const staff = await staffLater
+    const [staff, deco] = await Promise.all([staffLater,decorationsLater])
     const members = staff?.members || []
+    const methods=deco?.methods||[]
     const me = staff?.me || null
     $('#dj-s1').className = 'done'; $('#dj-s1').removeAttribute('aria-current'); $('#dj-s1 .gs-n').textContent = '✓'
     $('#dj-s2').className = 'on'; $('#dj-s2').setAttribute('aria-current', 'step')
@@ -41,6 +43,7 @@ export async function doJobView() {
         <div class="field"><label for="dj-garment">Item (optional)</label><input class="input" id="dj-garment" autocomplete="off" placeholder="Gildan 5000 Black"></div>
         <div class="field"><label for="dj-due">Due date</label><input class="input" id="dj-due" type="date" value="${localDay(due)}"></div>
       </div>
+      <div class="grid2"><div class="field"><label for="dj-decoration">Decoration type <span class="dim">(optional)</span></label><select class="input" id="dj-decoration"><option value="">Choose type…</option>${methods.map(m=>`<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('')}</select></div><div class="field"><label for="dj-subtype">Subtype <span class="dim">(optional)</span></label><select class="input" id="dj-subtype" disabled><option value="">No subtype</option></select></div></div>
       ${members.length ? `<div class="field"><label for="dj-assigned">Who is doing it? <span class="dim" style="font-weight:400">(optional)</span></label>
         <select class="input" id="dj-assigned" name="assigned_to">
           <option value="">Anybody — leave it unassigned</option>
@@ -52,13 +55,19 @@ export async function doJobView() {
     </form>`
     $('#dj-change').onclick = () => doJobView()
     $('#dj-title').focus()
+    const main=$('#dj-decoration'),sub=$('#dj-subtype')
+    main.addEventListener('change',()=>{
+      const method=methods.find(m=>m.id===main.value),choices=method?.subtypes||[]
+      sub.innerHTML='<option value="">No subtype</option>'+choices.map(s=>`<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('')
+      sub.disabled=!choices.length
+    })
     $('#dj-form').addEventListener('submit', async (e) => {
       e.preventDefault()
       const title = $('#dj-title').value.trim()
       if (!title) { toast('Give the job a short name', true); $('#dj-title').focus(); return }
       const btn = $('#dj-go'); btn.disabled = true; btn.textContent = 'Starting…'
       try {
-        const job = await api.post('/api/jobs', { contact_id: c.id, title, garment: $('#dj-garment').value.trim(), due_date: $('#dj-due').value || null, notes: $('#dj-notes').value.trim(), assigned_to: $('#dj-assigned')?.value || '' })
+        const job = await api.post('/api/jobs', { contact_id: c.id, title, garment: $('#dj-garment').value.trim(), due_date: $('#dj-due').value || null, notes: $('#dj-notes').value.trim(), assigned_to: $('#dj-assigned')?.value || '', decoration_id: main.value, decoration_subtype_id: sub.value })
         toast(`${job.job_number} is on the board`)
         go(`/jobs/${job.id}`)
       } catch (err) { toast(err.message, true); btn.disabled = false; btn.textContent = 'Put it on the board →' }

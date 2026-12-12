@@ -98,6 +98,8 @@ export async function estimateEditor(id) {
   const params = new URLSearchParams(location.hash.split('?')[1] || '')
   const { contacts } = await api.get('/api/contacts')
   const settings = (await api.get('/api/settings')).settings
+  const decorationCatalog = await api.get('/api/decorations/options').catch(() => ({methods:[]}))
+  const decorationMethods = decorationCatalog.methods || []
   let est = isNew
     ? { contact_id: +params.get('contact') || 0, items: [blankItem()], notes: '' } // never preselect, avoids quoting the wrong customer
     : await api.get(`/api/estimates/${id}`)
@@ -236,6 +238,15 @@ export async function estimateEditor(id) {
     } catch (e) { toast(e.message, true); btn.disabled = false; btn.textContent = 'Price this line' }
   }
 
+  const decorationChoices = (it,i) => {
+    const selected=decorationMethods.find(m=>m.id===it.decoration_id)||decorationMethods.find(m=>m.name===it.decoration)
+    const legacy=it.decoration&&!selected?`<option value="__legacy" selected>Archived · ${esc(it.decoration)}</option>`:''
+    const main=`<label class="dc-doc-field"><span>Main decoration</span><select class="input" data-decoration-main="${i}" aria-label="Main decoration, line ${i+1}"><option value="">Choose decoration…</option>${legacy}${decorationMethods.map(m=>`<option value="${esc(m.id)}" ${(selected?.id===m.id)?'selected':''}>${esc(m.name)}</option>`).join('')}</select></label>`
+    const subs=selected?.subtypes||[]
+    if(!subs.length&&!it.decoration_subtype)return `<div class="dc-document-controls">${main}</div>`
+    const legacySub=it.decoration_subtype&&!subs.some(s=>s.id===it.decoration_subtype_id)?`<option value="__legacy" selected>Archived · ${esc(it.decoration_subtype)}</option>`:''
+    return `<div class="dc-document-controls">${main}<label class="dc-doc-field"><span>Subtype</span><select class="input" data-decoration-subtype="${i}" aria-label="Decoration subtype, line ${i+1}" ${selected?'':'disabled'}><option value="">No subtype</option>${legacySub}${subs.map(s=>`<option value="${esc(s.id)}" ${s.id===it.decoration_subtype_id?'selected':''}>${esc(s.name)}</option>`).join('')}</select></label></div>`
+  }
   const rowHtml = (it, i) => {
     const gridded = !!it.sizes
     const extra = lineUpcharge(it, up)
@@ -253,6 +264,7 @@ export async function estimateEditor(id) {
       <div class="amt">${displayLineAmount(it, up)}</div>
       <button class="del" data-del="${i}" title="Remove line" aria-label="Remove line ${i + 1}">&times;</button>
     </div>
+    ${decorationChoices(it,i)}
     ${gridded ? `<div class="sizegrid" data-sg="${i}">
       ${sizesFor(it).map((s) => `<label class="sz ${Number(it.sizes[s]) > 0 ? 'on' : ''}">
         <span>${esc(s)}${itemUp[s] ? `<em>+${esc(moneyShort(itemUp[s]))}</em>` : ''}</span>
@@ -568,6 +580,19 @@ export async function estimateEditor(id) {
     if ((f === 'description' || f === 'detail') && items[i].sizes) refreshStockSoon(i)
     totals()
   }, 'input')
+  on($('#rows'), '[data-decoration-main]', (_e,t) => {
+    const i=+t.dataset.decorationMain,item=items[i],m=decorationMethods.find(x=>x.id===t.value)
+    if(t.value==='__legacy')return
+    if(m){item.decoration_id=m.id;item.decoration=m.name}else{delete item.decoration_id;delete item.decoration}
+    delete item.decoration_subtype_id;delete item.decoration_subtype
+    markEditorDirty();draw()
+  },'change')
+  on($('#rows'), '[data-decoration-subtype]', (_e,t) => {
+    const i=+t.dataset.decorationSubtype,item=items[i],m=decorationMethods.find(x=>x.id===item.decoration_id)||decorationMethods.find(x=>x.name===item.decoration),s=m?.subtypes.find(x=>x.id===t.value)
+    if(t.value==='__legacy')return
+    if(s){item.decoration_subtype_id=s.id;item.decoration_subtype=s.name}else{delete item.decoration_subtype_id;delete item.decoration_subtype}
+    markEditorDirty();draw()
+  },'change')
   on($('#rows'), '[data-stock-refresh]', (e, t) => { e.preventDefault(); const sg = t.closest('.sizegrid'); if (sg) refreshStock(+sg.dataset.sg, { refresh: true }) })
 
   on($('#rows'), '[data-size]', (_e, t) => {

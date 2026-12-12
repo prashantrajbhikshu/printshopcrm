@@ -109,8 +109,9 @@ export async function invoiceDetailView(id) {
         <thead><tr><th>Description</th><th class="num">Qty</th><th class="num">Rate</th><th class="num">Amount</th></tr></thead>
         <tbody>${i.items.map((it) => {
           const extra = lineUpcharge(it, up)
+          const decoration = [it.decoration, it.decoration_subtype].filter(Boolean).join(' · ')
           return `<tr>
-          <td><div style="font-weight:600">${esc(it.description)}</div><div class="dim" style="font-size:12px">${esc(it.detail || '')}</div>
+          <td><div style="font-weight:600">${esc(it.description)}</div>${decoration ? `<div class="dim" style="font-size:12px">${esc(decoration)}</div>` : ''}<div class="dim" style="font-size:12px">${esc(it.detail || '')}</div>
             ${it.sizes && sizeTotal(it.sizes) > 0 ? `<div class="dim" style="font-size:12px">${esc(sizeSummary(it.sizes))}</div>` : ''}</td>
           <td class="num" data-label="Qty">${lineQty(it) || ''}</td><td class="num" data-label="Rate">${money(it.unit_price)}${extra ? `<div class="dim" style="font-size:10.5px">+${money(extra)} sizes</div>` : ''}</td>
           <td class="num" data-label="Amount"><strong>${money(lineAmount(it, up))}</strong></td></tr>`
