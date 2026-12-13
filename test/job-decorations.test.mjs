@@ -1,0 +1,77 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { JSDOM } from 'jsdom'
+
+// board.js touches the DOM at import time (theme tokens, hotkeys), so give it a document before
+// importing it. Same shim the other view tests use.
+const dom = new JSDOM('<!doctype html><body></body>', { url: 'http://localhost/' })
+globalThis.window = dom.window
+globalThis.document = dom.window.document
+for (const k of ['navigator', 'localStorage', 'location']) Object.defineProperty(globalThis, k, { value: dom.window[k], configurable: true })
+globalThis.HTMLElement = dom.window.HTMLElement
+globalThis.Element = dom.window.Element
+globalThis.Event = dom.window.Event
+globalThis.CustomEvent = dom.window.CustomEvent
+globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
+globalThis.addEventListener = () => {}
+globalThis.requestAnimationFrame = (f) => setTimeout(f, 0)
+
+const { decoOptionsFor, subtypeOptions, decorationLines, extraDecorations } = await import('../public/js/views/board.js')
+
+const sheet = [
+  { id: '1', name: 'Screen Print', active: true, subtypes: [
+    { id: 's1', name: 'Front print', active: true, sizes: [{ name: 'Full front', price: 4.5 }] },
+    { id: 's2', name: 'Retired placement', active: false, sizes: [{ name: 'Old', price: 1 }] },
+  ] },
+  { id: '2', name: 'UV DTF', active: false, subtypes: [] },
+]
+
+test('a decoration switched off on the pricing sheet is not offered on a new job', () => {
+  const html = decoOptionsFor('', sheet)
+  assert.ok(!html.includes('UV DTF'), 'a hidden decoration must not come back through the built-in list')
+  assert.ok(html.includes('Screen Print'), 'the active ones are still offered')
+  // The old bug: the job form unioned the shop sheet with eight built-ins, so hiding UV DTF on the
+  // sheet left it in the dropdown. The built-ins are now only for a shop with no sheet at all.
+  assert.ok(!html.includes('Embroidery'), 'built-ins are not mixed into a shop that has a sheet')
+})
+
+test('a job that already says a hidden decoration still shows it, as the selected option', () => {
+  const html = decoOptionsFor('UV DTF', sheet)
+  assert.match(html, /<option selected>UV DTF<\/option>/, 'the stored value must stay visible on the job itself')
+  assert.equal((html.match(/selected/g) || []).length, 1, 'exactly one option is selected')
+})
+
+test('a shop with no decoration sheet still gets the built-ins', () => {
+  assert.ok(decoOptionsFor('', []).includes('Screen Print'))
+  assert.ok(decoOptionsFor('', []).includes('Embroidery'))
+})
+
+test('a hidden subtype is not offered, and the size list follows the active one', () => {
+  assert.ok(!subtypeOptions(sheet, 'Screen Print').includes('Retired placement'))
+  assert.ok(subtypeOptions(sheet, 'Screen Print').includes('Front print'))
+})
+
+test('a job carries its decorations as the legacy first triple plus JSON extras', () => {
+  const row = {
+    decoration: 'Screen Print', decoration_subtype: 'Front print', decoration_size: 'Full front',
+    decorations: JSON.stringify([{ decoration: 'Embroidery', subtype: 'Left chest logo', size: '6 inch' }]),
+  }
+  const lines = decorationLines(row)
+  assert.deepEqual(lines, [
+    { decoration: 'Screen Print', subtype: 'Front print', size: 'Full front' },
+    { decoration: 'Embroidery', subtype: 'Left chest logo', size: '6 inch' },
+  ], 'line 1 is the columns the work ticket already reads; the rest come from JSON')
+
+  // Saving rebuilds the same JSON from the list, so an edit round-trips.
+  assert.deepEqual(JSON.parse(extraDecorations(lines)), [{ decoration: 'Embroidery', subtype: 'Left chest logo', size: '6 inch' }])
+  // One decoration stores nothing extra: the row is identical to what older builds write.
+  assert.equal(extraDecorations([{ decoration: 'Screen Print', subtype: 'Front print', size: '' }]), '')
+})
+
+test('extra decorations are bounded and ignore empty rows', () => {
+  assert.equal(extraDecorations([{ decoration: 'A' }, { decoration: '  ' }, { decoration: '' }]), '')
+  const many = [{ decoration: 'first' }, ...Array.from({ length: 20 }, (_, i) => ({ decoration: 'd' + i }))]
+  assert.equal(JSON.parse(extraDecorations(many)).length, 7, 'the cap matches the eight-decoration limit')
+  // A malformed column (hand-edited, or an older build) must not throw a job form.
+  assert.deepEqual(decorationLines({ decoration: 'X', decorations: 'not json' }), [{ decoration: 'X', subtype: '', size: '' }])
+})

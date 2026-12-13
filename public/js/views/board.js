@@ -29,15 +29,25 @@ const decoOptions = (cur) => {
 }
 
 /**
- * The same dropdown, but drawn from the shop's own decoration sheet first — Decorations & pricing
- * is where those names live now. The built-ins follow for a shop that has not set any up yet, and
- * the value already on this job is never dropped (decoOptions' rule, applied to both lists).
+ * The same dropdown, drawn from the shop's own decoration sheet — Decorations & pricing is where
+ * those names live now.
+ *
+ * A decoration the shop has switched off must NOT come back through the built-in list. This used
+ * to union the shop's names with the eight built-ins, so "Remove decoration" on UV DTF hid it on
+ * the pricing sheet and it reappeared on the very next job form. Hidden is hidden: a name from the
+ * sheet is offered only when it is active, and the built-ins are only offered to a shop that has
+ * not set up a sheet at all — the first-minute case decoOptions() covers.
+ *
+ * The value already on this job is never dropped (decoOptions' rule): an existing job keeps saying
+ * what it was made as, even if the shop has since hidden or renamed it.
  */
-const decoOptionsFor = (cur, decorations = []) => {
-  const shop = [...new Set((decorations || []).map((d) => String(d.name || '').trim()).filter(Boolean))]
-  const base = [...new Set([...shop, ...DECORATIONS])]
+export const decoOptionsFor = (cur, decorations = []) => {
+  const sheet = (decorations || []).filter((d) => d && String(d.name || '').trim())
+  const active = sheet.filter((d) => d.active !== false).map((d) => String(d.name).trim())
+  const base = [...new Set(sheet.length ? active : DECORATIONS)]
   const list = cur && !base.includes(cur) ? [cur, ...base] : base
-  return list.map((d) => `<option ${d === (cur || 'Screen Print') ? 'selected' : ''}>${esc(d)}</option>`).join('')
+  if (!list.length) return '<option value="">No decorations set up</option>'
+  return list.map((d) => `<option ${d === (cur || (sheet.length ? '' : 'Screen Print')) ? 'selected' : ''}>${esc(d)}</option>`).join('')
 }
 
 /**
@@ -51,7 +61,8 @@ const decoOptionsFor = (cur, decorations = []) => {
  */
 export function subtypeOptions(decorations, methodName, current = '') {
   const d = (decorations || []).find((x) => x.name === methodName)
-  const subs = (d?.subtypes || [])
+  // A subtype the shop switched off is not offered — only the one this job already carries.
+  const subs = (d?.subtypes || []).filter((s) => s.active !== false)
   const keep = String(current || '').trim()
   if (!subs.length && !keep) return ''
   const names = subs.map((s) => s.name)
@@ -61,8 +72,62 @@ export function subtypeOptions(decorations, methodName, current = '') {
 
 export function sizesFor(decorations, methodName, subtypeName) {
   const d = (decorations || []).find((x) => x.name === methodName)
-  const s = (d?.subtypes || []).find((x) => x.name === subtypeName)
+  const s = (d?.subtypes || []).find((x) => x.name === subtypeName && x.active !== false)
   return (s?.sizes || []).map((r) => r.name)
+}
+
+/* ---------- more than one decoration on a job ------------------------------------------------
+ *
+ * A real job is often "front print + left chest + a back tag", and the job form could record only
+ * one of them. These helpers hold the extra lines in the same shape as the single one — a
+ * decoration, its subtype and its size — so the record reads the same however many there are.
+ *
+ * Storage: `decoration`/`decoration_subtype`/`decoration_size` keep the FIRST line, exactly as
+ * before, because the work ticket, the QR label and the production auto-match all read those
+ * columns. Line 2 onwards lives in the job's `decorations` JSON column. A single-decoration job
+ * therefore stores the identical row it always did, and an older build that has never heard of the
+ * column still shows the first decoration correctly.
+ */
+// The column is SQLite TEXT, so it arrives as JSON; a caller passing an array works too.
+const asList = (v) => {
+  if (Array.isArray(v)) return v
+  if (typeof v === 'string' && v.trim()) { try { const p = JSON.parse(v); return Array.isArray(p) ? p : [] } catch { return [] } }
+  return []
+}
+
+/** Every decoration line on a job: the legacy triple first, then the extras. */
+export function decorationLines(row = {}) {
+  const first = { decoration: String(row.decoration || '').trim(), subtype: String(row.decoration_subtype || '').trim(), size: String(row.decoration_size || '').trim() }
+  // Older readers pass only the array; keep the first line if it is already in it.
+  const extras = asList(row.decorations).map((d) => ({
+    decoration: String(d?.decoration || '').trim(), subtype: String(d?.subtype || '').trim(), size: String(d?.size || '').trim(),
+  })).filter((d) => d.decoration)
+  const rest = extras.filter((d) => !(d.decoration === first.decoration && d.subtype === first.subtype && d.size === first.size))
+  return first.decoration ? [first, ...rest.filter((_, i) => i < 7)] : rest.filter((_, i) => i < 8)
+}
+
+/** The `decorations` payload for the lines after the first ('' when there are none). */
+export function extraDecorations(lines) {
+  const list = asList(lines).slice(1)
+    .map((d) => ({ decoration: String(d?.decoration || '').trim(), subtype: String(d?.subtype || '').trim(), size: String(d?.size || '').trim() }))
+    .filter((d) => d.decoration)
+    // Eight decorations to a job: line 1 plus these seven. Capped here as well as on the server so
+    // the form and the API agree on what "too many" means.
+    .slice(0, 7)
+  return list.length ? JSON.stringify(list) : ''
+}
+
+/** One extra decoration line's three selects. `i` is the line's index in the whole list. */
+export function extraDecoRow(decorations, line = {}, i = 1) {
+  return `<div class="job-deco-row" data-deco-row="${i}">
+    <div class="field"><label for="job-deco-${i}">Decoration ${i + 1}</label>
+      <select class="input" id="job-deco-${i}" data-deco-method="${i}">${decoOptionsFor(line.decoration, decorations)}</select></div>
+    <div class="field"><label for="job-sub-${i}">Subtype ${i + 1}</label>
+      <select class="input" id="job-sub-${i}" data-deco-sub="${i}">${subtypeOptions(decorations, line.decoration, line.subtype)}</select></div>
+    <div class="field"><label for="job-size-${i}">Size ${i + 1}</label>
+      <select class="input" id="job-size-${i}" data-deco-size="${i}">${sizeFieldOptions(decorations, line.decoration, line.subtype, line.size)}</select></div>
+    <button type="button" class="btn ghost sm" data-deco-drop="${i}" aria-label="Remove decoration ${i + 1}">Remove</button>
+  </div>`
 }
 
 /** The size `<option>`s for a job, keeping a size already on the job even if the sheet changed. */
@@ -426,6 +491,10 @@ export async function jobForm(job, after, opts) {
   // The customer just created comes back as an explicit id (see boardView), so the job reopens
   // with them already chosen rather than asking the shop to type the name it entered a moment ago.
   const pre = opts?.contact ? contacts.find((c) => c.id === +opts.contact) || null : null
+  // Decoration lines 2..8, as stored. Line 1 is the three columns above, so an edit shows the
+  // first decoration in the same place it has always been and the extras underneath it.
+  const lines = decorationLines(job || draft || {})
+  const extraLines = lines.slice(1)
   // The garment is what the purchase order buys. A job typed onto the board had no field for it
   // anywhere in the product, so its PO came back with no SKU and no cost and could never be
   // submitted. The datalist is the shop's own catalogue, and the style number has to stay ahead
@@ -459,6 +528,15 @@ export async function jobForm(job, after, opts) {
           <select class="input" id="job-size" name="decoration_size">
             ${sizeFieldOptions(decorations, job?.decoration || draft?.decoration, job?.decoration_subtype || '', job?.decoration_size || '')}
           </select></div>
+      </div>
+      <div class="field" id="job-more-decorations">
+        <span class="lbl">More decorations on this job</span>
+        <div id="job-deco-extra">${extraLines.map((l, n) => extraDecoRow(decorations, l, n + 1)).join('')}</div>
+        <div class="row" style="gap:8px;margin-top:8px">
+          <button type="button" class="btn ghost sm" id="job-deco-add">＋ Add decoration</button>
+          <span class="dim" style="font-size:11.5px">Front, left chest, back, sleeve… each with its own subtype and size.</span>
+        </div>
+        <input type="hidden" name="decorations" id="job-decos-json" value="${esc(extraDecorations([lines[0], ...extraLines]))}">
       </div>
       <div class="field"><label>Garment</label>
         <input class="input" name="garment" list="garment-styles" value="${esc(job?.garment || draft?.garment || '')}"
@@ -512,6 +590,76 @@ export async function jobForm(job, after, opts) {
         decoPick.addEventListener('change', syncSubs)
         subPick.addEventListener('change', syncSizes)
       }
+
+      /* Decoration lines 2..8. Each row is the same three dependent lists as line 1, and the
+       * hidden `decorations` field is rebuilt from the rows on every change so the save posts what
+       * the form shows. Rebuilding from state (not from the DOM at submit time) keeps the JSON in
+       * step with rows added or removed in this session. */
+      const extraBox = $('#job-deco-extra', bg), jsonField = $('#job-decos-json', bg)
+      const rowCount = () => $$('[data-deco-row]', bg).length
+      const syncJson = () => {
+        if (!jsonField) return
+        const first = {
+          decoration: decoPick?.value || '',
+          subtype: subPick?.value || '',
+          size: sizePick?.value || '',
+        }
+        const extras = $$('[data-deco-row]', bg).map((row) => ({
+          decoration: $('[data-deco-method]', row)?.value || '',
+          subtype: $('[data-deco-sub]', row)?.value || '',
+          size: $('[data-deco-size]', row)?.value || '',
+        }))
+        jsonField.value = extraDecorations([first, ...extras])
+      }
+      const wireRow = (row) => {
+        const m = $('[data-deco-method]', row), s = $('[data-deco-sub]', row), z = $('[data-deco-size]', row)
+        if (!m || !s || !z) return
+        const syncS = () => {
+          const subs = subtypeOptions(decorations, m.value, '')
+          s.innerHTML = subs || '<option value="">No subtypes</option>'
+          s.disabled = !subs
+          syncZ(); syncJson()
+        }
+        const syncZ = () => {
+          z.innerHTML = sizeFieldOptions(decorations, m.value, s.value, '')
+          z.disabled = !sizesFor(decorations, m.value, s.value).length
+          syncJson()
+        }
+        m.addEventListener('change', syncS)
+        s.addEventListener('change', syncZ)
+        z.addEventListener('change', syncJson)
+      }
+      $$('[data-deco-row]', bg).forEach(wireRow)
+      decoPick?.addEventListener('change', syncJson)
+      subPick?.addEventListener('change', syncJson)
+      sizePick?.addEventListener('change', syncJson)
+      // Eight is the cap the server enforces; the button goes quiet rather than letting a save fail.
+      const syncAdd = () => { const add = $('#job-deco-add', bg); if (add) add.disabled = rowCount() >= 7 }
+      $('#job-deco-add', bg)?.addEventListener('click', () => {
+        if (rowCount() >= 7) return toast('A job can carry eight decorations', true)
+        const i = rowCount() + 1
+        extraBox.insertAdjacentHTML('beforeend', extraDecoRow(decorations, {}, i))
+        wireRow(extraBox.lastElementChild)
+        syncAdd(); syncJson()
+        $('[data-deco-method]', extraBox.lastElementChild)?.focus()
+      })
+      on(extraBox, '[data-deco-drop]', (_e, t) => {
+        t.closest('[data-deco-row]')?.remove()
+        // Renumber the labels so line 3 does not stay "Decoration 5" after a removal.
+        $$('[data-deco-row]', bg).forEach((row, n) => {
+          const i = n + 1
+          row.dataset.decoRow = String(i)
+          const lab = $('label', row)
+          if (lab) lab.textContent = `Decoration ${i + 1}`
+          for (const [sel, attr] of [['[data-deco-method]', 'decoMethod'], ['[data-deco-sub]', 'decoSub'], ['[data-deco-size]', 'decoSize']]) {
+            const el = $(sel, row)
+            if (el) { el.dataset[attr] = String(i); el.id = el.id.replace(/^(job-(?:deco|sub|size)-)\d+$/, `$1${i}`) }
+          }
+        })
+        syncAdd(); syncJson()
+      })
+      syncJson()
+      syncAdd()
 
       /* Customer, typed rather than scrolled.
        *

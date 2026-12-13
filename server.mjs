@@ -805,6 +805,24 @@ const MAX_PIECES = 1_000_000
 // crash the route. Coerce anything that isn't a usable scalar to a safe string before it is bound.
 const str = (v, fallback = '') =>
   v == null ? fallback : typeof v === 'string' ? v : (typeof v === 'number' || typeof v === 'boolean') ? String(v) : fallback
+/**
+ * Decorations 2..8 on a job, as the JSON that `jobs.decorations` holds. Line 1 keeps the three
+ * columns it has always had; this is only the extras, so a job with one decoration stores '' and
+ * behaves exactly as before. Each line is the same three shop-spelled strings as line 1, capped in
+ * count and length so a crafted body cannot grow a row without bound.
+ */
+const MAX_EXTRA_DECORATIONS = 7
+const decorationExtras = (raw) => {
+  let list = raw
+  if (typeof list === 'string') { try { list = JSON.parse(list) } catch { list = [] } }
+  if (!Array.isArray(list)) return ''
+  const clean = list.map((d) => ({
+    decoration: str(d?.decoration).trim().slice(0, 80),
+    subtype: str(d?.subtype).trim().slice(0, 80),
+    size: str(d?.size).trim().slice(0, 80),
+  })).filter((d) => d.decoration).slice(0, MAX_EXTRA_DECORATIONS)
+  return clean.length ? JSON.stringify(clean) : ''
+}
 // A due date is a calendar day. `jobs` was the one write path in the product that never said so —
 // PUT /api/invoices/:id has checked the identical field since it was written — so it was the free
 // text column an attacker reached for: a `staff` account POSTed `<img src=x onerror=…>` into it
@@ -4788,9 +4806,9 @@ app.post('/api/jobs', wrap((req, res) => {
   // with no field anywhere in the product to do that in. 17 columns, 17 placeholders, 17 values.
   // The decoration sheet's subtype and size are record keeping for the work ticket — there is no
   // price arithmetic behind them, which is why they are stored as the shop spelled them.
-  const id = Number(run('INSERT INTO jobs (contact_id, estimate_id, invoice_id, job_number, title, status, stage, decoration, decoration_subtype, decoration_size, garment, quantities, sizes, due_date, notes, assigned_to, rush, created_at, updated_at, shipping_address) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+  const id = Number(run('INSERT INTO jobs (contact_id, estimate_id, invoice_id, job_number, title, status, stage, decoration, decoration_subtype, decoration_size, decorations, garment, quantities, sizes, due_date, notes, assigned_to, rush, created_at, updated_at, shipping_address) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
     contactId, links.estimate_id, links.invoice_id, num, str(b.title) || 'Untitled job', statusForStage(stage),
-    stage, str(b.decoration) || 'Screen Print', str(b.decoration_subtype), str(b.decoration_size), str(b.garment).trim() || null, str(b.quantities),
+    stage, str(b.decoration) || 'Screen Print', str(b.decoration_subtype), str(b.decoration_size), decorationExtras(b.decorations), str(b.garment).trim() || null, str(b.quantities),
     grid || '{}', String(b.due_date || '').trim() || null, str(b.notes), str(b.assigned_to), b.rush ? 1 : 0, now(), now(), Object.hasOwn(b,'shipping_address') ? addresses.shipping_address : null).lastInsertRowid)
   stampShipDate({ id, ship_date: null }, stage)
   logActivity('job', `Job ${num} created — ${str(b.title) || 'Untitled job'}`, { contact_id: contactId, job_id: id })
@@ -4948,8 +4966,12 @@ app.put('/api/jobs/:id', wrap((req, res) => {
   // field out of seven. An omitted field still means "leave it alone"; a malformed one now falls
   // back to what was already stored rather than taking the route down.
   tx(() => {
-  run('UPDATE jobs SET title=?, decoration=?, decoration_subtype=?, decoration_size=?, garment=?, quantities=?, sizes=?, line_sizes=?, due_date=?, notes=?, assigned_to=?, rush=?, updated_at=?, shipping_address=? WHERE id=?',
-    str(b.title, j.title), str(b.decoration, j.decoration), str(b.decoration_subtype, j.decoration_subtype), str(b.decoration_size, j.decoration_size), nextGarment, nextQuantities, nextSizes, nextLines, b.due_date === undefined ? j.due_date : (String(b.due_date ?? '').trim() || null),
+  run('UPDATE jobs SET title=?, decoration=?, decoration_subtype=?, decoration_size=?, decorations=?, garment=?, quantities=?, sizes=?, line_sizes=?, due_date=?, notes=?, assigned_to=?, rush=?, updated_at=?, shipping_address=? WHERE id=?',
+    str(b.title, j.title), str(b.decoration, j.decoration), str(b.decoration_subtype, j.decoration_subtype), str(b.decoration_size, j.decoration_size),
+    // Omitted means leave it alone, like every other column here — sending '' is how the form
+    // removes the extra decorations once the shop deletes them all.
+    b.decorations === undefined ? (j.decorations || '') : decorationExtras(b.decorations),
+    nextGarment, nextQuantities, nextSizes, nextLines, b.due_date === undefined ? j.due_date : (String(b.due_date ?? '').trim() || null),
     // `??` on every other field, and `b.rush ? 1 : 0` on this one — so any partial update cleared
     // it. PUT /api/jobs/:id {notes:"..."} took a job off RUSH: it dropped down the board's sort,
     // lost its badge on the work ticket and on Today, and stopped being counted by the Rush filter.

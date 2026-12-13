@@ -57,3 +57,24 @@
 .deco-pick .deco-custom { grid-column: span 2; }
 @media (max-width: 860px) { .deco-pick { grid-template-columns: 1fr 1fr; } .deco-pick .deco-add { grid-column: 1 / -1; } }
 @media (max-width: 520px) { .deco-pick { grid-template-columns: 1fr; } .deco-pick .deco-custom { grid-column: auto; } }
+
+/* Extra decoration lines on a job (2..8). Four columns: the three dependent lists and Remove, so
+   every line reads like the first one. Collapses with the rest of the form on a phone. */
+.job-deco-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr auto;
+  gap: 10px;
+  align-items: end;
+  padding: 10px 0;
+  border-top: 1px dashed var(--line);
+}
+.job-deco-row .field { margin: 0; }
+.job-deco-row:first-child { border-top: 0; }
+@media (max-width: 860px) {
+  .job-deco-row { grid-template-columns: 1fr 1fr; }
+  .job-deco-row .field:nth-child(3) { grid-column: 1 / -1; }
+}
+@media (max-width: 520px) {
+  .job-deco-row { grid-template-columns: 1fr; }
+  .job-deco-row .field:nth-child(3) { grid-column: auto; }
+}

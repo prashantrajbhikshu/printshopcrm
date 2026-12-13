@@ -3469,8 +3469,10 @@ await t('a decoration outside the eight built-ins survives an edit', async () =>
   const root = join(dirname(fileURLToPath(import.meta.url)), '..')
   const src = readFileSync(join(root, 'public/js/views/board.js'), 'utf8')
 
-  // Run the shipped helper, not a copy of it.
+  // Run the shipped helper, not a copy of it. `export` is stripped because this slice is evaluated
+  // as a plain function body, not a module.
   const body = src.slice(src.indexOf('const decoOptions = (cur) =>'), src.indexOf('export function subtypeOptions'))
+    .replace(/^export /gm, '')
   assert.ok(body.length > 40, 'the job form must build its options through a helper')
   const DECORATIONS = ['Screen Print', 'DTF Transfer', 'Embroidery', 'UV DTF', 'Vinyl', 'Patch', 'Laser', 'Promo']
   const decoOptions = new Function('DECORATIONS', 'esc', `${body}; return decoOptions`)(
