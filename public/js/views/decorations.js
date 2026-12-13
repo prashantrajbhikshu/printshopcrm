@@ -75,7 +75,7 @@ function methodCard(m) {
   return `<section class="card dc-method-card${open ? ' open' : ''}">
     <button type="button" class="dc-method-head" data-open="${val(m.id)}" aria-expanded="${open}">
       <span class="dc-method-title">${val(m.name || 'Untitled decoration')}</span>
-      <span class="dim">${subCount} subtype${subCount === 1 ? '' : 's'}${sizeCount ? ` · ${sizeCount} size${sizeCount === 1 ? '' : 's'}` : ''}${m.active ? '' : ' · hidden'}</span>
+      <span class="dim">${subCount} subtype${subCount === 1 ? '' : 's'}${sizeCount ? ` · ${sizeCount} size${sizeCount === 1 ? '' : 's'}` : ''}${m.active ? '' : ' · hidden from quotes'}</span>
       <span class="dc-caret" aria-hidden="true">${open ? '▾' : '▸'}</span>
     </button>
     ${open ? `<div class="card-b dc-method-body">
@@ -91,7 +91,9 @@ function methodCard(m) {
       <div class="dc-add-row">
         <button type="button" class="btn ghost sm" data-sub-add="${val(m.id)}">＋ Add a subtype</button>
         <div class="spacer"></div>
-        <button type="button" class="btn ghost sm dc-danger" data-method-remove="${val(m.id)}">Remove decoration</button>
+        ${m.active
+          ? `<button type="button" class="btn ghost sm dc-danger" data-method-remove="${val(m.id)}">Remove decoration</button>`
+          : `<button type="button" class="btn sm" data-method-restore="${val(m.id)}">Put back on the sheet</button>`}
       </div>
     </div>` : ''}
   </section>`
@@ -223,13 +225,26 @@ function bind() {
   onOnce(root, '#dc-new-method', (e) => { if (e.key === 'Enter') addMethod() }, 'keydown')
   onOnce(root, '[data-method-remove]', (_e, el) => {
     const m = methodById(el.dataset.methodRemove); if (!m) return
+    // Turn it OFF; never splice it out. The catalog is append-only — the server refuses a save
+    // whose method list is missing one it already had ("reload the catalog and disable unwanted
+    // methods instead of deleting them"), so a delete leaves the sheet permanently unsavable and
+    // every later edit reports that error. `active: false` is the same thing the shop asked for:
+    // the picker route filters on it, so it vanishes from every estimate and job dropdown, while
+    // existing quotes keep their prices and wording because the row is still there.
     confirmModal(`Remove "${m.name || 'this decoration'}"?`,
-      'It disappears from the estimate dropdowns on save. Existing quotes and jobs keep their prices and wording.',
+      'It stops appearing in the estimate and job dropdowns on save. Existing quotes and jobs keep their prices and wording, and you can switch it back on from this list at any time.',
       () => {
-        state.methods = state.methods.filter((x) => x.id !== m.id)
+        m.active = false
         if (state.open === m.id) state.open = null
         mark(); render()
       }, 'Remove')
+  })
+  // Switch a removed decoration back on: the row never left, so this needs no server round trip.
+  onOnce(root, '[data-method-restore]', (_e, el) => {
+    const m = methodById(el.dataset.methodRestore); if (!m) return
+    m.active = true
+    mark(); render()
+    toast(`${m.name || 'Decoration'} is back on the sheet — save to use it in estimates`)
   })
 
   onOnce(root, '#dc-save', async () => {

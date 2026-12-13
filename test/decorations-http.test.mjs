@@ -101,6 +101,32 @@ test('decoration setup is scoped, versioned and additive; preview writes neither
     assert.deepEqual((await call()).methods, data.methods)
     db.exec('DROP TRIGGER abort_note')
     assert.equal((await call('PUT', path, reloaded, 'owner')).revision, 2)
+    // A method the catalog already had cannot be deleted by leaving it out of the save: the ids are
+    // referenced by saved quotes and jobs. The message must name the culprit, because the shop's
+    // next save depends on understanding that the decoration was never removed.
+    const dropped = structuredClone(await call())
+    const gone = dropped.methods.find(m => m.id !== method.id)
+    dropped.methods = dropped.methods.filter(m => m.id !== gone.id)
+    const refusal = await call('PUT', path, dropped, 'owner', 409)
+    assert.match(refusal.error, /missing/)
+    assert.ok(refusal.error.includes(`"${gone.name}"`), `the refusal must name ${gone.name}: ${refusal.error}`)
+
+    // ...but switching it off is the supported way to remove a decoration, and it must survive a
+    // reload with the row intact — this is what the sheet's "Remove decoration" button now does.
+    const off = structuredClone(await call())
+    const target = off.methods.find(m => m.id === gone.id)
+    target.active = false
+    await call('PUT', path, off, 'owner')
+    const afterOff = await call()
+    assert.equal(afterOff.methods.find(m => m.id === gone.id)?.active, false,
+      'a hidden decoration stays on the sheet so it can be switched back on')
+    assert.equal((await call('GET', path + '/picker')).decorations.some(m => m.id === gone.id), false,
+      'a hidden decoration is not offered on estimates or jobs')
+    const back = structuredClone(afterOff)
+    back.methods.find(m => m.id === gone.id).active = true
+    await call('PUT', path, back, 'owner')
+    assert.equal((await call()).methods.find(m => m.id === gone.id)?.active, true)
+
     await call('DELETE', '/api/pricebook?name=Fold%2FBind', undefined, 'manager', 409)
     await call('DELETE', `/api/matrices/${matrix.id}`)
   } finally {
