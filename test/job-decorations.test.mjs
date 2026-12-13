@@ -157,10 +157,7 @@ test('the job piece total rolls up from the decorations, never merging them', ()
     'an edit that does not touch decorations must not blank a count this form never showed')
 })
 
-test('the job form reads: decorations, when and who, notes, then what it is made of', () => {
-  // The shop books a date and a person straight after the decoration; the garment and the address
-  // are the details it fills in at the end. Reading order in the markup is the order on screen,
-  // because the form renders top to bottom.
+test('the job form reads: decorations, when and who, then notes — the rest is optional', () => {
   const src = readFileSync(new URL('../public/js/views/board.js', import.meta.url), 'utf8')
   const at = (needle) => src.indexOf(needle)
   const order = {
@@ -168,18 +165,47 @@ test('the job form reads: decorations, when and who, notes, then what it is made
     due: at('id="job-due" name="due_date"'),
     assigned: at('id="job-assigned"'),
     notes: at('name="notes"'),
-    garment: at('list="garment-styles"'),
+    more: at('id="job-more"'),
+    garment: at('id="job-garment"'),
     shipping: at('id="job-shipping-address"'),
   }
   for (const [k, v] of Object.entries(order)) assert.ok(v > 0, `${k} is still on the form`)
   assert.ok(order.decorations < order.due, 'due date follows the decorations')
   assert.ok(order.due < order.assigned, 'and the assignee follows the due date')
   assert.ok(order.assigned < order.notes, 'notes come next')
-  assert.ok(order.notes < order.garment, 'garment is below the notes')
-  assert.ok(order.garment < order.shipping, 'shipping address is last')
-  // The rush toggle sits between notes and garment, which is where the shop reads it.
-  const rush = at('name="rush"')
-  assert.ok(order.notes < rush && rush < order.garment, 'the rush toggle stays with the notes, above garment')
+  // Garment and the address are behind one closed toggle, not loose fields at the bottom of a form
+  // that the shop fills in on every walk-in.
+  assert.ok(order.notes < order.more, 'the options fold follows the notes')
+  assert.ok(order.more < order.garment && order.garment < order.shipping, 'garment and address live inside it')
+  assert.match(src, /<details class="job-more" id="job-more">/)
+  assert.match(src, /<summary class="fold-sum job-more-sum">Options/, 'the toggle is labelled')
   // Due date and assignee still share a row, so the form is no taller than it was.
   assert.match(src, /<div class="grid2">\s*<div class="field"><label for="job-due">/)
+})
+
+test('the options fold stays honest about what it holds, and never hides a saved garment', () => {
+  const src = readFileSync(new URL('../public/js/views/board.js', import.meta.url), 'utf8')
+  // A closed chevron over a saved garment would read as "this job has no garment", so the summary
+  // names it and the fold opens itself whenever either field already has something in it.
+  assert.match(src, /if \(job \|\| gIn\?\.value\.trim\(\) \|\| sIn\?\.value\.trim\(\)\) more\.open = true/)
+  assert.match(src, /what\.textContent = g && sh \? ` · \$\{g\} · address`/)
+})
+
+test('the job form carries no standing help text under its fields', () => {
+  // Every sentence that sat under a field is gone: it made a booking form read like a manual, and
+  // the shop asked for it removed. The explanatory text that matters to a screen reader is still
+  // there as sr-only descriptions, so nothing became unlabelled.
+  const src = readFileSync(new URL('../public/js/views/board.js', import.meta.url), 'utf8')
+  const body = src.slice(src.indexOf("title: job ? `Edit ${job.job_number}` : 'New job'"), src.indexOf('footer: `<button class="btn ghost" data-close>Cancel</button>'))
+  const visible = [...body.matchAll(/class="dim" style="font-size:1[12](?:\.5)?px;margin-top:4px">([^<]{10,})/g)].map((m) => m[1])
+  assert.deepEqual(visible, [], 'no dim help paragraphs under the job form fields')
+  for (const gone of ['Pieces getting this decoration.', 'Each line is its own quote', 'What the purchase order buys', 'Up to 8 lines']) {
+    assert.ok(!body.includes(gone), `"${gone}" should no longer be on the form`)
+  }
+  // The assignee sentence survives ONLY as the control's description, never as standing text.
+  const assigneeHelp = body.includes('Who on the floor picks this up')
+  if (assigneeHelp) assert.match(body, /<span id="job-assigned-hint" class="sr-only">Who on the floor picks this up/)
+  assert.match(src, /<span id="cac-hint" class="sr-only">/)
+  assert.match(src, /<span id="job-assigned-hint" class="sr-only">/)
+  assert.match(src, /aria-describedby="job-assigned-hint"/)
 })

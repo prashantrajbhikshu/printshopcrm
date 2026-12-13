@@ -297,6 +297,16 @@ select.input { appearance: none; background-image: url("data:image/svg+xml,%3Csv
    aria-labelledby from the group instead of `for`. Styled identically so the card reads the same. */
 .field > .lbl { display: block; font-size: var(--fs-2xs); font-weight: 600; color: var(--txt-2); margin-bottom: var(--sp-3); text-transform: uppercase; letter-spacing: .5px; }
 .field label { display: block; font-size: var(--fs-2xs); font-weight: 600; color: var(--txt-2); margin-bottom: var(--sp-3); text-transform: uppercase; letter-spacing: .5px; }
+/* ---------- The New job form's "Options" fold ----------
+ * Garment and the shipping address are optional and usually filled in last, so they sit behind one
+ * toggle instead of pushing Cancel/Create job off the screen on every visit. The chevron is the
+ * app's single summary.fold-sum marker; only the row's own look is set here. */
+.job-more { margin: 0 0 var(--sp-5); border: 1px solid var(--line); border-radius: var(--r-md); background: var(--panel-2); }
+.job-more-sum { padding: var(--sp-4) var(--sp-5); font-size: var(--fs-2xs); font-weight: 600; color: var(--txt-2); text-transform: uppercase; letter-spacing: .5px; }
+.job-more-sum:hover { color: var(--txt); }
+.job-more-what { font-weight: 500; text-transform: none; letter-spacing: 0; color: var(--txt-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.job-more-body { padding: var(--sp-5) var(--sp-5) 0; border-top: 1px solid var(--line); }
+
 /* ---------- Today / Tomorrow / Day after, under a date field ----------
  * A native date picker offers "Today" and stops. On a shop floor the commoner answer is tomorrow,
  * so each due-date box carries three one-press chips under it: the word, the weekday and the day

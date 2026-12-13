@@ -556,9 +556,9 @@ export async function jobForm(job, after, opts) {
           <input type="hidden" name="contact_id" value="${job?.contact_id ?? pre?.id ?? ''}">
           <div class="cac-list" id="cac-list" role="listbox" hidden></div>
         </div>
-        <div id="cac-hint" class="dim" style="font-size:11.5px;margin-top:5px">${job
+        <span id="cac-hint" class="sr-only">${job
           ? 'The customer is fixed once a job exists.'
-          : 'Suggestions appear as you type. Not in the list? Create them — the job comes back with them already chosen.'}</div></div>
+          : 'Type to search customers. The last suggestion creates a new one and returns to this job.'}</span></div>
       <div class="field"><label>Job title *</label><input class="input" name="title" value="${esc(job?.title || draft?.title || '')}" placeholder="200 tees — 2 color front"></div>
       <div class="field"><label for="job-deco">Decoration</label>
         <select class="input" name="decoration" id="job-deco">
@@ -574,42 +574,62 @@ export async function jobForm(job, after, opts) {
           </select></div>
         <div class="field"><label for="job-deco-qty">Quantity</label>
           <input class="input" id="job-deco-qty" name="decoration_qty" type="number" min="0" step="1" inputmode="numeric"
-                 value="${Number(lines[0]?.qty) > 0 ? Math.round(Number(lines[0].qty)) : ''}" placeholder="e.g. 300">
-          <div class="dim" style="font-size:11px;margin-top:4px">Pieces getting this decoration.</div></div>
+                 value="${Number(lines[0]?.qty) > 0 ? Math.round(Number(lines[0].qty)) : ''}" placeholder="e.g. 300" aria-label="Quantity — pieces getting this decoration"></div>
       </div>
       <div class="field" id="job-more-decorations">
         <span class="lbl">More decorations on this job</span>
         <div id="job-deco-extra">${extraLines.map((l, n) => extraDecoRow(decorations, l, n + 1)).join('')}</div>
         <div class="row" style="gap:8px;margin-top:8px">
           <button type="button" class="btn ghost sm" id="job-deco-add">＋ Add decoration</button>
-          <span class="dim" style="font-size:11.5px">Each line is its own quote: decoration, subtype, size and how many pieces get it.</span>
         </div>
         <input type="hidden" name="decorations" id="job-decos-json" value="${esc(extraDecorations([lines[0], ...extraLines]))}">
       </div>
       <div class="grid2">
         <div class="field"><label for="job-due">Due date</label><input class="input" id="job-due" name="due_date" type="date" value="${esc(job?.due_date || draft?.due_date || '')}">${quickDates('job-due', job?.due_date || draft?.due_date || '')}</div>
         <div class="field"><label for="job-assigned">Assigned to</label>${namesOnOffer
-          ? `<select class="input" id="job-assigned" name="assigned_to">${assigneeOptions(members, job?.assigned_to || '', knownNames)}</select>
+          ? `<select class="input" id="job-assigned" name="assigned_to" aria-describedby="job-assigned-hint">${assigneeOptions(members, job?.assigned_to || '', knownNames)}</select>
              <input class="input" id="job-assigned-new" maxlength="80" placeholder="Their name" hidden style="margin-top:6px" aria-label="New employee name">
-             <div class="dim" style="font-size:11px;margin-top:4px">Who on the floor picks this up. They see it highlighted on the board, and “My jobs” shows it alone.${members.length ? '' : ' <a href="#/settings">Add logins in Settings</a> so each person can sign in and see only their own.'}</div>`
+             <span id="job-assigned-hint" class="sr-only">Who on the floor picks this up. They see it highlighted on the board, and “My jobs” shows it alone.${members.length ? '' : ' Add logins in Settings so each person can sign in and see only their own.'}</span>`
           // A shop that has never assigned anything and has no logins: one person, no list. A select
           // with a single option is worse than the plain field this has always been.
           : `<input class="input" id="job-assigned" name="assigned_to" maxlength="80" value="${esc(job?.assigned_to || '')}" placeholder="Press 1 / Marco">
-             <div class="dim" style="font-size:11px;margin-top:4px">Nobody has been assigned yet, so this is a free-text name. <a href="#/settings">Add your team in Settings</a> and it becomes a list.</div>`}</div>
+             <span id="job-assigned-hint" class="sr-only">Nobody has been assigned yet, so this is a free-text name. Add your team in Settings and it becomes a list.</span>`}</div>
       </div>
       <div class="field"><label>Notes</label><textarea class="input" name="notes" placeholder="Ink colors, placement, packing…">${esc(job?.notes || '')}</textarea></div>
       <label class="row" style="gap:7px;cursor:pointer;margin-bottom:var(--sp-5)"><input type="checkbox" name="rush" ${job?.rush ? 'checked' : ''}> <span style="font-size:13px">Rush job</span></label>
-      <div class="field"><label>Garment</label>
-        <input class="input" name="garment" list="garment-styles" value="${esc(job?.garment || draft?.garment || '')}"
-               placeholder="Gildan 5000 Heavy Cotton Tee — Black">
-        <datalist id="garment-styles">${garments.map((g) => `<option value="${esc([g.brand, g.style, g.name].filter(Boolean).join(' '))}">`).join('')}</datalist>
-        <div class="dim" style="font-size:11.5px;margin-top:4px">What the purchase order buys. Keep the style number first.</div></div>
-      <div class="field"><label for="job-shipping-address">Shipping address</label><textarea class="input" id="job-shipping-address" name="shipping_address" rows="4" maxlength="600">${esc(job?.shipping_address || '')}</textarea>
-        <div class="dim" style="font-size:12px;margin-top:4px">Up to 8 lines. Prints on the packing slip. Saved for this job; invoice addresses are edited separately.</div></div>`,
+      <details class="job-more" id="job-more">
+        <summary class="fold-sum job-more-sum">Options<span class="job-more-what" id="job-more-what"></span></summary>
+        <div class="job-more-body">
+          <div class="field"><label for="job-garment">Garment</label>
+            <input class="input" id="job-garment" name="garment" list="garment-styles" value="${esc(job?.garment || draft?.garment || '')}"
+                   placeholder="Gildan 5000 Heavy Cotton Tee — Black">
+            <datalist id="garment-styles">${garments.map((g) => `<option value="${esc([g.brand, g.style, g.name].filter(Boolean).join(' '))}">`).join('')}</datalist></div>
+          <div class="field" style="margin-bottom:0"><label for="job-shipping-address">Shipping address</label><textarea class="input" id="job-shipping-address" name="shipping_address" rows="4" maxlength="600">${esc(job?.shipping_address || '')}</textarea></div>
+        </div>
+      </details>`,
     footer: `<button class="btn ghost" data-close>Cancel</button><button class="btn" id="save">${job ? 'Save' : 'Create job'}</button>`,
     onMount: (bg) => {
       // "+ Someone else…" is not a value — it turns the field back into the free text it has always
       // been for one name, and that typed name is what gets saved.
+      /* Garment and the shipping address are optional and usually typed last, so they live behind
+       * one "Options" toggle rather than taking six centimetres of every visit to the form. The
+       * toggle says what is already in there, so a job with a garment on it does not hide the fact
+       * behind a closed chevron; and it opens by itself when either field has something saved, so an
+       * edit never silently looks like the job has no garment. */
+      const more = $('#job-more', bg)
+      if (more) {
+        const gIn = $('#job-garment', bg), sIn = $('#job-shipping-address', bg)
+        const what = $('#job-more-what', bg)
+        const syncMore = () => {
+          const g = gIn?.value.trim() || '', sh = sIn?.value.trim() || ''
+          if (what) what.textContent = g && sh ? ` · ${g} · address` : g ? ` · ${g}` : sh ? ' · address' : ''
+          if (g || sh) more.open = true
+        }
+        if (job || gIn?.value.trim() || sIn?.value.trim()) more.open = true
+        gIn?.addEventListener('input', syncMore)
+        sIn?.addEventListener('input', syncMore)
+        syncMore()
+      }
       const pick = $('#job-assigned', bg), addNew = $('#job-assigned-new', bg)
       if (pick && addNew) {
         const sync = () => {

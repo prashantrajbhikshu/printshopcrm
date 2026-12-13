@@ -16376,7 +16376,7 @@ section('the employee\'s own jobs: marked in words, remembered, and pickable fro
     }
     // The job form's list is a dropdown as soon as there is anyone to pick, and it never silently
     // drops a name that is already stored on the job.
-    assert.match(board, /<select class="input" id="job-assigned" name="assigned_to">/, 'the form has a real <select>')
+    assert.match(board, /<select class="input" id="job-assigned" name="assigned_to"[^>]*>/, 'the form has a real <select>')
     // Everything the form needs is in ONE Promise.all. /api/products used to be a third await after
     // the pair resolved — a second network wait in series on the path to every "New job".
     assert.match(board, /const \[\{ contacts \}, staff, \{ garments = \[\] \}, \{ decorations = \[\] \}\] = await Promise\.all\(/, 'the form fetches once, in parallel')

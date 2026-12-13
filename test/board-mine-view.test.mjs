@@ -243,7 +243,9 @@ test('the job form offers the shop\'s employees in a dropdown, not a blank text 
   let mounted = null
   f.ctx.modal = (opts) => { mounted = opts }
   await f.ctx.__form(null, () => {})
-  assert.match(mounted.body, /<select class="input" id="job-assigned" name="assigned_to">/)
+  // Matched on the attributes that matter, not the exact tag: the select also carries an
+  // aria-describedby now that the visible help sentence was removed from the form.
+  assert.match(mounted.body, /<select class="input" id="job-assigned" name="assigned_to"[^>]*>/)
   assert.match(mounted.body, /<option value="Marco">Marco<\/option>/)
   assert.match(mounted.body, /<option value="Priya Shah">Priya Shah<\/option>/)
   assert.match(mounted.body, /<option value="">Unassigned<\/option>/)
