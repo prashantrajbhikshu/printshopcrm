@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { JSDOM } from 'jsdom'
+import { readFileSync } from 'node:fs'
 
 // board.js touches the DOM at import time (theme tokens, hotkeys), so give it a document before
 // importing it. Same shim the other view tests use.
@@ -109,4 +110,28 @@ test('a job with no per-decoration count means the whole run', () => {
   assert.equal(decorationSummary(old)[0].qty, 0)
   // 0/negative/NaN never become a piece count on the way out.
   assert.equal(JSON.parse(extraDecorations([{ decoration: 'A' }, { decoration: 'B', qty: -5 }]))[0].qty, 0)
+})
+
+test('the jobs list names every decoration, not just the first', async () => {
+  // jobs.js builds its Title second line from a plain row, so run the shipped helpers the way the
+  // list does. The regression: a two-decoration job was listed as if it ran one, because the list
+  // fell back to j.decoration alone.
+  const jobsSrc = readFileSync(new URL('../public/js/views/jobs.js', import.meta.url), 'utf8')
+  // From the helper through the single line that defines `sub`, and no further.
+  const start = jobsSrc.indexOf('const decorationText')
+  const end = jobsSrc.indexOf('\n', jobsSrc.indexOf('const sub = (j)')) + 1
+  const helper = jobsSrc.slice(start, end)
+  const fn = new Function(`${helper}; return { decorationText, sub }`)()
+  const row = {
+    decoration: 'Screen Print', decoration_subtype: 'Front print', decoration_qty: 300,
+    decorations: JSON.stringify([{ decoration: 'Embroidery', subtype: 'Left chest logo', qty: 60 }]),
+    garment: 'Gildan 5000',
+  }
+  assert.equal(fn.decorationText(row), 'Screen Print · Front print (300), Embroidery · Left chest logo (60)')
+  assert.match(fn.sub(row), /Embroidery/, 'the garment still follows the decorations')
+  // A one-decoration job reads exactly as before, and a legacy row without the JSON does not throw.
+  assert.equal(fn.decorationText({ decoration: 'Embroidery' }), 'Embroidery')
+  assert.equal(fn.decorationText({ decoration: 'Embroidery', decorations: 'not json' }), 'Embroidery')
+  // A stale writer repeating line 1 inside the JSON must not list it twice.
+  assert.equal(fn.decorationText({ decoration: 'Embroidery', decorations: JSON.stringify([{ decoration: 'Embroidery', subtype: '' }]) }), 'Embroidery')
 })

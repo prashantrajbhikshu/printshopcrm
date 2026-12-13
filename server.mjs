@@ -4095,7 +4095,10 @@ app.get('/api/jobs', wrap((req, res) => {
   const paged = req.query.limit !== undefined || req.query.offset !== undefined
   const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 20))
   const offset = Math.max(0, Number(req.query.offset) || 0)
-  const rows = all(`SELECT j.id, j.job_number, j.title, j.status, j.stage, j.decoration, j.garment,
+  // The list's second line names every decoration the job runs, with its subtype and pieces, so
+  // these three columns travel with it. They were missing, and the list fell back to naming only
+  // j.decoration — a two-decoration job looked like a one-decoration job there.
+  const rows = all(`SELECT j.id, j.job_number, j.title, j.status, j.stage, j.decoration, j.decoration_subtype, j.decoration_qty, j.decorations, j.garment,
       j.assigned_to, j.rush, j.due_date, j.created_at, j.updated_at,
       c.name AS contact_name, c.company,
       i.id AS invoice_id, i.invoice_number, i.due_date AS invoice_due_date,

@@ -25,8 +25,29 @@ let tab = 'complete'
  * are left without counting anything here. */
 const PAGE_SIZE = 20
 
-/** The second line of the Title cell: what the job was decorated and printed on. */
-const sub = (j) => [j.decoration, j.garment].filter(Boolean).join(' · ')
+/**
+ * The second line of the Title cell: what the job was decorated and printed on.
+ *
+ * Every decoration the job carries, not just the first — "Screen Print · Front print (300),
+ * Embroidery · Left chest logo (60) · Gildan 5000". A job that runs two decorations was listed as
+ * if it ran one, so the list could not be used to see what work was actually on the floor.
+ * `decorations` is the JSON column; a job without it (or stored before it existed) reads exactly
+ * as it always did.
+ */
+const decorationText = (j) => {
+  const lines = []
+  if (j?.decoration) lines.push({ decoration: String(j.decoration), subtype: String(j.decoration_subtype || ''), qty: Number(j.decoration_qty) > 0 ? Number(j.decoration_qty) : 0 })
+  let extra = []
+  try { extra = typeof j?.decorations === 'string' ? JSON.parse(j.decorations || '[]') : (j?.decorations || []) } catch { extra = [] }
+  for (const d of Array.isArray(extra) ? extra : []) {
+    if (!d?.decoration) continue
+    // The first line may also be repeated inside the JSON by a stale writer; show it once.
+    if (lines.some((l) => l.decoration === d.decoration && l.subtype === String(d.subtype || ''))) continue
+    lines.push({ decoration: String(d.decoration), subtype: String(d.subtype || ''), qty: Number(d.qty) > 0 ? Number(d.qty) : 0 })
+  }
+  return lines.map((l) => `${l.decoration}${l.subtype ? ` · ${l.subtype}` : ''}${l.qty ? ` (${l.qty})` : ''}`).join(', ')
+}
+const sub = (j) => [decorationText(j), j.garment].filter(Boolean).join(' · ')
 
 /* Responsive strategy, in one place.
  *
