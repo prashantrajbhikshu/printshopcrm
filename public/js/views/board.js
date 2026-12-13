@@ -1128,8 +1128,21 @@ export async function jobDetailView(id) {
           <div class="sp"></div>
           ${j.rush ? '<span class="pill red">RUSH</span>' : ''}
         </div>
-        <div class="field" style="margin:0"><label>Stage</label>
-          <select class="input" id="stage">${STAGES.map(([k, l]) => `<option value="${k}" ${j.stage === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+        ${/* Stage and the finish button are the same decision asked two ways — step it along, or end
+              it — so they share a row: the select at 70% of it, the button at 25%, the gap between
+              them making up the rest. A complete job puts its state and the Reopen there instead.
+              The select still goes through PATCH /api/jobs/:id/stage like everything else, so the
+              status flip, ship date, timeline row and job.stage automation stay in one place. */ ''}
+        <div class="stage-row">
+          <div class="field" style="margin:0;min-width:0"><label for="stage">Stage</label>
+            <select class="input" id="stage">${STAGES.map(([k, l]) => `<option value="${k}" ${j.stage === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+          ${j.stage === 'complete'
+            ? `<div class="stage-row-done">
+                <span class="bar-done">${icon('check', 'ico ico-inline')} Complete${
+                  j.ship_date ? `<span class="bar-done-date"> · ${esc(fmtDate(j.ship_date))}</span>` : ''}</span>
+                <button class="btn ghost" type="button" id="job-reopen">Reopen</button></div>`
+            : `<button class="btn" type="button" id="job-complete">Mark as complete</button>`}
+        </div>
         ${sched}
       </div></div>
 
@@ -1488,6 +1501,42 @@ export async function jobDetailView(id) {
     if (!ask) return move()
     e.target.value = j.stage // nothing has moved until they answer
     confirmModal(ask[0], ask[1], move, ask[2])
+  }
+  /* Mark as complete / Reopen, from the page bar.
+   *
+   * One press, straight through — no confirmation and no pre-flight fetch. Both go through the
+   * same PATCH /api/jobs/:id/stage the Stage select uses, so the status flip, the ship-date stamp,
+   * the timeline row and the job.stage automation stay in the one place that owns them. The
+   * server's guards are unchanged and still decide: a job with pending production tasks or no
+   * technical release is refused there, and that refusal is shown as the server worded it. */
+  const completeBtn = $('#job-complete')
+  if (completeBtn) completeBtn.onclick = async () => {
+    completeBtn.disabled = true
+    completeBtn.textContent = 'Completing…'
+    try {
+      await api.patch(`/api/jobs/${id}/stage`, { stage: 'complete' })
+      toast(`${j.job_number} marked complete`)
+      jobDetailView(id)
+    } catch (err) {
+      // Never leave a dead "Completing…": say what the guard said and put the button back.
+      toast(err.message, true)
+      completeBtn.disabled = false
+      completeBtn.textContent = 'Mark as complete'
+    }
+  }
+  const reopen = $('#job-reopen')
+  if (reopen) reopen.onclick = async () => {
+    reopen.disabled = true
+    reopen.textContent = 'Reopening…'
+    try {
+      await api.patch(`/api/jobs/${id}/stage`, { stage: 'production' })
+      toast(`${j.job_number} reopened`)
+      jobDetailView(id)
+    } catch (err) {
+      toast(err.message, true)
+      reopen.disabled = false
+      reopen.textContent = 'Reopen'
+    }
   }
   $('#edit').onclick = () => jobForm(j, () => jobDetailView(id))
 

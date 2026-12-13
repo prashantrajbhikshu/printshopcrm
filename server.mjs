@@ -36,7 +36,7 @@ import { verifyTwilio, ingestSms, phoneKey } from './lib/inbound-sms.mjs'
 import multer from 'multer'
 import crypto from 'node:crypto'
 import { mkdirSync, existsSync, readFileSync, statSync, unlinkSync } from 'node:fs'
-import { join, dirname, extname, basename } from 'node:path'
+import { join, dirname, extname, basename, normalize, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { gzip } from 'node:zlib'
 import {
@@ -11142,6 +11142,101 @@ app.get('/docs-api.html', (_req, res) => {
 const SHADOWED_BY_A_ROUTE = /^\/(uploads(\/|$)|index\.html$|auth\.html$|docs-api\.html$)/i
 app.use((req, res, next) => (SHADOWED_BY_A_ROUTE.test(req.path) ? res.status(404).end() : next()))
 
+/**
+ * The same question, per module.
+ *
+ * app.js and the stylesheets carry one ?v= stamp hashed from the whole shell, but the sixty-odd
+ * ES modules app.js statically imports were requested by bare path — and the static handler below
+ * only treats a stamped URL as immutable. That left exactly one hole, and it is the one that bit:
+ * the shell could be current while /js/views/board.js came out of the browser's cache from the
+ * previous release. A view that merely looked old, with no way for the person looking at it to tell
+ * a stale module from a change nobody made.
+ *
+ * Unlike the shell stamp this one is per file, so editing one view invalidates one view and the
+ * other sixty stay cached. No build hashing and no second copy of the tree: the bytes are
+ * content-addressed at request time and never rewritten on disk. Only the bare-path form is
+ * touched — importer-relative './x.js' and '../shared/y.js' resolve through the URL that imported
+ * them, and rewriting a string literal that merely mentions a path would be a way to break code
+ * that has nothing to do with caching.
+ */
+const MODULE_QUERY = /(["'`])((?:\.{1,2}\/|\/)[A-Za-z0-9._/-]+\.(?:js|mjs|css))\1/g
+const moduleStamps = new Map()
+/** The files index.html stamps with ?v=__ASSET_V__ — the only ones the shell stamp can vouch for. */
+let shellStamped = new Set(), shellStampedAt = 0
+const shellStampedFiles = () => {
+  const t = Date.now()
+  if (shellStampedAt && t - shellStampedAt < 1000) return shellStamped
+  try {
+    const shell = readFileSync(join(PUBLIC, 'index.html'), 'utf8')
+    shellStamped = new Set([...shell.matchAll(/["']\/([^"'?]+)\?v=__ASSET_V__/g)].map((m) => m[1]))
+  } catch { shellStamped = new Set() }
+  shellStampedAt = t
+  return shellStamped
+}
+/** The file a specifier names, resolved against the module doing the importing. Null if outside
+ *  /js and /css — a stray '../..' or an absolute URL is not ours to stamp. */
+const modulePath = (spec, fromRel) => {
+  const rel = spec.startsWith('/') ? spec.slice(1) : normalize(join(dirname(fromRel), spec)).split(sep).join('/')
+  return /^(js|css)\//.test(rel) && !rel.includes('..') ? rel : null
+}
+const moduleStamp = (rel) => {
+  const t = Date.now()
+  const hit = moduleStamps.get(rel)
+  if (hit && t - hit.at < 1000) return hit.v
+  let v
+  try { v = crypto.createHash('sha1').update(readFileSync(join(PUBLIC, rel))).digest('hex').slice(0, 10) }
+  catch { v = '1' }
+  moduleStamps.set(rel, { v, at: t })
+  return v
+}
+const stampModuleUrls = (body, fromRel) => body.replace(MODULE_QUERY, (m, q, spec) => {
+  if (spec.includes('?')) return m
+  const rel = modulePath(spec, fromRel)
+  return rel ? `${q}${spec}?v=${moduleStamp(rel)}${q}` : m
+})
+
+/**
+ * Ship JS and CSS with their imports stamped. Text in, text out, at the same URL.
+ *
+ * Every module that is served here gets its own `from './x.js?v=<hash>'` rewritten to the hash of
+ * what it actually is, so a browser can keep sixty of them cached without ever being able to run a
+ * stale one. `.pop` is the path express would have resolved, so nothing can be smuggled in that
+ * express.static would have refused: the shadow-spelling guard above has already run, the uploads
+ * tree is served by its own handler, and only /js and /css are considered at all.
+ */
+app.use((req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return next()
+  if (!/^\/(js|css)\/[\w./-]+\.(js|mjs|css)$/.test(req.path)) return next()
+  let body
+  try { body = readFileSync(join(PUBLIC, req.path)) } catch { return next() }   // let static 404 it
+  /* Always rewritten, whatever version was asked for.
+   *
+   * The first cut of this only rewrote a body whose ?v= matched the file's OWN hash, and skipped
+   * everything else — which silently exempted the one request that matters. index.html loads
+   * app.js with the SHELL stamp (a different hash, over app.css and app.js together), so app.js
+   * never matched, was never rewritten, and its imports stayed bare. The chain was inert at its
+   * first link. Rewriting is harmless for any version: the bytes on disk are the same file either
+   * way, and the imports are resolved against it on the way out.
+   *
+   * Cacheability is a separate question, and that one does depend on the stamp: only a URL naming
+   * this file's own hash can be kept for a year, because only that URL promises these exact bytes
+   * for good. Anything else revalidates — including the shell stamp, which is fine: app.js is
+   * small, and the modules it names are the ones that actually gain from the year-long cache.
+   */
+  const rel = req.path.slice(1)
+  /* Two stamps can legitimately name these bytes: the module's own hash, and the shell stamp for
+   * the handful of files index.html itself stamps (app.css, app.js and the other stylesheets). The
+   * second is the contract this server has always had — the shell's stamp changes whenever any of
+   * those files changes, so a URL carrying it names exact bytes too. A view module is never in
+   * that set: it is imported with its own hash, and honouring the shell stamp for it would let a
+   * stale view ride a current shell. */
+  const exact = req.query.v === moduleStamp(rel) || (req.query.v === assetVersion() && shellStampedFiles().has(rel))
+  const out = Buffer.from(stampModuleUrls(body.toString('utf8'), req.path.slice(1)))
+  res.setHeader('Content-Type', req.path.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8')
+  res.setHeader('Cache-Control', exact ? 'public, max-age=31536000, immutable' : 'no-cache')
+  res.end(out)
+})
+
 app.use(express.static(PUBLIC, {
   index: false,
   setHeaders: (res, p) => {
@@ -11175,11 +11270,20 @@ app.use(express.static(PUBLIC, {
  * of serving a stale cached copy (the "unstyled page" failure). It used to be the newest mtime of
  * app.css and app.js alone, which was fine while those URLs were revalidated on every load; now
  * that a stamped URL is cached as immutable, a change to calendar.css that left app.css alone
- * would have been stale for a year. Computed once per process; a manual edit + restart re-reads it.
+ * would have been stale for a year.
+ *
+ * Re-read at most once a second rather than once per process. It used to be computed on first
+ * request and held for the life of the process, which is wrong for the one situation this stamp
+ * exists to survive: the server is usually already running when someone edits a stylesheet or a
+ * view, and it then went on advertising the OLD stamp — a URL its own static handler serves as
+ * `immutable, max-age=31536000`. The stale copy was cached for a year under a name that promised
+ * it was current, and no amount of reloading could dislodge it. A one-second window keeps the
+ * filesystem reads off the hot path while a running server still notices an edit.
  */
-let ASSET_VERSION = null
+let ASSET_VERSION = null, ASSET_VERSION_AT = 0
 const assetVersion = () => {
-  if (ASSET_VERSION) return ASSET_VERSION
+  const t = Date.now()
+  if (ASSET_VERSION && t - ASSET_VERSION_AT < 1000) return ASSET_VERSION
   try {
     const shell = readFileSync(join(PUBLIC, 'index.html'), 'utf8')
     const files = [...new Set([...shell.matchAll(/["']\/([^"'?]+)\?v=__ASSET_V__/g)].map((m) => m[1]))].sort()
@@ -11187,6 +11291,7 @@ const assetVersion = () => {
     for (const f of files) { h.update(f); try { h.update(readFileSync(join(PUBLIC, f))) } catch { h.update('missing') } }
     ASSET_VERSION = h.digest('hex').slice(0, 12)
   } catch { ASSET_VERSION = '1' }
+  ASSET_VERSION_AT = t
   return ASSET_VERSION
 }
 // Edition: the same codebase ships as 'pro' (full) or 'lite' (a stripped, separately-branded
