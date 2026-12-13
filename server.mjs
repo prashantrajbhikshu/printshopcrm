@@ -4099,7 +4099,7 @@ app.get('/api/jobs', wrap((req, res) => {
   // these three columns travel with it. They were missing, and the list fell back to naming only
   // j.decoration — a two-decoration job looked like a one-decoration job there.
   const rows = all(`SELECT j.id, j.job_number, j.title, j.status, j.stage, j.decoration, j.decoration_subtype, j.decoration_qty, j.decorations, j.garment,
-      j.assigned_to, j.rush, j.due_date, j.created_at, j.updated_at,
+      j.quantities, j.assigned_to, j.rush, j.due_date, j.created_at, j.updated_at,
       c.name AS contact_name, c.company,
       i.id AS invoice_id, i.invoice_number, i.due_date AS invoice_due_date,
       i.amount_due, i.amount_paid,

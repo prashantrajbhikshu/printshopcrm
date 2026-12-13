@@ -1,5 +1,5 @@
 import { api, store, session, $, $$, el, esc, icon, money, fmtDate, relTime, pill, setPage, empty, toast, undoable, go, on, modal, closeModal, confirmModal, promptModal, formData, dueClass, dueLabel, daysOut, initials, onceClick, routeToken, routeIsCurrent, shopSymbol, quickDates } from '../core.js'
-import { SIZES, sizeSummary, sizeKeys } from '../shared/pricing.js'
+import { SIZES, sizeSummary, sizeKeys, sizeTotal } from '../shared/pricing.js'
 import { contactForm } from './contacts.js'
 import { mountArtProduction } from '../art-production.js'
 
@@ -541,6 +541,32 @@ export async function jobForm(job, after, opts) {
   // first decoration in the same place it has always been and the extras underneath it.
   const lines = decorationLines(job || draft || {})
   const extraLines = lines.slice(1)
+  /* The size grid.
+   *
+   * A job with no per-size counts is not a smaller job, it is an unplanned one: jobPieces() reads
+   * jobs.sizes, so with no grid the job books zero press minutes in Capacity, prints a blank size
+   * table on the work ticket and orders no blanks on the purchase order. Until now the only ways
+   * into jobs.sizes were converting an estimate and the per-garment split editor — and the split
+   * editor opens only from a 409 that the (since removed) free-text Quantities box used to
+   * provoke. A job typed straight onto the board therefore had no route to a size breakdown at all.
+   *
+   * The grid lives behind "Options" with the garment and the address, because most walk-ins know
+   * their counts and the rest do not. It posts through the `quantities` text ("24 S / 36 M") that
+   * POST and PUT already parse into a real grid — the same tested path an estimate conversion
+   * uses — so nothing about storage changes.
+   */
+  const storedGrid = (() => {
+    const raw = job?.sizes
+    if (raw && typeof raw === 'object') return raw
+    try { const g = JSON.parse(String(raw || '{}')); return g && typeof g === 'object' ? g : {} } catch { return {} }
+  })()
+  // The everyday columns, plus any size this job already carries so an edit can never hide a count
+  // it was asked to keep (a 6XL or a tall the shop quoted once).
+  const everyday = ['S', 'M', 'L', 'XL', '2XL', '3XL']
+  const carried = Object.keys(storedGrid).filter((k) => Number(storedGrid[k]) > 0)
+  const moreSizes = SIZES.filter((sz) => !everyday.includes(sz))
+  const grid = Object.fromEntries(Object.entries(storedGrid).map(([k, v]) => [k, Number(v) || 0]))
+  const sizeGrid = [...everyday, ...carried.filter((k) => !everyday.includes(k))]
   // The garment is what the purchase order buys. A job typed onto the board had no field for it
   // anywhere in the product, so its PO came back with no SKU and no cost and could never be
   // submitted. The datalist is the shop's own catalogue, and the style number has to stay ahead
@@ -600,6 +626,17 @@ export async function jobForm(job, after, opts) {
       <details class="job-more" id="job-more">
         <summary class="fold-sum job-more-sum">Options<span class="job-more-what" id="job-more-what"></span></summary>
         <div class="job-more-body">
+          <div class="field">
+            <span class="lbl">Sizes <span class="dim" style="font-weight:400;text-transform:none;letter-spacing:0">— how many of each</span></span>
+            <div class="job-sizes" id="job-sizes" role="group" aria-label="Pieces per size">
+              ${sizeGrid.map((sz) => `<label class="job-size" title="${esc(sz)}">
+                <span>${esc(sz)}</span>
+                <input class="input" type="number" min="0" step="1" inputmode="numeric" data-job-size="${esc(sz)}"
+                       value="${grid[sz] > 0 ? grid[sz] : ''}" aria-label="Pieces in size ${esc(sz)}"></label>`).join('')}
+            </div>
+            <div class="job-sizes-foot"><span class="dim" id="job-sizes-total"></span>
+              <button type="button" class="linkbtn" id="job-sizes-more" aria-expanded="false">More sizes</button></div>
+          </div>
           <div class="field"><label for="job-garment">Garment</label>
             <input class="input" id="job-garment" name="garment" list="garment-styles" value="${esc(job?.garment || draft?.garment || '')}"
                    placeholder="Gildan 5000 Heavy Cotton Tee — Black">
@@ -616,18 +653,63 @@ export async function jobForm(job, after, opts) {
        * toggle says what is already in there, so a job with a garment on it does not hide the fact
        * behind a closed chevron; and it opens by itself when either field has something saved, so an
        * edit never silently looks like the job has no garment. */
+      /* The size grid: what the shop typed, read the one way both the fold summary and the save
+       * need it. Keys are the SIZE_KEY vocabulary the server validates ('2XL', 'OSFA'), and a size
+       * left blank or at 0 is simply not on the job. */
+      const sizesRead = () => Object.fromEntries(
+        $$('[data-job-size]', bg)
+          .map((inp) => [String(inp.dataset.jobSize).toUpperCase(), Math.trunc(Number(inp.value) || 0)])
+          .filter(([, n]) => n > 0))
+      const sizesTotal = () => sizeTotal(sizesRead())
+      const sizeText = () => sizeSummary(sizesRead())
       const more = $('#job-more', bg)
+      const paintSizes = () => {
+        const t = $('#job-sizes-total', bg)
+        if (!t) return
+        const n = sizesTotal(), kinds = Object.keys(sizesRead()).length
+        // Never "0 pieces": an empty grid is "not said yet", not an order for nothing.
+        t.textContent = n > 0 ? `${n} pieces across ${kinds} size${kinds === 1 ? '' : 's'}` : 'No sizes set — the job books no press time until they are.'
+      }
       if (more) {
         const gIn = $('#job-garment', bg), sIn = $('#job-shipping-address', bg)
         const what = $('#job-more-what', bg)
         const syncMore = () => {
-          const g = gIn?.value.trim() || '', sh = sIn?.value.trim() || ''
-          if (what) what.textContent = g && sh ? ` · ${g} · address` : g ? ` · ${g}` : sh ? ' · address' : ''
-          if (g || sh) more.open = true
+          const g = gIn?.value.trim() || '', sh = sIn?.value.trim() || '', n = sizesTotal()
+          const bits = [n > 0 ? `${n} pcs` : '', g, sh ? 'address' : ''].filter(Boolean)
+          if (what) what.textContent = bits.length ? ` · ${bits.join(' · ')}` : ''
+          if (g || sh || n > 0) more.open = true
         }
-        if (job || gIn?.value.trim() || sIn?.value.trim()) more.open = true
+        if (job || gIn?.value.trim() || sIn?.value.trim() || sizesTotal() > 0) more.open = true
         gIn?.addEventListener('input', syncMore)
         sIn?.addEventListener('input', syncMore)
+        // A grid the shop is filling in is worth watching open: typing a count opens the fold it is
+        // in rather than silently recording a number nobody saw.
+        for (const inp of $$('[data-job-size]', bg)) {
+          inp.addEventListener('input', () => { paintSizes(); syncMore() })
+        }
+        // Every size the sheet knows, behind one press. Added rows are the same markup, so the
+        // submit handler's read needs no special case — it re-reads the DOM on save.
+        const addMore = $('#job-sizes-more', bg)
+        addMore?.addEventListener('click', () => {
+          const box = $('#job-sizes', bg)
+          const have = new Set($$('[data-job-size]', bg).map((i) => String(i.dataset.jobSize).toUpperCase()))
+          const next = moreSizes.filter((sz) => !have.has(sz))
+          if (!next.length) { addMore.disabled = true; addMore.textContent = 'Every size is shown'; return }
+          box.insertAdjacentHTML('beforeend', next.map((sz) => `<label class="job-size" title="${esc(sz)}">
+            <span>${esc(sz)}</span>
+            <input class="input" type="number" min="0" step="1" inputmode="numeric" data-job-size="${esc(sz)}"
+                   value="${grid[sz] > 0 ? grid[sz] : ''}" aria-label="Pieces in size ${esc(sz)}"></label>`).join(''))
+          for (const inp of $$('[data-job-size]', bg)) {
+            if (inp.dataset.wired) continue
+            inp.dataset.wired = '1'
+            inp.addEventListener('input', () => { paintSizes(); syncMore() })
+          }
+          addMore.disabled = true
+          addMore.textContent = 'Every size is shown'
+          paintSizes(); syncMore()
+        })
+        for (const inp of $$('[data-job-size]', bg)) inp.dataset.wired = '1'
+        paintSizes()
         syncMore()
       }
       const pick = $('#job-assigned', bg), addNew = $('#job-assigned-new', bg)
@@ -844,18 +926,22 @@ export async function jobForm(job, after, opts) {
         if (!d.assigned_to) delete d.assigned_to
         if (!job && !d.contact_id) return toast(contacts.length ? 'Choose a customer for this job first' : 'Add a customer first', true)
         if (job) d.contact_id = job.contact_id
-        /* The one Quantities box is gone: each decoration line is its own quote, with its own
-         * quantity. The job still needs a single piece total for its size grid, the board's counts
-         * and the work ticket, so it is summed from the lines — the largest line is the garment
-         * count, because two decorations on one shirt are 300 shirts, not 360.
+        /* What the job is made of, in the one text field POST and PUT parse into a real size grid.
          *
-         * An edit that does not touch the decorations keeps whatever `quantities` the job already
-         * had: blanking it would erase a count this form never showed the shop. */
+         * A grid the shop filled in wins: "24 S / 36 M" is the per-size data the work ticket
+         * prints, the packing slip lists and Capacity books press time from, and it is the same
+         * shape an estimate conversion writes. Failing that, the decoration quantities give the
+         * total — the LARGEST line, because two decorations on one shirt are 300 shirts, not 360.
+         *
+         * An edit that touches neither keeps whatever `quantities` the job already had: blanking it
+         * would erase a count this form never showed, and PUT re-derives from that text. */
+        const sizeTxt = sizeText()
         const lineQtys = decorationLines({
           decoration: d.decoration, decoration_subtype: d.decoration_subtype, decoration_qty: d.decoration_qty,
           decorations: d.decorations,
         }).map((l) => Number(l.qty) || 0).filter((n) => n > 0)
-        if (lineQtys.length) d.quantities = `${Math.max(...lineQtys)} pieces`
+        if (sizeTxt) d.quantities = sizeTxt
+        else if (lineQtys.length) d.quantities = `${Math.max(...lineQtys)} pieces`
         else if (job) delete d.quantities
         try {
           const saved = job ? await api.put(`/api/jobs/${job.id}`, d) : await api.post('/api/jobs', d)

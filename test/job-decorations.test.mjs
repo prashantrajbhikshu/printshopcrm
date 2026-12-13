@@ -187,8 +187,10 @@ test('the options fold stays honest about what it holds, and never hides a saved
   const src = readFileSync(new URL('../public/js/views/board.js', import.meta.url), 'utf8')
   // A closed chevron over a saved garment would read as "this job has no garment", so the summary
   // names it and the fold opens itself whenever either field already has something in it.
-  assert.match(src, /if \(job \|\| gIn\?\.value\.trim\(\) \|\| sIn\?\.value\.trim\(\)\) more\.open = true/)
-  assert.match(src, /what\.textContent = g && sh \? ` · \$\{g\} · address`/)
+  assert.match(src, /if \(job \|\| gIn\?\.value\.trim\(\) \|\| sIn\?\.value\.trim\(\) \|\| sizesTotal\(\) > 0\) more\.open = true/)
+  // The header names each thing it holds — piece total, garment, address — never a fixed sentence.
+  assert.match(src, /const bits = \[n > 0 \? `\$\{n\} pcs` : '', g, sh \? 'address' : ''\]\.filter\(Boolean\)/)
+  assert.match(src, /if \(what\) what\.textContent = bits\.length \? ` · \$\{bits\.join\(' · '\)\}` : ''/)
 })
 
 test('the job form carries no standing help text under its fields', () => {
@@ -208,4 +210,31 @@ test('the job form carries no standing help text under its fields', () => {
   assert.match(src, /<span id="cac-hint" class="sr-only">/)
   assert.match(src, /<span id="job-assigned-hint" class="sr-only">/)
   assert.match(src, /aria-describedby="job-assigned-hint"/)
+})
+
+test('a job booked on the board can carry a real size breakdown', () => {
+  const src = readFileSync(new URL('../public/js/views/board.js', import.meta.url), 'utf8')
+  // Without a grid a job books zero press minutes (jobPieces() reads jobs.sizes) and orders no
+  // blanks. The form posts "24 S / 36 M", the one shape POST/PUT already parse into a grid.
+  assert.match(src, /data-job-size="\$\{esc\(sz\)\}"/, 'each size has its own count box')
+  assert.match(src, /const sizeText = \(\) => sizeSummary\(sizesRead\(\)\)/)
+  assert.match(src, /if \(sizeTxt\) d\.quantities = sizeTxt/, 'a typed grid wins over the decoration total')
+  assert.match(src, /else if \(lineQtys\.length\) d\.quantities = `\$\{Math\.max\(\.\.\.lineQtys\)\} pieces`/,
+    'and falls back to the largest decoration line when no grid is typed')
+  // An edit shows the grid the job already has, including a size the everyday columns omit.
+  assert.match(src, /const sizeGrid = \[\.\.\.everyday, \.\.\.carried\.filter\(\(k\) => !everyday\.includes\(k\)\)\]/)
+  // Keys must be the vocabulary the server validates, so they are upper-cased on read.
+  assert.match(src, /String\(inp\.dataset\.jobSize\)\.toUpperCase\(\)/)
+  // The count never reads as an order for nothing.
+  assert.match(src, /'No sizes set — the job books no press time until they are\.'/)
+})
+
+test('the size grid lives in the same fold as the garment, not loose on the form', () => {
+  const src = readFileSync(new URL('../public/js/views/board.js', import.meta.url), 'utf8')
+  const fold = src.indexOf('<details class="job-more" id="job-more">')
+  const body = src.indexOf('<div class="job-more-body">')
+  const sizes = src.indexOf('id="job-sizes"')
+  const garment = src.indexOf('id="job-garment"')
+  const end = src.indexOf('id="job-shipping-address"')
+  assert.ok(fold < body && body < sizes && sizes < garment && garment < end, 'sizes sit first inside the fold')
 })

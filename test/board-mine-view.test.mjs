@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
 import { readFileSync } from 'node:fs'
-import { SIZES, sizeSummary, sizeKeys } from '../public/js/shared/pricing.js'
+import { SIZES, sizeSummary, sizeKeys, sizeTotal } from '../public/js/shared/pricing.js'
 import { quickDates } from '../public/js/core.js'
 
 /**
@@ -92,7 +92,7 @@ function fixture({ d: board, staff, detail, customers }) {
     onceClick: (node, _l, fn) => { if (node) { node.listeners = node.listeners || {}; node.listeners.click = fn } }, routeToken: () => 1, routeIsCurrent: () => true,
     // The real size logic, not a stub. A stub that answers [] makes every size grid look empty, so
     // a test can never tell the grid path from the fallback — which is exactly the bug being fixed.
-    SIZES, sizeSummary, sizeKeys, contactForm() {}, mountArtProduction() {},
+    SIZES, sizeSummary, sizeKeys, sizeTotal, contactForm() {}, mountArtProduction() {},
     window: { addEventListener() {}, __me: { shop_name: 'Test shop' } },
     // jobDetailView paints its cards into #view and then walks the painted markup by id
     // (document.getElementById). The Node stand-in above only records innerHTML, so this returns

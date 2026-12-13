@@ -306,6 +306,19 @@ select.input { appearance: none; background-image: url("data:image/svg+xml,%3Csv
 .job-more-sum:hover { color: var(--txt); }
 .job-more-what { font-weight: 500; text-transform: none; letter-spacing: 0; color: var(--txt-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .job-more-body { padding: var(--sp-5) var(--sp-5) 0; border-top: 1px solid var(--line); }
+/* The size grid inside it: one small box per size, six across, wrapping on a phone. Small enough
+   that "S M L XL 2XL 3XL" reads as one row of an order pad rather than six form fields. */
+.job-sizes { display: grid; grid-template-columns: repeat(auto-fit, minmax(64px, 1fr)); gap: var(--sp-3); }
+.job-size { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.job-size > span { font-size: var(--fs-3xs); font-weight: 650; color: var(--txt-3); text-transform: uppercase; letter-spacing: .4px; text-align: center; }
+.job-size .input { padding: 6px 4px; text-align: center; font-variant-numeric: tabular-nums; font-size: var(--fs-sm); }
+/* The browser's spin buttons push the digits off-centre in a 64px box; the field is typed into. */
+.job-size .input::-webkit-outer-spin-button, .job-size .input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.job-size .input[type=number] { -moz-appearance: textfield; appearance: textfield; }
+.job-sizes-foot { display: flex; align-items: center; gap: var(--sp-4); margin-top: var(--sp-4); flex-wrap: wrap; }
+.job-sizes-foot .dim { font-size: var(--fs-3xs); }
+.job-sizes-foot .linkbtn { margin-left: auto; font-size: var(--fs-3xs); }
+.job-sizes-foot .linkbtn:disabled { color: var(--txt-3); cursor: default; text-decoration: none; }
 
 /* ---------- Today / Tomorrow / Day after, under a date field ----------
  * A native date picker offers "Today" and stops. On a shop floor the commoner answer is tomorrow,

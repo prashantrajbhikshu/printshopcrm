@@ -204,7 +204,7 @@ const QUICK_DAY_LABELS = ['Today', 'Tomorrow', 'Day after']
  * that input and fire its input/change events, so every save path, validation and `formData()` call
  * sees exactly what it saw before. core.js wires the presses once for the whole app.
  */
-export function quickDateChip(i, value = '') {
+function quickDateChip(i, value = '') {
   const day = dayPlus(i)
   const on = String(value || '') === day
   const label = QUICK_DAY_LABELS[i] || `In ${i} days`

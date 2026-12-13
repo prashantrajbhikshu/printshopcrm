@@ -27,7 +27,7 @@ test('dayPlus walks calendar days, not 24-hour blocks', () => {
   assert.equal(dayPlus(1, new Date(2026, 11, 31)), '2027-01-01')
   assert.equal(dayPlus(2, new Date(2028, 1, 28)), '2028-03-01')  // leap year
   assert.equal(dayPlus(0), today())
-  assert.equal(dayPlus(1), localDay(new Date(Date.now() + 864e5)) === localDay() ? dayPlus(0) : dayPlus(1), 'stable')
+  // dayPlus() with no argument means "today" (asserted above); nothing else to pin here.
 })
 
 test('quickDates offers today, tomorrow and the day after — each as its own one-press chip', () => {
