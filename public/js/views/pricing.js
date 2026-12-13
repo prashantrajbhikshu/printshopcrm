@@ -1,4 +1,4 @@
-import { api, $, on, esc, money, modal, closeModal, go, setPage, toast, onOnce, announce, confirmModal, guardLeave, shopSymbol } from '../core.js'
+import { api, $, $$, on, esc, money, modal, closeModal, go, setPage, toast, onOnce, announce, confirmModal, guardLeave, shopSymbol } from '../core.js'
 import { decorationsView } from './decorations.js'
 
 /* Decorations & pricing is one screen now: decorations → subtypes → sizes with a unit price.
@@ -21,6 +21,11 @@ export async function pricingView() {
 
 /** Which legacy price card is showing. Only reached through ?tab= on #/pricing. */
 let chart = 'decorations'
+// The matrix controls the legacy chart screens read and write (renderChart/render, recompute).
+let state = { deco: 'Screen Print' }
+// The decoration list the legacy matrix "Decoration" select offers. Kept because those two
+// screens still render it; the live pricing UI reads the shop's own sheet instead.
+const DECOS = ['Screen Print', 'DTF Transfer', 'Embroidery', 'UV DTF', 'Vinyl', 'Patch']
 
 async function loadChart(which) {
   chart = which
@@ -40,6 +45,11 @@ const chartTabs = () => `<div class="tabs" id="pm-tabs" role="group" aria-label=
   <a class="btn ghost sm" href="#/pricing" aria-selected="${chart === 'decorations'}">Decorations &amp; pricing</a>
   <a class="btn ghost sm" href="#/matrices" aria-selected="false">Your price matrices</a>
 </div>`
+
+/** The strip above is two plain links now, so there is nothing left for a tab wiring pass to do.
+ *  It stays because the legacy chart screens call it — the guard keeps those callers working
+ *  without resurrecting the old data-c tab buttons. */
+function wireTabs() {}
 
 /* ── The price book editor ────────────────────────────────────────────────────
    Every shop starts on a stock book so it can quote in its first minute. This screen exists so no
