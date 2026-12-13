@@ -20,7 +20,7 @@ import * as agentProduction from './lib/production.mjs'
 import { operatorConfig, saveOperatorConfig, operatorMessage } from './lib/slack-operator.mjs'
 import { validBrandColor, BRAND_THEMES } from './public/js/shared/branding.js'
 import { registerCostingRoutes } from './lib/costing-routes.mjs'
-import { registerDecorationRoutes, linkedDecoration } from './lib/decorations.mjs'
+import { registerDecorationRoutes, linkedDecoration, offeredDecorations } from './lib/decorations.mjs'
 import { forgetMember } from './lib/member-cleanup.mjs'
 import { registerProductionRoutes } from './lib/production-routes.mjs'
 import { tvSnapshot } from './lib/tv.mjs'
@@ -6616,8 +6616,12 @@ app.get('/api/pricing/matrix', wrap((req, res) => {
 app.get('/api/pricebook', wrap((_req, res) => {
   const s = getSettings()
   const book = resolveBook(s.price_book)
+  // A decoration the shop switched off on Decorations & pricing is not offered here either. The
+  // guided quote and the price calculator both read this list, so hiding a decoration on the sheet
+  // used to leave it on those two screens: the shop removed it and was still asked to quote it.
+  const offered = offeredDecorations(book)
   res.json({
-    services: serviceNames(book).map((name) => {
+    services: serviceNames(book).filter((name) => offered.names(name)).map((name) => {
       const svc = book.services[name]
       return {
         name, axis: svc.axis, axisLabel: AXIS_LABEL[svc.axis] || svc.axis,

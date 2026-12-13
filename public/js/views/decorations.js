@@ -275,8 +275,17 @@ function bind() {
       const r = await api.put('/api/decorations', { revision: state.revision, methods: state.methods, materials: state.materials || [] })
       state.revision = r.revision
       dirty = false
-      toast('Decorations saved — estimates use these now')
-      announce('Decorations and prices saved.')
+      // The server keeps any decoration this page did not know about (an older load, another tab,
+      // a delete that only ever happened on screen). Say so — otherwise the shop saves, sees the
+      // card reappear, and has no idea which of the two is right.
+      const kept = Array.isArray(r.kept) ? r.kept.filter(Boolean) : []
+      if (kept.length) {
+        toast(`Saved — ${kept.join(', ')} ${kept.length === 1 ? 'was' : 'were'} kept on your sheet.`)
+        announce(`Decorations saved. ${kept.join(', ')} kept on the sheet.`)
+      } else {
+        toast('Decorations saved — estimates use these now')
+        announce('Decorations and prices saved.')
+      }
     } catch (e) {
       toast(e.message, true)
       announce(`Decorations were not saved. ${e.message}`, true)
