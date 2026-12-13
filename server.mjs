@@ -812,14 +812,27 @@ const str = (v, fallback = '') =>
  * count and length so a crafted body cannot grow a row without bound.
  */
 const MAX_EXTRA_DECORATIONS = 7
+/** Pieces with the job's first decoration. 0 is "not said", never a negative or a NaN. */
+const decorationPieces = (v) => {
+  const n = Number(v)
+  return Number.isFinite(n) && n > 0 ? Math.min(Math.round(n), 1e7) : 0
+}
 const decorationExtras = (raw) => {
   let list = raw
   if (typeof list === 'string') { try { list = JSON.parse(list) } catch { list = [] } }
   if (!Array.isArray(list)) return ''
+  // `qty` is the pieces that get this decoration. A 300-piece run with 60 left chests is a real
+  // job, and one job-wide number cannot say it. 0 means "not said" — never a negative or a NaN,
+  // which would reach the work ticket as a piece count.
+  const pieces = (v) => {
+    const n = Number(v)
+    return Number.isFinite(n) && n > 0 ? Math.min(Math.round(n), 1e7) : 0
+  }
   const clean = list.map((d) => ({
     decoration: str(d?.decoration).trim().slice(0, 80),
     subtype: str(d?.subtype).trim().slice(0, 80),
     size: str(d?.size).trim().slice(0, 80),
+    qty: pieces(d?.qty),
   })).filter((d) => d.decoration).slice(0, MAX_EXTRA_DECORATIONS)
   return clean.length ? JSON.stringify(clean) : ''
 }
@@ -4806,9 +4819,9 @@ app.post('/api/jobs', wrap((req, res) => {
   // with no field anywhere in the product to do that in. 17 columns, 17 placeholders, 17 values.
   // The decoration sheet's subtype and size are record keeping for the work ticket — there is no
   // price arithmetic behind them, which is why they are stored as the shop spelled them.
-  const id = Number(run('INSERT INTO jobs (contact_id, estimate_id, invoice_id, job_number, title, status, stage, decoration, decoration_subtype, decoration_size, decorations, garment, quantities, sizes, due_date, notes, assigned_to, rush, created_at, updated_at, shipping_address) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+  const id = Number(run('INSERT INTO jobs (contact_id, estimate_id, invoice_id, job_number, title, status, stage, decoration, decoration_subtype, decoration_size, decoration_qty, decorations, garment, quantities, sizes, due_date, notes, assigned_to, rush, created_at, updated_at, shipping_address) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
     contactId, links.estimate_id, links.invoice_id, num, str(b.title) || 'Untitled job', statusForStage(stage),
-    stage, str(b.decoration) || 'Screen Print', str(b.decoration_subtype), str(b.decoration_size), decorationExtras(b.decorations), str(b.garment).trim() || null, str(b.quantities),
+    stage, str(b.decoration) || 'Screen Print', str(b.decoration_subtype), str(b.decoration_size), decorationPieces(b.decoration_qty), decorationExtras(b.decorations), str(b.garment).trim() || null, str(b.quantities),
     grid || '{}', String(b.due_date || '').trim() || null, str(b.notes), str(b.assigned_to), b.rush ? 1 : 0, now(), now(), Object.hasOwn(b,'shipping_address') ? addresses.shipping_address : null).lastInsertRowid)
   stampShipDate({ id, ship_date: null }, stage)
   logActivity('job', `Job ${num} created — ${str(b.title) || 'Untitled job'}`, { contact_id: contactId, job_id: id })
@@ -4966,8 +4979,9 @@ app.put('/api/jobs/:id', wrap((req, res) => {
   // field out of seven. An omitted field still means "leave it alone"; a malformed one now falls
   // back to what was already stored rather than taking the route down.
   tx(() => {
-  run('UPDATE jobs SET title=?, decoration=?, decoration_subtype=?, decoration_size=?, decorations=?, garment=?, quantities=?, sizes=?, line_sizes=?, due_date=?, notes=?, assigned_to=?, rush=?, updated_at=?, shipping_address=? WHERE id=?',
+  run('UPDATE jobs SET title=?, decoration=?, decoration_subtype=?, decoration_size=?, decoration_qty=?, decorations=?, garment=?, quantities=?, sizes=?, line_sizes=?, due_date=?, notes=?, assigned_to=?, rush=?, updated_at=?, shipping_address=? WHERE id=?',
     str(b.title, j.title), str(b.decoration, j.decoration), str(b.decoration_subtype, j.decoration_subtype), str(b.decoration_size, j.decoration_size),
+    b.decoration_qty === undefined ? (j.decoration_qty || 0) : decorationPieces(b.decoration_qty),
     // Omitted means leave it alone, like every other column here — sending '' is how the form
     // removes the extra decorations once the shop deletes them all.
     b.decorations === undefined ? (j.decorations || '') : decorationExtras(b.decorations),
@@ -10812,6 +10826,20 @@ app.get('/p/ticket/:id', pPage((req, res) => {
     .map((l) => ({ garment: l.description || l.garment || '', cells: Object.entries(l.sizes || {}).filter(([, n]) => Number(n) > 0) }))
     .filter((b) => b.cells.length)
   const grandTotal = sizeTables.reduce((t, b) => t + b.cells.reduce((s, [, n]) => s + Number(n), 0), 0)
+  // Every decoration the job carries, with its own piece count. The ticket used to name only the
+  // job-wide decoration, so a job that prints 300 fronts and 60 left chests ran the left chest 300
+  // times. `qty` of 0 means the whole run, which is what a one-decoration job has always meant.
+  const decoRows = (() => {
+    const out = []
+    if (j.decoration) out.push({ decoration: j.decoration, subtype: j.decoration_subtype || '', size: j.decoration_size || '', qty: Number(j.decoration_qty) > 0 ? Number(j.decoration_qty) : 0 })
+    let extra = []
+    try { extra = JSON.parse(j.decorations || '[]') } catch { extra = [] }
+    for (const d of Array.isArray(extra) ? extra : []) {
+      if (!d || !d.decoration) continue
+      out.push({ decoration: String(d.decoration), subtype: String(d.subtype || ''), size: String(d.size || ''), qty: Number(d.qty) > 0 ? Number(d.qty) : 0 })
+    }
+    return out
+  })()
   const current = latestProof({job_id:j.id})
   const approved = j.art_approved_at && current?.status === 'approved' ? current : null
   const technical = artProduction.getArtProduction(j.id)
@@ -10839,6 +10867,10 @@ app.get('/p/ticket/:id', pPage((req, res) => {
            ['Assigned', j.assigned_to || '—'], ['Invoice', j.invoice_number || '—'], ['Estimate', j.estimate_number || '—']]
           .map(([k, v]) => `<div><span>${esc(k)}</span><strong>${esc(v || '—')}</strong></div>`).join('')}
       </div>
+      ${decoRows.length > 1 || (decoRows.length === 1 && (decoRows[0].subtype || decoRows[0].qty)) ? `<h2>Decorations</h2>
+      <table class="tk-sz"><tr><th>Decoration</th><th>Subtype</th><th>Size</th><th class="t">Pieces</th></tr>
+        ${decoRows.map((d) => `<tr><td>${esc(d.decoration || '—')}</td><td>${esc(d.subtype || '—')}</td><td>${esc(d.size || '—')}</td><td class="t">${d.qty || total || '—'}</td></tr>`).join('')}
+      </table>` : ''}
       <h2>Size Breakdown</h2>
       ${sizeTables.length
         ? sizeTables.map((b) => `${sizeTables.length > 1 ? `<div class="tk-gname">${esc(b.garment || '—')}</div>` : ''}

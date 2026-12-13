@@ -16,7 +16,7 @@ globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEv
 globalThis.addEventListener = () => {}
 globalThis.requestAnimationFrame = (f) => setTimeout(f, 0)
 
-const { decoOptionsFor, subtypeOptions, decorationLines, extraDecorations } = await import('../public/js/views/board.js')
+const { decoOptionsFor, subtypeOptions, decorationLines, extraDecorations, decorationSummary } = await import('../public/js/views/board.js')
 
 const sheet = [
   { id: '1', name: 'Screen Print', active: true, subtypes: [
@@ -58,12 +58,12 @@ test('a job carries its decorations as the legacy first triple plus JSON extras'
   }
   const lines = decorationLines(row)
   assert.deepEqual(lines, [
-    { decoration: 'Screen Print', subtype: 'Front print', size: 'Full front' },
-    { decoration: 'Embroidery', subtype: 'Left chest logo', size: '6 inch' },
+    { decoration: 'Screen Print', subtype: 'Front print', size: 'Full front', qty: '' },
+    { decoration: 'Embroidery', subtype: 'Left chest logo', size: '6 inch', qty: '' },
   ], 'line 1 is the columns the work ticket already reads; the rest come from JSON')
 
   // Saving rebuilds the same JSON from the list, so an edit round-trips.
-  assert.deepEqual(JSON.parse(extraDecorations(lines)), [{ decoration: 'Embroidery', subtype: 'Left chest logo', size: '6 inch' }])
+  assert.deepEqual(JSON.parse(extraDecorations(lines)), [{ decoration: 'Embroidery', subtype: 'Left chest logo', size: '6 inch', qty: 0 }])
   // One decoration stores nothing extra: the row is identical to what older builds write.
   assert.equal(extraDecorations([{ decoration: 'Screen Print', subtype: 'Front print', size: '' }]), '')
 })
@@ -73,5 +73,40 @@ test('extra decorations are bounded and ignore empty rows', () => {
   const many = [{ decoration: 'first' }, ...Array.from({ length: 20 }, (_, i) => ({ decoration: 'd' + i }))]
   assert.equal(JSON.parse(extraDecorations(many)).length, 7, 'the cap matches the eight-decoration limit')
   // A malformed column (hand-edited, or an older build) must not throw a job form.
-  assert.deepEqual(decorationLines({ decoration: 'X', decorations: 'not json' }), [{ decoration: 'X', subtype: '', size: '' }])
+  assert.deepEqual(decorationLines({ decoration: 'X', decorations: 'not json' }), [{ decoration: 'X', subtype: '', size: '', qty: '' }])
+})
+
+test('each decoration carries its own piece count, and the summary reads it back', () => {
+  const row = {
+    decoration: 'Screen Print', decoration_subtype: 'Front print', decoration_size: 'Full front', decoration_qty: 300,
+    decorations: JSON.stringify([{ decoration: 'Embroidery', subtype: 'Left chest logo', size: '4 inch', qty: 60 }]),
+    sizes: JSON.stringify({ S: 200, M: 160 }),
+  }
+  const lines = decorationLines(row)
+  assert.equal(lines[0].qty, 300, 'the first decoration keeps its own count')
+  assert.equal(lines[1].qty, 60, 'and so does the second — a single job-wide number cannot say this')
+
+  // The summary is what the job page prints: decoration, subtype, size, pieces.
+  const sum = decorationSummary(row)
+  assert.deepEqual(sum.map((d) => [d.decoration, d.subtype, d.qty]), [
+    ['Screen Print', 'Front print', 300],
+    ['Embroidery', 'Left chest logo', 60],
+  ])
+
+  // Round-trip: the form rebuilds the same JSON, quantity included.
+  assert.deepEqual(JSON.parse(extraDecorations(lines)), [
+    { decoration: 'Embroidery', subtype: 'Left chest logo', size: '4 inch', qty: 60 },
+  ])
+})
+
+test('a job with no per-decoration count means the whole run', () => {
+  // Jobs created before quantities existed have decoration_qty 0. Their one decoration is the
+  // whole job, so the form must not show an empty box the shop has to fill in again.
+  const old = { decoration: 'Screen Print', decoration_subtype: 'Front print', decoration_qty: 0, sizes: JSON.stringify({ S: 40, M: 60 }) }
+  assert.equal(decorationLines({ ...old, pieces: 100 })[0].qty, 100)
+  // …and with no piece count at all it stays blank rather than inventing a number.
+  assert.equal(decorationLines(old)[0].qty, '')
+  assert.equal(decorationSummary(old)[0].qty, 0)
+  // 0/negative/NaN never become a piece count on the way out.
+  assert.equal(JSON.parse(extraDecorations([{ decoration: 'A' }, { decoration: 'B', qty: -5 }]))[0].qty, 0)
 })

@@ -95,21 +95,47 @@ const asList = (v) => {
   return []
 }
 
-/** Every decoration line on a job: the legacy triple first, then the extras. */
+/**
+ * Every decoration line on a job: the legacy triple first, then the extras.
+ *
+ * Each line carries its own `qty` — the pieces that get THIS decoration. A 300-piece run can have
+ * 300 front prints, 60 left chests and 40 back tags, and a single job-wide number cannot say that:
+ * the floor prints the wrong count and the price is computed against the wrong pieces. `qty` is
+ * blank when the shop has not said, and a job stored before quantities existed reads as the job's
+ * own piece count so an old job still describes itself correctly.
+ */
 export function decorationLines(row = {}) {
-  const first = { decoration: String(row.decoration || '').trim(), subtype: String(row.decoration_subtype || '').trim(), size: String(row.decoration_size || '').trim() }
+  const qtyOf = (v, fallback) => {
+    const n = Number(v)
+    return Number.isFinite(n) && n > 0 ? Math.round(n) : fallback
+  }
+  // A job stored before per-decoration counts: the pieces are the job's, so that is the honest
+  // answer for its single decoration rather than an empty box the shop has to fill in again.
+  const jobPieces = Number(row.pieces) || Number(row.total_pieces) || 0
+  const legacy = qtyOf(row.decoration_qty, 0) || (jobPieces > 0 ? jobPieces : '')
+  const first = {
+    decoration: String(row.decoration || '').trim(),
+    subtype: String(row.decoration_subtype || '').trim(),
+    size: String(row.decoration_size || '').trim(),
+    qty: legacy,
+  }
   // Older readers pass only the array; keep the first line if it is already in it.
   const extras = asList(row.decorations).map((d) => ({
     decoration: String(d?.decoration || '').trim(), subtype: String(d?.subtype || '').trim(), size: String(d?.size || '').trim(),
+    qty: qtyOf(d?.qty, 0) || '',
   })).filter((d) => d.decoration)
-  const rest = extras.filter((d) => !(d.decoration === first.decoration && d.subtype === first.subtype && d.size === first.size))
+  const same = (d) => d.decoration === first.decoration && d.subtype === first.subtype && d.size === first.size && d.qty === first.qty
+  const rest = extras.filter((d) => !same(d))
   return first.decoration ? [first, ...rest.filter((_, i) => i < 7)] : rest.filter((_, i) => i < 8)
 }
 
 /** The `decorations` payload for the lines after the first ('' when there are none). */
 export function extraDecorations(lines) {
   const list = asList(lines).slice(1)
-    .map((d) => ({ decoration: String(d?.decoration || '').trim(), subtype: String(d?.subtype || '').trim(), size: String(d?.size || '').trim() }))
+    .map((d) => ({
+      decoration: String(d?.decoration || '').trim(), subtype: String(d?.subtype || '').trim(), size: String(d?.size || '').trim(),
+      qty: Number(d?.qty) > 0 ? Math.round(Number(d.qty)) : 0,
+    }))
     .filter((d) => d.decoration)
     // Eight decorations to a job: line 1 plus these seven. Capped here as well as on the server so
     // the form and the API agree on what "too many" means.
@@ -117,8 +143,25 @@ export function extraDecorations(lines) {
   return list.length ? JSON.stringify(list) : ''
 }
 
-/** One extra decoration line's three selects. `i` is the line's index in the whole list. */
+/**
+ * What the job actually is, as the floor reads it back: every decoration, its subtype, and how
+ * many pieces get it. Empty when the job has named no decoration at all.
+ */
+export function decorationSummary(row = {}) {
+  return decorationLines(row)
+    .filter((l) => l.decoration)
+    .map((l) => ({
+      decoration: l.decoration,
+      subtype: l.subtype || '',
+      size: l.size || '',
+      label: [l.decoration, l.subtype].filter(Boolean).join(' · '),
+      qty: Number(l.qty) > 0 ? Math.round(Number(l.qty)) : 0,
+    }))
+}
+
+/** One extra decoration line's three selects and its piece count. `i` is its index in the list. */
 export function extraDecoRow(decorations, line = {}, i = 1) {
+  const qty = Number(line.qty) > 0 ? Math.round(Number(line.qty)) : ''
   return `<div class="job-deco-row" data-deco-row="${i}">
     <div class="field"><label for="job-deco-${i}">Decoration ${i + 1}</label>
       <select class="input" id="job-deco-${i}" data-deco-method="${i}">${decoOptionsFor(line.decoration, decorations)}</select></div>
@@ -126,6 +169,9 @@ export function extraDecoRow(decorations, line = {}, i = 1) {
       <select class="input" id="job-sub-${i}" data-deco-sub="${i}">${subtypeOptions(decorations, line.decoration, line.subtype)}</select></div>
     <div class="field"><label for="job-size-${i}">Size ${i + 1}</label>
       <select class="input" id="job-size-${i}" data-deco-size="${i}">${sizeFieldOptions(decorations, line.decoration, line.subtype, line.size)}</select></div>
+    <div class="field"><label for="job-qty-${i}">Pieces ${i + 1}</label>
+      <input class="input" id="job-qty-${i}" data-deco-qty="${i}" type="number" min="0" step="1" inputmode="numeric"
+             value="${qty}" placeholder="0"></div>
     <button type="button" class="btn ghost sm" data-deco-drop="${i}" aria-label="Remove decoration ${i + 1}">Remove</button>
   </div>`
 }
@@ -519,7 +565,7 @@ export async function jobForm(job, after, opts) {
           ${decoOptionsFor(job?.decoration || draft?.decoration, decorations)}</select></div>
         <div class="field"><label>Quantities</label><input class="input" name="quantities" value="${esc(job?.quantities || draft?.quantities || '')}" placeholder="24 S / 60 M / 80 L / 36 XL"></div>
       </div>
-      <div class="grid2" id="job-shape">
+      <div class="grid3" id="job-shape">
         <div class="field"><label for="job-subtype">Subtype</label>
           <select class="input" id="job-subtype" name="decoration_subtype">
             ${subtypeOptions(decorations, job?.decoration || draft?.decoration, job?.decoration_subtype || '')}
@@ -528,6 +574,10 @@ export async function jobForm(job, after, opts) {
           <select class="input" id="job-size" name="decoration_size">
             ${sizeFieldOptions(decorations, job?.decoration || draft?.decoration, job?.decoration_subtype || '', job?.decoration_size || '')}
           </select></div>
+        <div class="field"><label for="job-deco-qty">Pieces with this decoration</label>
+          <input class="input" id="job-deco-qty" name="decoration_qty" type="number" min="0" step="1" inputmode="numeric"
+                 value="${Number(lines[0]?.qty) > 0 ? Math.round(Number(lines[0].qty)) : ''}" placeholder="e.g. 300">
+          <div class="dim" style="font-size:11px;margin-top:4px">Blank means every piece on the job.</div></div>
       </div>
       <div class="field" id="job-more-decorations">
         <span class="lbl">More decorations on this job</span>
@@ -603,11 +653,13 @@ export async function jobForm(job, after, opts) {
           decoration: decoPick?.value || '',
           subtype: subPick?.value || '',
           size: sizePick?.value || '',
+          qty: $('#job-deco-qty', bg)?.value || '',
         }
         const extras = $$('[data-deco-row]', bg).map((row) => ({
           decoration: $('[data-deco-method]', row)?.value || '',
           subtype: $('[data-deco-sub]', row)?.value || '',
           size: $('[data-deco-size]', row)?.value || '',
+          qty: $('[data-deco-qty]', row)?.value || '',
         }))
         jsonField.value = extraDecorations([first, ...extras])
       }
@@ -628,11 +680,14 @@ export async function jobForm(job, after, opts) {
         m.addEventListener('change', syncS)
         s.addEventListener('change', syncZ)
         z.addEventListener('change', syncJson)
+        $('[data-deco-qty]', row)?.addEventListener('input', syncJson)
       }
       $$('[data-deco-row]', bg).forEach(wireRow)
       decoPick?.addEventListener('change', syncJson)
       subPick?.addEventListener('change', syncJson)
       sizePick?.addEventListener('change', syncJson)
+      // The first decoration's own piece count feeds the same payload as the extra rows.
+      $('#job-deco-qty', bg)?.addEventListener('input', syncJson)
       // Eight is the cap the server enforces; the button goes quiet rather than letting a save fail.
       const syncAdd = () => { const add = $('#job-deco-add', bg); if (add) add.disabled = rowCount() >= 7 }
       $('#job-deco-add', bg)?.addEventListener('click', () => {
@@ -915,6 +970,12 @@ export async function jobDetailView(id) {
    * rather than a typed string. `quantities` is the fallback, not a second figure. */
   const qtyText = String(j.quantities || '').trim()
   const quantity = total > 0 ? `${total} pieces` : (qtyText || null)
+  // Every decoration on the job, with its subtype and its own piece count. A job that runs 300
+  // fronts and 60 left chests has to say so on the one page the shop opens to check it.
+  const decoSummary = decorationSummary({
+    decoration: j.decoration, decoration_subtype: j.decoration_subtype, decoration_size: j.decoration_size,
+    decoration_qty: j.decoration_qty, decorations: j.decorations, pieces: total,
+  })
   // Screens/inks recorded on jobs that were separated before that tool was removed. Read-only:
   // the data still feeds capacity and costing, so it stays visible rather than silently vanishing.
   const sep = (() => { try { return j.separation ? JSON.parse(j.separation) : null } catch { return null } })()
@@ -1009,9 +1070,21 @@ export async function jobDetailView(id) {
       <div class="card"><div class="card-h"><h3>Job Details</h3><div class="spacer"></div>
         <button class="btn ghost sm" id="print-ticket">Work ticket</button></div><div class="card-b">
         <div class="grid2" style="gap:14px">
-          ${[['Quantity', quantity], ['Decoration', j.decoration], ['Garment', j.garment], ['Due date', fmtDate(j.due_date)], ['Assigned to', j.assigned_to || '—']]
+          ${[['Quantity', quantity], ['Decoration', decoSummary.map((d) => d.label).join(', ') || j.decoration], ['Garment', j.garment], ['Due date', fmtDate(j.due_date)], ['Assigned to', j.assigned_to || '—']]
             .map(([k, v]) => `<div><div class="dim" style="font-size:10px;text-transform:uppercase;letter-spacing:.6px">${k}</div><div>${esc(v || '—')}</div></div>`).join('')}
         </div>
+        ${decoSummary.length ? `<div style="margin-top:14px;padding-top:14px;border-top:1px solid var(--line)">
+          <div class="dim" style="font-size:10px;text-transform:uppercase;letter-spacing:.6px;margin-bottom:7px">Decorations on this job</div>
+          <table class="tbl stack" style="margin:0">
+            <thead><tr><th>Decoration</th><th>Subtype</th><th>Size</th><th class="num">Pieces</th></tr></thead>
+            <tbody>${decoSummary.map((d) => `<tr>
+              <td data-label="Decoration">${esc(d.decoration)}</td>
+              <td data-label="Subtype">${esc(d.subtype || '—')}</td>
+              <td data-label="Size">${esc(d.size || '—')}</td>
+              <td class="num" data-label="Pieces">${d.qty || `<span class="dim">all ${total || '—'}</span>`}</td>
+            </tr>`).join('')}</tbody>
+          </table>
+        </div>` : ''}
         ${sizes.length ? `<div style="margin-top:14px;padding-top:14px;border-top:1px solid var(--line)">
           <div class="dim" style="font-size:10px;text-transform:uppercase;letter-spacing:.6px;margin-bottom:7px">Size breakdown — ${total} pieces</div>
           <div class="sizebar">${sizes.map(([s, n]) => `<div class="sizebox"><span>${esc(s)}</span><strong>${n}</strong></div>`).join('')}
