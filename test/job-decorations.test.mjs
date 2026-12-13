@@ -156,3 +156,20 @@ test('the job piece total rolls up from the decorations, never merging them', ()
   assert.match(src, /else if \(job\) delete d\.quantities/,
     'an edit that does not touch decorations must not blank a count this form never showed')
 })
+
+test('the job form asks when and who before what it is made of', () => {
+  // The shop books a date and a person first; the garment is the detail it fills in last. Reading
+  // order in the markup is the order on the screen, because the form renders top to bottom.
+  const src = readFileSync(new URL('../public/js/views/board.js', import.meta.url), 'utf8')
+  const at = (needle) => src.indexOf(needle)
+  const due = at('id="job-due" name="due_date"')
+  const assigned = at('id="job-assigned"')
+  const garment = at('list="garment-styles"')
+  const shipping = at('id="job-shipping-address"')
+  assert.ok(due > 0 && assigned > 0 && garment > 0 && shipping > 0, 'all four fields are still there')
+  assert.ok(due < garment, 'due date sits above the garment')
+  assert.ok(assigned < garment, 'assigned to sits above the garment')
+  assert.ok(garment < shipping, 'and the garment is still before shipping')
+  // The two share a row, so the form does not grow a taller stack than it had.
+  assert.match(src, /<div class="grid2">\s*<div class="field"><label for="job-due">/)
+})
