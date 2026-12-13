@@ -1115,15 +1115,7 @@ export async function jobDetailView(id) {
       : `<div class="schednote ok"><div><strong>Art approved ${fmtDate(sc.approvedOn)}</strong></div>
         <div class="dim">${j.turnaround_days} working days from approval → due ${fmtDate(sc.due)}.</div></div>`
 
-  /* Mark as complete is the last, right-most action: the one thing on this page that finishes the
-   * job, so it reads after the utilities. It is the same button the card used to carry — driven by
-   * PATCH /api/jobs/:id/stage — because the top bar and the card must never disagree about whether
-   * a job is done. A complete job shows its state and a Reopen instead of nothing at all. */
-  const finishAction = j.stage === 'complete'
-    ? `<span class="bar-done">${icon('check', 'ico ico-inline')} Complete${
-      j.ship_date ? `<span class="bar-done-date"> · shipped ${esc(fmtDate(j.ship_date))}</span>` : ''}</span><button class="btn ghost" type="button" id="job-reopen">Reopen</button>`
-    : `<button class="btn" type="button" id="job-complete">Mark as complete</button>`
-  setPage(j.title, `<a class="btn ghost" href="#/production/jobs/${id}">Production tasks</a>${window.__me?.can_manage===false?'':`<a class="btn ghost" href="#/costing/jobs/${id}">Job margin</a>`}<button class="btn ghost" id="edit">Edit</button><button class="btn" id="upload-btn">+ Upload art</button>${finishAction}`,
+  setPage(j.title, `<a class="btn ghost" href="#/production/jobs/${id}">Production tasks</a>${window.__me?.can_manage===false?'':`<a class="btn ghost" href="#/costing/jobs/${id}">Job margin</a>`}<button class="btn ghost" id="edit">Edit</button><button class="btn" id="upload-btn">+ Upload art</button>`,
     `<a href="#/board">Board</a> /`)
 
   $('#view').innerHTML = `<div class="cols">
@@ -1136,8 +1128,21 @@ export async function jobDetailView(id) {
           <div class="sp"></div>
           ${j.rush ? '<span class="pill red">RUSH</span>' : ''}
         </div>
-        <div class="field" style="margin:0"><label>Stage</label>
-          <select class="input" id="stage">${STAGES.map(([k, l]) => `<option value="${k}" ${j.stage === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+        ${/* Stage and the finish button are the same decision asked two ways — step it along, or end
+              it — so they share a row: the select at 70% of it, the button at 25%, the gap between
+              them making up the rest. A complete job puts its state and the Reopen there instead.
+              The select still goes through PATCH /api/jobs/:id/stage like everything else, so the
+              status flip, ship date, timeline row and job.stage automation stay in one place. */ ''}
+        <div class="stage-row">
+          <div class="field" style="margin:0;min-width:0"><label for="stage">Stage</label>
+            <select class="input" id="stage">${STAGES.map(([k, l]) => `<option value="${k}" ${j.stage === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+          ${j.stage === 'complete'
+            ? `<div class="stage-row-done">
+                <span class="bar-done">${icon('check', 'ico ico-inline')} Complete${
+                  j.ship_date ? `<span class="bar-done-date"> · ${esc(fmtDate(j.ship_date))}</span>` : ''}</span>
+                <button class="btn ghost" type="button" id="job-reopen">Reopen</button></div>`
+            : `<button class="btn" type="button" id="job-complete">Mark as complete</button>`}
+        </div>
         ${sched}
       </div></div>
 

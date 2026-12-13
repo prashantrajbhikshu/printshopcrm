@@ -297,15 +297,31 @@ select.input { appearance: none; background-image: url("data:image/svg+xml,%3Csv
    aria-labelledby from the group instead of `for`. Styled identically so the card reads the same. */
 .field > .lbl { display: block; font-size: var(--fs-2xs); font-weight: 600; color: var(--txt-2); margin-bottom: var(--sp-3); text-transform: uppercase; letter-spacing: .5px; }
 .field label { display: block; font-size: var(--fs-2xs); font-weight: 600; color: var(--txt-2); margin-bottom: var(--sp-3); text-transform: uppercase; letter-spacing: .5px; }
-/* ---------- Mark as complete, in the job page's action bar ----------
- * The finish button belongs with the job's other actions, not under the Stage control: the select is
- * how a job is moved step by step, and this is the one action that ends it. Read as a label beside
- * the Reopen once the job is done, so the bar always says what state the job is in. */
+/* ---------- Stage and Mark as complete, one row on the job card ----------
+ * The select is how a job is moved step by step; the button is the one move that also ends it. They
+ * answer the same question, so they sit on one line: 70% and 25%, the gap between them making up
+ * the rest. The select keeps min-width:0 so a long stage name cannot push the button off the row. */
+.stage-row { display: flex; align-items: flex-end; gap: 5%; }
+.stage-row > .field { flex: 0 0 70%; }
+/* A flex item's default min-width is its min-content width, which for this label is ~162px — wider
+   than 25% of a narrow card, and the row then spilled past the card instead of the button yielding.
+   min-width:0 plus a wrap lets it honour the 25% and take a second line for "complete", and the
+   min-height gives it the same 38px the select next to it renders at, so the two sit level instead
+   of the button standing a few pixels taller than the field it belongs to. */
+.stage-row > .btn {
+  flex: 0 1 25%; min-width: 0; min-height: 38px;
+  padding: var(--sp-3) var(--sp-4); line-height: 1.2; white-space: normal; text-align: center;
+}
+.stage-row-done { flex: 1 1 auto; display: flex; align-items: center; gap: var(--sp-4); flex-wrap: wrap; }
 .bar-done { display: inline-flex; align-items: center; gap: var(--sp-3); font-size: var(--fs-2xs); font-weight: 600; color: var(--accent-text); white-space: nowrap; }
 .bar-done svg.ico { width: 13px; height: 13px; }
-/* On a phone the shipped date is the first thing to go: it is news, not the state, and it was
-   pushing Reopen onto a third line of its own. */
-@media (max-width: 640px) { .bar-done-date { display: none; } }
+/* Under 560px a 25% button is too narrow to read "Mark as complete" in, so the pair stacks and the
+   button takes the full width — still the same two controls, just not fighting over 320px. */
+@media (max-width: 560px) {
+  .stage-row { flex-direction: column; align-items: stretch; gap: var(--sp-5); }
+  .stage-row > .field, .stage-row > .btn { flex: 1 1 100%; }
+  .bar-done-date { display: none; }
+}
 
 /* ---------- The New job form's "Options" fold ----------
  * Garment and the shipping address are optional and usually filled in last, so they sit behind one
