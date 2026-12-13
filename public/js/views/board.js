@@ -169,9 +169,9 @@ export function extraDecoRow(decorations, line = {}, i = 1) {
       <select class="input" id="job-sub-${i}" data-deco-sub="${i}">${subtypeOptions(decorations, line.decoration, line.subtype)}</select></div>
     <div class="field"><label for="job-size-${i}">Size ${i + 1}</label>
       <select class="input" id="job-size-${i}" data-deco-size="${i}">${sizeFieldOptions(decorations, line.decoration, line.subtype, line.size)}</select></div>
-    <div class="field"><label for="job-qty-${i}">Pieces ${i + 1}</label>
+    <div class="field"><label for="job-qty-${i}">Quantity ${i + 1}</label>
       <input class="input" id="job-qty-${i}" data-deco-qty="${i}" type="number" min="0" step="1" inputmode="numeric"
-             value="${qty}" placeholder="0"></div>
+             value="${qty}" placeholder="e.g. 60"></div>
     <button type="button" class="btn ghost sm" data-deco-drop="${i}" aria-label="Remove decoration ${i + 1}">Remove</button>
   </div>`
 }
@@ -560,11 +560,9 @@ export async function jobForm(job, after, opts) {
           ? 'The customer is fixed once a job exists.'
           : 'Suggestions appear as you type. Not in the list? Create them — the job comes back with them already chosen.'}</div></div>
       <div class="field"><label>Job title *</label><input class="input" name="title" value="${esc(job?.title || draft?.title || '')}" placeholder="200 tees — 2 color front"></div>
-      <div class="grid2">
-        <div class="field"><label>Decoration</label><select class="input" name="decoration" id="job-deco">
+      <div class="field"><label for="job-deco">Decoration</label>
+        <select class="input" name="decoration" id="job-deco">
           ${decoOptionsFor(job?.decoration || draft?.decoration, decorations)}</select></div>
-        <div class="field"><label>Quantities</label><input class="input" name="quantities" value="${esc(job?.quantities || draft?.quantities || '')}" placeholder="24 S / 60 M / 80 L / 36 XL"></div>
-      </div>
       <div class="grid3" id="job-shape">
         <div class="field"><label for="job-subtype">Subtype</label>
           <select class="input" id="job-subtype" name="decoration_subtype">
@@ -574,17 +572,17 @@ export async function jobForm(job, after, opts) {
           <select class="input" id="job-size" name="decoration_size">
             ${sizeFieldOptions(decorations, job?.decoration || draft?.decoration, job?.decoration_subtype || '', job?.decoration_size || '')}
           </select></div>
-        <div class="field"><label for="job-deco-qty">Pieces with this decoration</label>
+        <div class="field"><label for="job-deco-qty">Quantity</label>
           <input class="input" id="job-deco-qty" name="decoration_qty" type="number" min="0" step="1" inputmode="numeric"
                  value="${Number(lines[0]?.qty) > 0 ? Math.round(Number(lines[0].qty)) : ''}" placeholder="e.g. 300">
-          <div class="dim" style="font-size:11px;margin-top:4px">Blank means every piece on the job.</div></div>
+          <div class="dim" style="font-size:11px;margin-top:4px">Pieces getting this decoration.</div></div>
       </div>
       <div class="field" id="job-more-decorations">
         <span class="lbl">More decorations on this job</span>
         <div id="job-deco-extra">${extraLines.map((l, n) => extraDecoRow(decorations, l, n + 1)).join('')}</div>
         <div class="row" style="gap:8px;margin-top:8px">
           <button type="button" class="btn ghost sm" id="job-deco-add">＋ Add decoration</button>
-          <span class="dim" style="font-size:11.5px">Front, left chest, back, sleeve… each with its own subtype and size.</span>
+          <span class="dim" style="font-size:11.5px">Each line is its own quote: decoration, subtype, size and how many pieces get it.</span>
         </div>
         <input type="hidden" name="decorations" id="job-decos-json" value="${esc(extraDecorations([lines[0], ...extraLines]))}">
       </div>
@@ -826,6 +824,19 @@ export async function jobForm(job, after, opts) {
         if (!d.assigned_to) delete d.assigned_to
         if (!job && !d.contact_id) return toast(contacts.length ? 'Choose a customer for this job first' : 'Add a customer first', true)
         if (job) d.contact_id = job.contact_id
+        /* The one Quantities box is gone: each decoration line is its own quote, with its own
+         * quantity. The job still needs a single piece total for its size grid, the board's counts
+         * and the work ticket, so it is summed from the lines — the largest line is the garment
+         * count, because two decorations on one shirt are 300 shirts, not 360.
+         *
+         * An edit that does not touch the decorations keeps whatever `quantities` the job already
+         * had: blanking it would erase a count this form never showed the shop. */
+        const lineQtys = decorationLines({
+          decoration: d.decoration, decoration_subtype: d.decoration_subtype, decoration_qty: d.decoration_qty,
+          decorations: d.decorations,
+        }).map((l) => Number(l.qty) || 0).filter((n) => n > 0)
+        if (lineQtys.length) d.quantities = `${Math.max(...lineQtys)} pieces`
+        else if (job) delete d.quantities
         try {
           const saved = job ? await api.put(`/api/jobs/${job.id}`, d) : await api.post('/api/jobs', d)
           closeModal()

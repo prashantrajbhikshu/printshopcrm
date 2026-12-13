@@ -492,7 +492,13 @@ test('the last row is always "New customer", and it carries the job to Customers
 })
 
 test('coming back with a new customer reopens the job with them already chosen', async () => {
-  const draft = JSON.stringify({ title: 'Hats for the fair', quantities: '24 M / 36 L', garment: 'Richardson 112', due_date: '2026-12-20' })
+  // Each decoration line now carries its own piece count, so that is what the draft has to carry:
+  // the job-wide `quantities` box this test used to park is gone from the form.
+  const draft = JSON.stringify({
+    title: 'Hats for the fair', decoration: 'Screen Print', decoration_subtype: 'Front print', decoration_qty: 300,
+    decorations: JSON.stringify([{ decoration: 'Embroidery', subtype: 'Left chest logo', size: '', qty: 60 }]),
+    garment: 'Richardson 112', due_date: '2026-12-20',
+  })
   const f = fixture({ d: board(), staff: { members: [] } })
   f.ctx.__sessionData = { 'psc-job-draft': draft }
   let mounted = null
@@ -503,7 +509,9 @@ test('coming back with a new customer reopens the job with them already chosen',
   assert.match(mounted.body, /value="Acme Tees"/)
   // …and the job that was half-written is still there.
   assert.match(mounted.body, /value="Hats for the fair"/)
-  assert.match(mounted.body, /value="24 M \/ 36 L"/)
+  assert.match(mounted.body, /id="job-deco-qty"[^>]*value="300"/, 'the first decoration keeps its count')
+  assert.match(mounted.body, /data-deco-qty="1"[^>]*value="60"|value="60"[^>]*data-deco-qty="1"/,
+    'and the extra decoration keeps its own')
   assert.match(mounted.body, /value="Richardson 112"/)
   assert.match(mounted.body, /value="2026-12-20"/)
 })

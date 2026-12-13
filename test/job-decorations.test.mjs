@@ -135,3 +135,24 @@ test('the jobs list names every decoration, not just the first', async () => {
   // A stale writer repeating line 1 inside the JSON must not list it twice.
   assert.equal(fn.decorationText({ decoration: 'Embroidery', decorations: JSON.stringify([{ decoration: 'Embroidery', subtype: '' }]) }), 'Embroidery')
 })
+
+test('the new-job form has no single Quantities field — each decoration line carries its own', () => {
+  const src = readFileSync(new URL('../public/js/views/board.js', import.meta.url), 'utf8')
+  // The job-wide box was one number for the whole run, which is exactly what the shop could not
+  // express: 300 front prints and 60 left chests is one job, not one quantity.
+  assert.ok(!src.includes('name="quantities"'), 'no single Quantities input on the job form')
+  assert.ok(!src.includes('<label>Quantities</label>'), 'the old label must be gone')
+  // …and the per-decoration quantity is on both the first line and every added line.
+  assert.ok(src.includes('id="job-deco-qty" name="decoration_qty"'), 'the first decoration has its quantity')
+  assert.ok(src.includes('data-deco-qty="${i}"'), 'every added line has its quantity')
+})
+
+test('the job piece total rolls up from the decorations, never merging them', () => {
+  const src = readFileSync(new URL('../public/js/views/board.js', import.meta.url), 'utf8')
+  // Two decorations on the same 300 shirts is 300 pieces, not 360: the largest line is the garment
+  // count. The old single box made the shop choose between two wrong numbers.
+  assert.match(src, /Math\.max\(\.\.\.lineQtys\)/, 'the garment count is the largest decoration line')
+  assert.match(src, /if \(lineQtys\.length\) d\.quantities = /, 'a save derives quantities from the lines')
+  assert.match(src, /else if \(job\) delete d\.quantities/,
+    'an edit that does not touch decorations must not blank a count this form never showed')
+})
