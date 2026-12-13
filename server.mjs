@@ -11161,6 +11161,18 @@ app.use((req, res, next) => (SHADOWED_BY_A_ROUTE.test(req.path) ? res.status(404
  */
 const MODULE_QUERY = /(["'`])((?:\.{1,2}\/|\/)[A-Za-z0-9._/-]+\.(?:js|mjs|css))\1/g
 const moduleStamps = new Map()
+/** The files index.html stamps with ?v=__ASSET_V__ — the only ones the shell stamp can vouch for. */
+let shellStamped = new Set(), shellStampedAt = 0
+const shellStampedFiles = () => {
+  const t = Date.now()
+  if (shellStampedAt && t - shellStampedAt < 1000) return shellStamped
+  try {
+    const shell = readFileSync(join(PUBLIC, 'index.html'), 'utf8')
+    shellStamped = new Set([...shell.matchAll(/["']\/([^"'?]+)\?v=__ASSET_V__/g)].map((m) => m[1]))
+  } catch { shellStamped = new Set() }
+  shellStampedAt = t
+  return shellStamped
+}
 /** The file a specifier names, resolved against the module doing the importing. Null if outside
  *  /js and /css — a stray '../..' or an absolute URL is not ours to stamp. */
 const modulePath = (spec, fromRel) => {
@@ -11197,14 +11209,31 @@ app.use((req, res, next) => {
   if (!/^\/(js|css)\/[\w./-]+\.(js|mjs|css)$/.test(req.path)) return next()
   let body
   try { body = readFileSync(join(PUBLIC, req.path)) } catch { return next() }   // let static 404 it
-  // A request that already names an exact version wants THOSE bytes. Rewriting them would make the
-  // content disagree with the address that promised it, which is the one thing a hash in a URL is
-  // for — and a stale stamp must serve stale bytes, not today's.
-  const stamped = typeof req.query.v === 'string'
-  if (stamped && req.query.v !== moduleStamp(req.path.slice(1))) return next()
-  const out = stamped ? body : Buffer.from(stampModuleUrls(body.toString('utf8'), req.path.slice(1)))
+  /* Always rewritten, whatever version was asked for.
+   *
+   * The first cut of this only rewrote a body whose ?v= matched the file's OWN hash, and skipped
+   * everything else — which silently exempted the one request that matters. index.html loads
+   * app.js with the SHELL stamp (a different hash, over app.css and app.js together), so app.js
+   * never matched, was never rewritten, and its imports stayed bare. The chain was inert at its
+   * first link. Rewriting is harmless for any version: the bytes on disk are the same file either
+   * way, and the imports are resolved against it on the way out.
+   *
+   * Cacheability is a separate question, and that one does depend on the stamp: only a URL naming
+   * this file's own hash can be kept for a year, because only that URL promises these exact bytes
+   * for good. Anything else revalidates — including the shell stamp, which is fine: app.js is
+   * small, and the modules it names are the ones that actually gain from the year-long cache.
+   */
+  const rel = req.path.slice(1)
+  /* Two stamps can legitimately name these bytes: the module's own hash, and the shell stamp for
+   * the handful of files index.html itself stamps (app.css, app.js and the other stylesheets). The
+   * second is the contract this server has always had — the shell's stamp changes whenever any of
+   * those files changes, so a URL carrying it names exact bytes too. A view module is never in
+   * that set: it is imported with its own hash, and honouring the shell stamp for it would let a
+   * stale view ride a current shell. */
+  const exact = req.query.v === moduleStamp(rel) || (req.query.v === assetVersion() && shellStampedFiles().has(rel))
+  const out = Buffer.from(stampModuleUrls(body.toString('utf8'), req.path.slice(1)))
   res.setHeader('Content-Type', req.path.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8')
-  res.setHeader('Cache-Control', stamped ? 'public, max-age=31536000, immutable' : 'no-cache')
+  res.setHeader('Cache-Control', exact ? 'public, max-age=31536000, immutable' : 'no-cache')
   res.end(out)
 })
 
