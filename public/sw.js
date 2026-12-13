@@ -16,7 +16,7 @@
  *
  * `CLEAR_CACHES` from the page (sent on logout) wipes everything, belt and braces.
  */
-const SHELL = 'psc-shell-v3'
+const SHELL = 'psc-shell-v5'
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(SHELL).then((c) => c.addAll(['/'])).then(() => self.skipWaiting()))

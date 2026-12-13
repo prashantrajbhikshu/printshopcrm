@@ -1,6 +1,7 @@
 import { api, $, esc, money, setPage, toast, go, on, copyText, guardLeave, confirmModal } from '../core.js'
 import { customerPicker } from '../shared/customer-picker.js'
 import { fetchStock, knownStock, paintStock, stampSkus } from '../shared/stock.js'
+import { sizesFor } from './board.js'
 
 /**
  * Make an estimate — the guided way.
@@ -30,7 +31,7 @@ const blankOrder = () => ({
 
 export async function doEstimateView() {
   clearTimeout(priceTimer)
-  state = { step: 1, contact: null, order: blankOrder(), services: [], priced: null, created: null, moreSizes: false }
+  state = { step: 1, contact: null, order: blankOrder(), services: [], decorations: [], subtypeSizes: [], priced: null, created: null, moreSizes: false }
   setPage('Make an estimate', '', '<a href="#/">Home</a> /')
   // Leaving with a half-built order loses it, and nothing was saved yet — ask once.
   guardLeave((to) => {
@@ -39,7 +40,14 @@ export async function doEstimateView() {
     confirmModal('Leave this estimate?', 'Nothing has been saved yet. Leaving now throws away what you picked.', () => { state.step = 0; go(to) }, 'Leave')
     return false
   })
-  const pb = await api.get('/api/pricebook').catch(() => null)
+  // The price book still answers "what does this method cost per piece", and the decoration sheet
+  // answers "what sizes is it sold in". Both are fetched together; either failing leaves the other
+  // working, and neither blocks a quote.
+  const [pb, picker] = await Promise.all([
+    api.get('/api/pricebook').catch(() => null),
+    api.get('/api/decorations/picker').catch(() => null),
+  ])
+  state.decorations = picker?.decorations || []
   state.services = (pb?.services || []).map((s) => ({ name: s.name, axis: s.axis }))
   if (!state.services.length) state.services = [{ name: 'Screen Print', axis: 'colors' }]
   const params = new URLSearchParams(location.hash.split('?')[1] || '')
@@ -126,6 +134,13 @@ function drawWhat() {
       <h2 class="guide-q">How is it decorated?</h2>
       <div class="choice-row" id="g-deco" role="radiogroup" aria-label="Decoration">${state.services.map((s) => `<button type="button" class="choice${s.name === deco ? ' on' : ''}" role="radio" aria-checked="${s.name === deco}" data-deco="${esc(s.name)}">${esc(FRIENDLY[s.name] || s.name)}</button>`).join('')}</div>
 
+      <div class="grid2" id="g-shape">
+        <div class="field"><label for="g-subtype">Subtype <span class="dim" style="font-weight:400">optional</span></label>
+          <select class="input" id="g-subtype" aria-label="Decoration subtype"></select></div>
+        <div class="field"><label for="g-size">Size <span class="dim" style="font-weight:400">optional</span></label>
+          <select class="input" id="g-size" aria-label="Decoration size"></select></div>
+      </div>
+
       <h2 class="guide-q">Where does it go?</h2>
       <div class="spots" id="g-spots">${o.locations.map((l, i) => `<div class="spot">
         <label class="sr-only" for="g-spot-${i}">Print location ${i + 1}</label>
@@ -177,6 +192,32 @@ function drawWhat() {
   // Bound to elements this render just made: #g-body outlives every redraw, and a listener on it
   // would fire once more for each one.
   on($('#g-deco'), '[data-deco]', (_e, t) => { o.decoration = t.dataset.deco; drawWhat() })
+
+  /* ── subtype, then size ───────────────────────────────────────────────────────
+   * Two plain dropdowns under the method picker. The subtype is the kind of job (ABC1, ABC2) and
+   * the size is how it is sold — the exact two levels maintained in Decorations & pricing. When
+   * they are chosen the piece count and the design fill themselves so the quote prices the right
+   * thing; the price itself still comes from the shop's price book, which is where the money is. */
+  const dsel = $('#g-subtype'), ssel = $('#g-size')
+  const shape = () => {
+    const sizes = sizesFor(state.decorations, o.decoration, o.subtype)
+    state.subtypeSizes = sizes
+    if (dsel) {
+      const d = state.decorations.find((x) => x.name === o.decoration)
+      const subs = d?.subtypes || []
+      dsel.innerHTML = `<option value="">${subs.length ? 'Any subtype' : 'No subtypes set up'}</option>`
+        + subs.map((s) => `<option ${s.name === o.subtype ? 'selected' : ''}>${esc(s.name)}</option>`).join('')
+      dsel.disabled = !subs.length
+    }
+    if (ssel) {
+      ssel.innerHTML = `<option value="">${sizes.length ? 'Any size' : 'No sizes set up'}</option>`
+        + sizes.map((n) => `<option ${n === o.size ? 'selected' : ''}>${esc(n)}</option>`).join('')
+      ssel.disabled = !sizes.length
+    }
+  }
+  shape()
+  dsel?.addEventListener('change', () => { o.subtype = dsel.value; o.size = ''; shape(); reprice() })
+  ssel?.addEventListener('change', () => { o.size = ssel.value; reprice() })
   on($('#g-spots'), '[data-spot]', (_e, t) => { o.locations[+t.dataset.spot].name = t.value; reprice() }, 'change')
   on($('#g-spots'), '[data-colors]', (_e, t) => { o.locations[+t.dataset.colors].colors = +t.value; reprice() }, 'change')
   on($('#g-spots'), '[data-rm-spot]', (_e, t) => { o.locations.splice(+t.dataset.rmSpot, 1); drawWhat() })
@@ -266,6 +307,9 @@ async function create() {
   // The engine names the garment; the colour the shop typed belongs on the customer's line too.
   let items = state.priced.items.map((it, i) => (i === 0 && o.garment_color && !String(it.description).toLowerCase().includes(o.garment_color.toLowerCase())
     ? { ...it, description: `${it.description.replace(/ — /, ` (${o.garment_color}) — `)}` } : it))
+  // The subtype and size the shop picked are record keeping, so they ride on the first line rather
+  // than changing a price: the work ticket, the PDF and a reorder then all say "ABC1 · 4 inch".
+  if (items.length && (o.subtype || o.size)) items[0] = { ...items[0], decoration_subtype: o.subtype || '', decoration_size: o.size || '' }
   // "Don't know sizes yet": the pricing engine needs a grid to price, so it parks every piece in M,
   // and that reached the customer's estimate, the invoice and the job ticket as "48 M". Nobody
   // ordered 48 mediums. Send the line as a plain quantity and say the sizes are still to come.

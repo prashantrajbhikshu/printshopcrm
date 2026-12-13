@@ -136,6 +136,7 @@ Read the [core readiness and remaining gaps](docs/CORE-READINESS.md) before eval
 **Money**
 - Free profit planner: cost-plus quantity price breaks using machine, loaded labor, overhead and payment-fee assumptions; monthly break-even and profit goals. CSV export, no provider account, and no changes to existing customer prices ([model limits](docs/PROFIT-PLANNER.md))
 - Quoting calculator: garment × markup + imprint charge scaled by run length and colors-per-location + one-time screens; tiered rush; dark garments automatically add an underbase
+- Decorations & pricing: **decoration → subtype → size → unit price**, the way a shop's own price sheet reads. Pick all three on an estimate and the line is priced from it; a size that is not on the list can be typed as a custom size on that quote
 - Custom price matrices: any number of price sheets with **your own name, rows, and columns** — screen printing by ink colour, mugs by size, engraving by area, rush fees by turnaround. Import a CSV, duplicate a sheet to make a variant, and choose which matrix prices each line of a quote (one estimate can use several). Seven starter templates to edit or ignore
 - Per-cell overrides on the built-in calculator too — type your real price into any cell and it wins
 - Invoices with partial payments, running balance, saved postal addresses, and separate payment/production deadlines. Invoice PDFs with a balance carry a scan-to-pay QR code
@@ -167,6 +168,26 @@ Read the [core readiness and remaining gaps](docs/CORE-READINESS.md) before eval
 - PWA — installable, works on a shop-floor tablet
 
 ---
+
+## Decorations & pricing
+
+**Pricing → Decorations & pricing.**
+
+One screen, three levels — and that is the whole model:
+
+| Level | Example | What it holds |
+|---|---|---|
+| **Decoration** | `Embroidery` | The method. Rename it, hide it from quoting, remove it. |
+| **Subtype** | `ABC1`, `ABC2` | The kinds of job that method covers. Any number, any names. |
+| **Size** | `4 inch`, `12 inch` | A **unit price** and, optionally, a **one-time setup fee** per size. |
+
+A shop that embroiders two logos types them in as ABC1 and ABC2, gives each its logo sizes and
+prices, and is done. Nothing here is a formula and nothing has to look like screen printing.
+
+Estimates, the guided quote flow and the job form all read this list: pick the decoration, pick the
+subtype, pick the size, and the line is priced from the sheet. A size that is not on the list yet
+can be typed as a **custom size** with its own price on that quote — it is priced and printed exactly
+like any other line, and a manager can add it to the sheet afterwards so the next quote offers it.
 
 ## Price matrices
 

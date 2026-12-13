@@ -160,3 +160,52 @@ test('malformed profiles, duplicate scopes, wrong units and invalid numeric inpu
     assert.throws(() => calculate(example(), input), e => e.status === 400)
   }
 })
+
+test('a subtype carries its own sizes, each with a unit price and an optional one-time setup', async () => {
+  const { priceDecoration, findSize, sizeOptions, newSubtype, newSizeRow } = await import('../public/js/shared/decorations.js')
+  const m = newMethod('emb', 'Embroidery')
+  m.subtypes = [newSubtype('abc1', 'ABC1'), newSubtype('abc2', 'ABC2')]
+  m.subtypes[0].sizes = [newSizeRow('4 inch', 2.5, 60), newSizeRow('12 inch', 4, 60)]
+  m.subtypes[1].sizes = [newSizeRow('Standard', 6, null)]
+  // The two subtypes price independently — that is the point of the level.
+  assert.equal(priceDecoration(m, 'abc1', '4 inch', 48).total, 180)   // 48 × 2.50 + 60
+  assert.equal(priceDecoration(m, 'abc1', '12 inch', 10).total, 100)  // 10 × 4.00 + 60
+  assert.equal(priceDecoration(m, 'abc2', 'Standard', 10).total, 60)  // no setup fee
+  // perPiece is the sheet's number and never swallows the one-time fee.
+  const r = priceDecoration(m, 'abc1', '4 inch', 48)
+  assert.equal(r.perPiece, 2.5)
+  assert.equal(r.label, 'ABC1 · 4 inch')
+  // A name the subtype does not have IS a custom size — priced from the line, and flagged.
+  const custom = priceDecoration(m, 'abc1', '7.5 inch', 48, { customPrice: 3.25 })
+  assert.equal(custom.custom, true)
+  assert.equal(custom.unit, 3.25)
+  assert.equal(custom.total, 156)
+  assert.equal(findSize(m.subtypes[0], '4 INCH').price, 2.5, 'size names match case- and space-insensitively')
+  assert.equal(findSize(m.subtypes[0], '7.5 inch'), null)
+  // An empty box is "no price", not a free decoration.
+  assert.throws(() => priceDecoration(m, 'abc1', '7.5 inch', 48), e => e.status === 400)
+  // A saved size always prices from the sheet; a blank custom price cannot override it.
+  assert.equal(priceDecoration(m, 'abc1', '4 inch', 48, { customPrice: '' }).unit, 2.5)
+  // The picker offers the saved sizes plus whatever the line already uses.
+  assert.deepEqual(sizeOptions(m, 'abc1', ['7.5 inch']), ['4 inch', '12 inch', '7.5 inch'])
+})
+
+test('size rows are validated: a real price, an optional fee, unique names', () => {
+  const valid = m => validateCatalog({ methods: [m], materials: [] }, stock)
+  const withSizes = (sizes) => {
+    const m = newMethod('emb', 'Embroidery')
+    m.subtypes = [{ id: 'abc1', name: 'ABC1', active: true, sizes }]
+    return m
+  }
+  assert.doesNotThrow(() => valid(withSizes([{ name: '4 inch', price: 2.5, setup: 60 }, { name: '12 inch', price: 4, setup: null }])))
+  // A subtype with no sizes yet is legal — a shop adds the level before it prices it.
+  assert.doesNotThrow(() => valid(withSizes([])))
+  for (const bad of [
+    [{ name: '', price: 1, setup: null }],                 // unnamed size
+    [{ name: '4 inch', price: '2.50', setup: null }],      // a string price multiplies into NaN
+    [{ name: '4 inch', price: -1, setup: null }],          // negative money
+    [{ name: '4 inch', price: 1, setup: -5 }],             // negative setup
+    [{ name: '4 inch', price: 1, setup: 'x' }],            // a non-number fee
+    [{ name: '4 inch', price: 1, setup: null }, { name: ' 4 INCH ', price: 2, setup: null }], // duplicates
+  ]) assert.throws(() => valid(withSizes(bad)), e => e.status === 400, JSON.stringify(bad))
+})

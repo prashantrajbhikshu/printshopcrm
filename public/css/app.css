@@ -297,6 +297,59 @@ select.input { appearance: none; background-image: url("data:image/svg+xml,%3Csv
    aria-labelledby from the group instead of `for`. Styled identically so the card reads the same. */
 .field > .lbl { display: block; font-size: var(--fs-2xs); font-weight: 600; color: var(--txt-2); margin-bottom: var(--sp-3); text-transform: uppercase; letter-spacing: .5px; }
 .field label { display: block; font-size: var(--fs-2xs); font-weight: 600; color: var(--txt-2); margin-bottom: var(--sp-3); text-transform: uppercase; letter-spacing: .5px; }
+/* ---------- The New job form's "Options" fold ----------
+ * Garment and the shipping address are optional and usually filled in last, so they sit behind one
+ * toggle instead of pushing Cancel/Create job off the screen on every visit. The chevron is the
+ * app's single summary.fold-sum marker; only the row's own look is set here. */
+.job-more { margin: 0 0 var(--sp-5); border: 1px solid var(--line); border-radius: var(--r-md); background: var(--panel-2); }
+.job-more-sum { padding: var(--sp-4) var(--sp-5); font-size: var(--fs-2xs); font-weight: 600; color: var(--txt-2); text-transform: uppercase; letter-spacing: .5px; }
+.job-more-sum:hover { color: var(--txt); }
+.job-more-what { font-weight: 500; text-transform: none; letter-spacing: 0; color: var(--txt-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.job-more-body { padding: var(--sp-5) var(--sp-5) 0; border-top: 1px solid var(--line); }
+/* The size grid inside it: one small box per size, six across, wrapping on a phone. Small enough
+   that "S M L XL 2XL 3XL" reads as one row of an order pad rather than six form fields. */
+.job-sizes { display: grid; grid-template-columns: repeat(auto-fit, minmax(64px, 1fr)); gap: var(--sp-3); }
+.job-size { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.job-size > span { font-size: var(--fs-3xs); font-weight: 650; color: var(--txt-3); text-transform: uppercase; letter-spacing: .4px; text-align: center; }
+.job-size .input { padding: 6px 4px; text-align: center; font-variant-numeric: tabular-nums; font-size: var(--fs-sm); }
+/* The browser's spin buttons push the digits off-centre in a 64px box; the field is typed into. */
+.job-size .input::-webkit-outer-spin-button, .job-size .input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.job-size .input[type=number] { -moz-appearance: textfield; appearance: textfield; }
+.job-sizes-foot { display: flex; align-items: center; gap: var(--sp-4); margin-top: var(--sp-4); flex-wrap: wrap; }
+.job-sizes-foot .dim { font-size: var(--fs-3xs); }
+.job-sizes-foot .linkbtn { margin-left: auto; font-size: var(--fs-3xs); }
+.job-sizes-foot .linkbtn:disabled { color: var(--txt-3); cursor: default; text-decoration: none; }
+
+/* ---------- Today / Tomorrow / Day after, under a date field ----------
+ * A native date picker offers "Today" and stops. On a shop floor the commoner answer is tomorrow,
+ * so each due-date box carries three one-press chips under it: the word, the weekday and the day
+ * number, in that order — "Tomorrow · Sun 14". Three across on a desktop form, and they wrap to
+ * their own rows on a phone rather than shrinking the day number into illegibility. */
+/* auto-fit rather than a media query: three across wherever each gets ~72px — which is a half-width
+   field in the New job modal (253px, measured) as well as a full-width one on a phone — and a
+   tidy wrap only in something narrower than that. 88px left an orphaned "Day after" on its own
+   row in a two-column form, which reads as a broken layout rather than a choice. */
+.qdates { display: grid; grid-template-columns: repeat(auto-fit, minmax(72px, 1fr)); gap: var(--sp-3); margin-top: var(--sp-4); }
+.qdate {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 0; min-width: 0;
+  background: var(--panel-2); border: 1px solid var(--line-2); border-radius: var(--r-md);
+  padding: 6px 7px 7px; cursor: pointer; text-align: left; line-height: 1.3;
+  transition: background .12s, border-color .12s, transform .12s, box-shadow .12s;
+}
+.qdate:hover { border-color: color-mix(in srgb, var(--accent) 55%, var(--line-2)); background: color-mix(in srgb, var(--accent) 6%, var(--panel-2)); }
+.qdate:active { transform: translateY(1px); }
+.qdate:focus-visible { outline: 0; box-shadow: var(--ring); }
+/* A due-date field can sit in a two-column grid, which leaves each chip about 70px: the words
+   must never wrap (a wrapped "Day / after" makes one chip taller than its neighbours and reads as
+   broken), so they are set at the size that fits three-across, and shrink no further. */
+.qdate-l { font-size: 11.5px; font-weight: 650; color: var(--txt-2); white-space: nowrap; }
+.qdate-d { font-size: 10.5px; color: var(--txt-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* The chosen day, and the only one lit: a filled accent card with its edge picked out, so the
+   answer the shop gave is readable at a glance from the form rather than from the input's numbers. */
+.qdate.on { background: color-mix(in srgb, var(--accent) 15%, var(--panel-2)); border-color: var(--accent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent); }
+.qdate.on .qdate-l { color: var(--accent-text); }
+.qdate.on .qdate-d { color: color-mix(in srgb, var(--accent-text) 80%, var(--txt-2)); }
+
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-5); }
 /* Must live beside .grid2, ABOVE the mobile block that stacks them — a later base rule would
    override the media query and the three fields would stay side by side at 375px. */
@@ -938,6 +991,8 @@ kbd { background: var(--panel-2); border: 1px solid var(--line-2); border-bottom
   .grid2 > .field { margin-bottom: 0; }
   .grid3 { grid-template-columns: 1fr; }
   .grid4 { grid-template-columns: 1fr 1fr; }
+  /* Three one-press dates still fit a phone at 380px wide; below that they stack, because a
+     quarter-width chip truncates "Tomorrow" and the whole point is reading it without thinking. */
   .grid4 > .field { margin-bottom: 0; }
   .grid3 > .field { margin-bottom: 0; }
   .view { padding: var(--sp-6); }

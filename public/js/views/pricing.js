@@ -1,45 +1,55 @@
-import { api, $, $$, esc, money, setPage, toast, on, go, modal, closeModal, onOnce, announce, confirmModal, guardLeave, shopSymbol } from '../core.js'
+import { api, $, $$, on, esc, money, modal, closeModal, go, setPage, toast, onOnce, announce, confirmModal, guardLeave, shopSymbol } from '../core.js'
 import { decorationsView } from './decorations.js'
 
-/* Pricing Matrix + margin-floor guard — the shop's whole price grid, generated from its own
-   costing inputs, with the real margin of every cell and a hard flag on anything that loses money. */
-
-const DECOS = ['Screen Print', 'DTF Transfer', 'Embroidery', 'UV DTF', 'Vinyl', 'Patch']
-let state = { deco: 'Screen Print' }
-
-/** Which price card is showing. Screen print prices on colors; embroidery on stitch count; DTF on
- *  the square inch of film. They are genuinely different charts, so they get their own tabs. */
-let chart = 'screen'
+/* Decorations & pricing is one screen now: decorations → subtypes → sizes with a unit price.
+   The old Price book, its chart tabs and the advanced rule editor were four ways to say the same
+   thing, so #/pricing simply opens that screen. Everything below is kept for the two views that
+   still need it (the matrix editor's "leave these prices?" guard and the per-service price cards
+   the Price book API still serves); nothing routes to it any more. */
 
 export async function pricingView() {
   const requested = new URLSearchParams(location.hash.split('?')[1] || '').get('tab')
-  if (requested && ['screen', 'embroidery', 'dtf', 'book', 'matrices', 'decorations'].includes(requested)) chart = requested
-  setPage(chart === 'decorations' ? 'Decorations & pricing' : 'Pricing')
-  await loadChart(chart)
+  // The old Price book / chart screens are still reachable by an explicit tab, but nothing in the
+  // navigation points at them any more — they exist so a shop that bookmarked one is not dead-ended.
+  if (requested && ['screen', 'embroidery', 'dtf', 'book'].includes(requested)) {
+    setPage('Pricing')
+    return loadChart(requested)
+  }
+  setPage('Decorations & pricing')
+  return decorationsView()
 }
+
+/** Which legacy price card is showing. Only reached through ?tab= on #/pricing. */
+let chart = 'decorations'
+// The matrix controls the legacy chart screens read and write (renderChart/render, recompute).
+let state = { deco: 'Screen Print' }
+// The decoration list the legacy matrix "Decoration" select offers. Kept because those two
+// screens still render it; the live pricing UI reads the shop's own sheet instead.
+const DECOS = ['Screen Print', 'DTF Transfer', 'Embroidery', 'UV DTF', 'Vinyl', 'Patch']
 
 async function loadChart(which) {
-  // "Your matrices" and the configuration workspace are separate bodies under the Pricing tabs.
-  if (which === 'matrices') return go('/matrices')
-  if (which === 'decorations') { chart = which; return decorationsView() }
   chart = which
-  // Every branch below re-emits chartTabs(), which is the control that was just pressed — so the
-  // press destroyed its own button and dropped focus on <body>. board.js carries this rule for
-  // the board's filter chips and the gate asserts it there.
-  const wasTab = document.activeElement?.dataset?.c
-  const keepTab = () => { if (wasTab) $(`#pm-tabs [data-c="${CSS.escape(wasTab)}"]`)?.focus?.() }
-  if (which === 'book') { await loadBook(); return keepTab() }
-  const qs = which === 'screen' ? '' : `?chart=${which}`
-  const r = await api.get(`/api/pricing/matrix${qs}`)
+  if (which === 'book') return loadBook()
+  const r = await api.get(`/api/pricing/matrix${which === 'screen' ? '' : `?chart=${which}`}`)
   if (which === 'screen') { state = { ...r.defaults, deco: 'Screen Print' }; render(r.matrix, r.defaults) }
-  else { state = { ...r.defaults }; renderChart(r.matrix) }
-  keepTab()
+  else renderChart(r.matrix)
 }
 
-const chartTabs = () => `<div class="tabs" id="pm-tabs" style="margin-bottom:14px" role="tablist" aria-label="Price book views">
-  ${[['screen', 'Screen Print'], ['embroidery', 'Embroidery'], ['dtf', 'DTF'], ['book', 'Your prices'], ['matrices', 'Your matrices'], ...(window.__me?.can_manage === false ? [] : [['decorations', 'Decorations & pricing']])]
-    .map(([k, l]) => `<button type="button" role="tab" data-c="${k}" class="${chart === k ? 'on' : ''}" aria-selected="${chart === k}" tabindex="${chart === k ? 0 : -1}">${l}</button>`).join('')}
+/**
+ * Two links back to the screens that own this data. The old version of this strip was a tab list
+ * for Screen Print / Embroidery / DTF / Your prices / Your matrices / Decorations — six names for
+ * four ways of saying the same thing, on a product whose job is to record what a shop charges.
+ * What is left is the shape a shop actually uses: one decoration sheet, one matrix sheet.
+ */
+const chartTabs = () => `<div class="tabs" id="pm-tabs" role="group" aria-label="Pricing views">
+  <a class="btn ghost sm" href="#/pricing" aria-selected="${chart === 'decorations'}">Decorations &amp; pricing</a>
+  <a class="btn ghost sm" href="#/matrices" aria-selected="false">Your price matrices</a>
 </div>`
+
+/** The strip above is two plain links now, so there is nothing left for a tab wiring pass to do.
+ *  It stays because the legacy chart screens call it — the guard keeps those callers working
+ *  without resurrecting the old data-c tab buttons. */
+function wireTabs() {}
 
 /* ── The price book editor ────────────────────────────────────────────────────
    Every shop starts on a stock book so it can quote in its first minute. This screen exists so no
@@ -153,7 +163,6 @@ function wireBook(b) {
   bookData = b
   if (bookBound) return
   bookBound = true
-  onOnce($('#view'), '#pm-tabs button', (e, el) => { if (chart === 'decorations') return; leaveMatrix(() => loadChart(el.dataset.c)) })
 
   const readCard = (card) => {
     const g = (f) => card.querySelector(`[data-f="${f}"]`)?.value
@@ -393,9 +402,7 @@ function collectMatrixCells() {
   return cells
 }
 
-function wireTabs() {
-  on($('#pm-tabs'), '[data-c]', (_e, t) => loadChart(t.dataset.c))
-}
+// The tab strip is two links to #/pricing and #/matrices now — there is nothing to delegate.
 
 /**
  * The embroidery and DTF cards. Same shape as the screen-print grid — quantity down the side, the

@@ -2,7 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
 import { readFileSync } from 'node:fs'
-import { SIZES, sizeSummary, sizeKeys } from '../public/js/shared/pricing.js'
+import { SIZES, sizeSummary, sizeKeys, sizeTotal } from '../public/js/shared/pricing.js'
+import { quickDates } from '../public/js/core.js'
 
 /**
  * "On the jobs page the employee's own task should be highlighted, with an option to see only
@@ -85,10 +86,13 @@ function fixture({ d: board, staff, detail, customers }) {
     promptModal(opts) { ctx.__prompted = opts; return Promise.resolve(ctx.__promptAnswer ?? null) },
     formData: () => ({}),
     dueClass: () => '', dueLabel: (v) => String(v ?? ''), daysOut: () => 4, initials: (n) => String(n || '').slice(0, 2),
+    // The real one-press dates, not a stub: these tests read the job form's own markup, and a
+    // stand-in would hide a broken chip from them.
+    quickDates,
     onceClick: (node, _l, fn) => { if (node) { node.listeners = node.listeners || {}; node.listeners.click = fn } }, routeToken: () => 1, routeIsCurrent: () => true,
     // The real size logic, not a stub. A stub that answers [] makes every size grid look empty, so
     // a test can never tell the grid path from the fallback — which is exactly the bug being fixed.
-    SIZES, sizeSummary, sizeKeys, contactForm() {}, mountArtProduction() {},
+    SIZES, sizeSummary, sizeKeys, sizeTotal, contactForm() {}, mountArtProduction() {},
     window: { addEventListener() {}, __me: { shop_name: 'Test shop' } },
     // jobDetailView paints its cards into #view and then walks the painted markup by id
     // (document.getElementById). The Node stand-in above only records innerHTML, so this returns
@@ -239,7 +243,9 @@ test('the job form offers the shop\'s employees in a dropdown, not a blank text 
   let mounted = null
   f.ctx.modal = (opts) => { mounted = opts }
   await f.ctx.__form(null, () => {})
-  assert.match(mounted.body, /<select class="input" id="job-assigned" name="assigned_to">/)
+  // Matched on the attributes that matter, not the exact tag: the select also carries an
+  // aria-describedby now that the visible help sentence was removed from the form.
+  assert.match(mounted.body, /<select class="input" id="job-assigned" name="assigned_to"[^>]*>/)
   assert.match(mounted.body, /<option value="Marco">Marco<\/option>/)
   assert.match(mounted.body, /<option value="Priya Shah">Priya Shah<\/option>/)
   assert.match(mounted.body, /<option value="">Unassigned<\/option>/)
@@ -492,7 +498,13 @@ test('the last row is always "New customer", and it carries the job to Customers
 })
 
 test('coming back with a new customer reopens the job with them already chosen', async () => {
-  const draft = JSON.stringify({ title: 'Hats for the fair', quantities: '24 M / 36 L', garment: 'Richardson 112', due_date: '2026-12-20' })
+  // Each decoration line now carries its own piece count, so that is what the draft has to carry:
+  // the job-wide `quantities` box this test used to park is gone from the form.
+  const draft = JSON.stringify({
+    title: 'Hats for the fair', decoration: 'Screen Print', decoration_subtype: 'Front print', decoration_qty: 300,
+    decorations: JSON.stringify([{ decoration: 'Embroidery', subtype: 'Left chest logo', size: '', qty: 60 }]),
+    garment: 'Richardson 112', due_date: '2026-12-20',
+  })
   const f = fixture({ d: board(), staff: { members: [] } })
   f.ctx.__sessionData = { 'psc-job-draft': draft }
   let mounted = null
@@ -503,7 +515,9 @@ test('coming back with a new customer reopens the job with them already chosen',
   assert.match(mounted.body, /value="Acme Tees"/)
   // …and the job that was half-written is still there.
   assert.match(mounted.body, /value="Hats for the fair"/)
-  assert.match(mounted.body, /value="24 M \/ 36 L"/)
+  assert.match(mounted.body, /id="job-deco-qty"[^>]*value="300"/, 'the first decoration keeps its count')
+  assert.match(mounted.body, /data-deco-qty="1"[^>]*value="60"|value="60"[^>]*data-deco-qty="1"/,
+    'and the extra decoration keeps its own')
   assert.match(mounted.body, /value="Richardson 112"/)
   assert.match(mounted.body, /value="2026-12-20"/)
 })

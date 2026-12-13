@@ -2,6 +2,26 @@
 import { api, $, $$, esc, setPage, toast, modal, closeModal, go, fmtDate, onOnce } from '../core.js'
 import { mountShipments } from '../shared/shipments.js'
 import { mountLabels } from '../shared/shipping-labels.js'
+/**
+ * Every decoration on the job, with the subtype and the pieces it covers.
+ *
+ * The floor header used to name only jobs.decoration, so a job that prints 300 fronts and 60 left
+ * chests read there as one decoration. `decorations` is the JSON column; a job stored before it
+ * existed (or with no extras) reads exactly as it always did.
+ */
+function decoLine(j) {
+  const out = []
+  if (j?.decoration) out.push(`${j.decoration}${j.decoration_subtype ? ` · ${j.decoration_subtype}` : ''}${Number(j.decoration_qty) > 0 ? ` — ${j.decoration_qty} pc` : ''}`)
+  let extra = []
+  try { extra = typeof j?.decorations === 'string' ? JSON.parse(j.decorations || '[]') : (j?.decorations || []) } catch { extra = [] }
+  for (const d of Array.isArray(extra) ? extra : []) {
+    if (!d?.decoration) continue
+    out.push(`${d.decoration}${d.subtype ? ` · ${d.subtype}` : ''}${Number(d.qty) > 0 ? ` — ${d.qty} pc` : ''}`)
+  }
+  // A stale writer can repeat line 1 inside the JSON; show it once.
+  return [...new Set(out)]
+}
+
 const stages = ['new', 'art_approval', 'prepress', 'production', 'qc', 'shipping']
 const options = (values, current) =>
   values
@@ -82,7 +102,11 @@ export async function productionJobView(id) {
   )
   const next = d.tasks.find((t) => t.status === 'pending')
   $('#view').innerHTML =
-    `<div class="stack production-page"><div class="prod-job-heading"><div><h2>${esc(j.title)}</h2><p>${esc(j.decoration || '')} · ${esc(j.quantities || 'Counts below')}${j.due_date ? ` · due ${esc(fmtDate(j.due_date))}` : ''}</p><p style="white-space:pre-wrap">${esc(j.notes || '')}</p></div><button id="prod-label" class="btn ghost">Print QR label</button></div>
+    `<div class="stack production-page"><div class="prod-job-heading"><div><h2>${esc(j.title)}</h2>
+    ${decoLine(j)
+      ? `<div class="wrap-row" style="gap:6px;margin:4px 0 6px">${decoLine(j).map((d) => `<span class="tag">${esc(d)}</span>`).join('')}</div>`
+      : ''}
+    <p>${esc(j.quantities || 'Counts below')}${j.due_date ? ` · due ${esc(fmtDate(j.due_date))}` : ''}</p><p style="white-space:pre-wrap">${esc(j.notes || '')}</p></div><button id="prod-label" class="btn ghost">Print QR label</button></div>
     ${timingPanel(d)}
     ${next ? `<section class="card card-b prod-next"><span class="dim">NEXT TASK · ${esc(next.department)}</span><h2>${esc(next.title)}</h2><p>${esc(d.members.find((m) => m.id === next.assigned_id)?.name || 'Available to any team member')}</p>${next.can_complete === true ? `<button class="btn primary" data-task-action="complete" data-task-id="${next.id}">Complete task</button>` : `<p role="status">${esc(next.completion_blocked || next.blocked || 'This task is not available to complete. Refresh the job to check its current assignment and status.')}</p>`}</section>` : d.tasks.length ? '<p class="prod-ready">All tasks resolved.</p>' : '<p>No task workflow on this job yet.</p>'}
     ${!d.tasks.length && d.manager ? '<button class="btn" id="prod-apply">Choose workflow</button>' : ''}

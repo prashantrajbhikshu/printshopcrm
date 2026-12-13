@@ -2,8 +2,9 @@ import { duplicateEstimateModal } from '../shared/estimate-duplicate.js'
 import { locationPricing, normalizeLocationItem, pickedLocation } from '../shared/location-pricing.js'
 import { unsupportedScreenPrintMethods } from '../shared/capacity-scope.js'
 import { recipientsPanel, bindRecipientEditor } from '../shared/billing-recipients.js'
-import { api, $, $$, el, esc, money, money0, moneyShort, undoable, fmtDate, pill, setPage, empty, toast, go, on, formData, modal, closeModal, confirmModal, today , localDay, copyText, guardLeave, onOnce, onceClick, routeToken, routeIsCurrent } from '../core.js'
+import { api, $, $$, el, esc, money, money0, moneyShort, undoable, fmtDate, pill, setPage, empty, toast, go, on, formData, modal, closeModal, confirmModal, today , localDay, copyText, guardLeave, onOnce, onceClick, routeToken, routeIsCurrent, shopSymbol } from '../core.js'
 import { COMMON_SIZES, SIZES, sizeTotal, sizeSummary, lineUpcharges, lineAmount, lineQty, lineUpcharge, computeTotals, jobCost, margin, marginVerdict, lineBlankCost, lineBlankCostKnown, guessColors, priceForMargin, raiseToSubtotal, valuePerHour } from '../shared/pricing.js'
+import { activeMethods, subtypesOf, sizeOptions, findSize } from '../shared/decorations.js'
 import { quoteModal } from './quote.js'
 import { fetchStock, knownStock, paintStock, stampSkus, stockLineText } from '../shared/stock.js'
 import { PAGE, listState, applyList, sortTh, toggleSort, listFoot } from '../shared/list-tools.js'
@@ -98,6 +99,9 @@ export async function estimateEditor(id) {
   const params = new URLSearchParams(location.hash.split('?')[1] || '')
   const { contacts } = await api.get('/api/contacts')
   const settings = (await api.get('/api/settings')).settings
+  // Decorations → subtypes → sizes, the sheet the shop maintains in Decorations & pricing. A
+  // failure here must not block quoting, so the line picker simply does not appear.
+  const decorations = await api.get('/api/decorations/picker').then((r) => r.decorations || []).catch(() => [])
   let est = isNew
     ? { contact_id: +params.get('contact') || 0, items: [blankItem()], notes: '' } // never preselect, avoids quoting the wrong customer
     : await api.get(`/api/estimates/${id}`)
@@ -111,6 +115,8 @@ export async function estimateEditor(id) {
   setPage(isNew ? 'New estimate' : `Edit ${est.estimate_number}`, `<button class="btn ghost" id="cancel">Cancel</button><button class="btn" id="save">${isNew ? 'Create estimate' : 'Save'}</button>`,
     `<a href="#/estimates">Estimates</a> /`)
 
+  // decoPanel() needs the per-subtype size lists, so the editor markup carries an empty slot and
+  // the panel is dropped into it once the handlers below exist.
   $('#view').innerHTML = `<div class="card" style="max-width:1000px">
     <div class="card-b">
       ${!isNew && ['approved','sent','invoiced'].includes(est.status) ? '<p class="dim">Changing the customer, quoted work, price, tax, notes, turnaround, addresses or terms saves a new draft and expires the previous approval link. Send the new link for approval; earlier approval evidence stays in the history.</p>' : ''}
@@ -141,6 +147,7 @@ export async function estimateEditor(id) {
           <button class="btn ghost sm" id="read-email">Read from email</button>
           <button class="btn ghost sm" id="quote-calc">Price calculator</button>
         </div>
+        <div id="deco-pick-slot"></div>
         <div class="totbox">
           <div><span>Pieces</span><span id="pcs" class="dim">0</span></div>
           <div><span>Subtotal</span><span id="sub">$0.00</span></div>
@@ -706,11 +713,134 @@ export async function estimateEditor(id) {
   }
   on($('#rows'), '[data-mx]', (_e, t) => priceFromMatrix(+t.dataset.mx))
 
+  /* ── decoration → subtype → size ──────────────────────────────────────────────
+   * The three lists the shop maintains in Decorations & pricing, offered on the quote. Choosing a
+   * size with a saved price stamps that unit price on the line and records which subtype and size
+   * the line is, so the PDF, the work ticket and a later reorder all say the same words.
+   *
+   * A size that is not on the saved list is a CUSTOM size: the employee types the name and the
+   * price, the line is priced exactly like that, and nothing is written back to the sheet — a
+   * manager adds it to the list (so the next quote offers it) from Decorations & pricing. */
+  const decoState = { method: '', subtype: '', size: '', custom: false }
+  const decoMethod = () => decorations.find((d) => d.id === decoState.method) || null
+  const decoSubtype = () => (decoMethod()?.subtypes || []).find((s) => s.id === decoState.subtype) || null
+  const decoPanel = () => {
+    const m = decoMethod()
+    const subs = m ? subtypesOf(m) : []
+    const sizes = m && decoState.subtype ? sizeOptions(m, decoState.subtype) : []
+    return `<div class="deco-pick" id="deco-pick" aria-label="Add a decoration">
+    <div class="field"><label for="deco-method">Decoration</label>
+      <select class="input" id="deco-method" ${decorations.length ? '' : 'disabled'}>
+        <option value="">${decorations.length ? 'Choose a decoration…' : 'No decorations set up yet'}</option>
+        ${decorations.map((d) => `<option value="${esc(d.id)}" ${d.id === decoState.method ? 'selected' : ''}>${esc(d.name)}</option>`).join('')}
+      </select></div>
+    <div class="field"><label for="deco-subtype">Subtype</label>
+      <select class="input" id="deco-subtype" ${m && subs.length ? '' : 'disabled'}>
+        <option value="">${!m ? 'Pick a decoration first' : subs.length ? 'Choose a subtype…' : 'This decoration has no subtypes'}</option>
+        ${subs.map((s) => `<option value="${esc(s.id)}" ${s.id === decoState.subtype ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}
+      </select></div>
+    <div class="field"><label for="deco-size">Size</label>
+      <select class="input" id="deco-size" ${decoState.subtype ? '' : 'disabled'}>
+        <option value="">${!decoState.subtype ? 'Pick a subtype first' : sizes.length ? 'Choose a size…' : 'No saved sizes'}</option>
+        ${sizes.map((name) => `<option value="${esc(name)}" ${name === decoState.size && !decoState.custom ? 'selected' : ''}>${esc(name)}</option>`).join('')}
+        <option value="__custom" ${decoState.custom ? 'selected' : ''}>Custom size…</option>
+      </select></div>
+    <div class="field deco-custom" ${decoState.custom ? '' : 'hidden'}><label for="deco-custom-name">Custom size</label>
+      <input class="input" id="deco-custom-name" maxlength="40" placeholder="e.g. 7.5 inch" value="${decoState.custom ? esc(decoState.size) : ''}"></div>
+    <div class="field deco-custom" ${decoState.custom ? '' : 'hidden'}><label for="deco-custom-price">Unit price (${esc(shopSymbol())})</label>
+      <input class="input" id="deco-custom-price" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0.00"></div>
+    <div class="field deco-add">
+      <button type="button" class="btn sm" id="deco-add" ${decoState.subtype && (decoState.size || decoState.custom) ? '' : 'disabled'}>Add to quote</button></div>
+  </div>`
+  }
+
+  /** Re-draw just the picker and put focus back where the shop was — no lost tab stop. */
+  const redrawPicker = (focusId) => {
+    const current = $('#deco-pick')
+    if (current) current.outerHTML = decoPanel()
+    bindDecoPanel()
+    if (focusId) $(focusId)?.focus?.()
+  }
+
+  /** Put the picked decoration on a new line, priced from the sheet (or the typed custom price). */
+  const addDecorationLine = () => {
+    const m = decoMethod(), sub = decoSubtype()
+    if (!m || !sub) return toast('Choose a decoration and a subtype first.', true)
+    const size = decoState.size.trim()
+    if (!size) return toast('Choose a size, or pick Custom size.', true)
+    const row = findSize(sub, size)
+    let customPrice = null
+    if (!row) {
+      const typed = $('#deco-custom-price')?.value
+      if (typed === '' || typed == null) return toast('Type the price for this custom size.', true)
+      customPrice = Number(typed)
+    }
+    // A decoration is priced on the run, so its quantity is the pieces already on the quote rather
+    // than a second size grid that would double-count them. The qty box stays editable.
+    const pieces = Math.max(1, items.reduce((n, it) => n + (it.sizes ? sizeTotal(it.sizes) : 0), 0))
+    const line = blankFee()
+    line.description = `${m.name} — ${sub.name}, ${size}`
+    line.detail = `Per piece, ${pieces} pc${pieces === 1 ? '' : 's'}`
+    line.decoration = m.name
+    line.decoration_subtype = sub.name
+    line.decoration_size = size
+    line.decoration_custom_size = !row
+    line.sizes = undefined
+    line.qty = pieces
+    line.unit_price = row ? Number(row.price) : customPrice
+    // A saved one-time fee travels with the size, as a separate fee line — the same shape the
+    // price book hands over, so nothing downstream needs a second code path.
+    const setup = row && row.setup != null ? Number(row.setup) : 0
+    // An untouched blank first row is the editor's default, not a line the shop asked for.
+    const empty = items.length === 1 && !String(items[0].description || '').trim() && !lineQty(items[0])
+    if (empty) items[0] = line; else items.push(line)
+    if (setup > 0) {
+      const fee = blankFee()
+      fee.description = `${m.name} setup — ${sub.name}, ${size}`
+      fee.decoration = m.name
+      fee.qty = 1
+      fee.unit_price = setup
+      items.push(fee)
+    }
+    markEditorDirty(); draw()
+    decoState.size = ''; decoState.custom = false
+    redrawPicker('#deco-method')
+    toast(row
+      ? `Added ${m.name} · ${sub.name} · ${size} at ${money(line.unit_price)} each${setup > 0 ? `, plus ${money(setup)} setup` : ''}`
+      : `Added ${m.name} · ${sub.name} · ${size} at your custom ${money(line.unit_price)} each — add it to your sheet in Decorations & pricing to reuse it`)
+  }
+
+  function bindDecoPanel() {
+    const methodSel = $('#deco-method'), subSel = $('#deco-subtype'), sizeSel = $('#deco-size')
+    if (!methodSel) return
+    methodSel.onchange = () => {
+      decoState.method = methodSel.value; decoState.subtype = ''; decoState.size = ''; decoState.custom = false
+      redrawPicker('#deco-subtype')
+    }
+    if (subSel) subSel.onchange = () => {
+      decoState.subtype = subSel.value; decoState.size = ''; decoState.custom = false
+      redrawPicker('#deco-size')
+    }
+    if (sizeSel) sizeSel.onchange = () => {
+      decoState.custom = sizeSel.value === '__custom'
+      decoState.size = decoState.custom ? (decoState.size || '') : sizeSel.value
+      redrawPicker(decoState.custom ? '#deco-custom-name' : '#deco-add')
+    }
+    const nameBox = $('#deco-custom-name')
+    if (nameBox) nameBox.oninput = () => {
+      decoState.size = nameBox.value
+      const btn = $('#deco-add'); if (btn) btn.disabled = !(decoState.subtype && decoState.size.trim())
+    }
+    $('#deco-add')?.addEventListener('click', addDecorationLine)
+  }
+
   const addLine = (mk) => { items.push(mk()); markEditorDirty(); draw(); $$('#rows .ir').pop().querySelector('input').focus() }
   $('#add').onclick = () => addLine(blankItem)
   $('#add-fee').onclick = () => addLine(blankFee)
   $('#add-disc').onclick = () => addLine(blankDiscount)
   $('#add-matrix').onclick = () => priceFromMatrix()
+  // Fill the slot now that decoPanel() and its handlers are defined.
+  { const slot = $('#deco-pick-slot'); if (slot) { slot.outerHTML = decoPanel(); bindDecoPanel() } }
   // The rush tier belongs to the DOCUMENT, not to a line: it is what the floor is promised, and
   // estimates.rush_days is what jobScheduleFromEstimate reads at convert. The calculator charges
   // for it per piece; this is where the days it charged for stop being thrown away.

@@ -164,3 +164,20 @@ test('boot reads the preferred department from /api/auth/me and navigation refre
   assert.match(app, /addEventListener\('psc:settings', refreshChrome\)/, 'saving Settings still re-reads settings')
   assert.match(read('server.mjs'), /preferred_department: req\.member \?/)
 })
+
+test('a shell whose module never runs says so instead of looking like an idle, dead app', () => {
+  const shell = read('public/index.html')
+  // #nav is empty in the markup and every topbar control is inert until app.js runs, so a shell
+  // that never boots is indistinguishable from a working app with nothing to do. The watchdog is
+  // the only thing that tells the person their browser did not run the app.
+  assert.match(shell, /__pscBooted/, 'the shell must know when boot() reached a painted screen')
+  assert.match(shell, /PrintShopCRM did not start/, 'a module that never runs must be reported')
+  assert.match(shell, /id="psc-repair"/, 'the report must offer the repair that actually fixes a stale cache')
+  assert.match(shell, /serviceWorker\.getRegistrations\(\)[\s\S]{0,200}unregister/,
+    'repair must drop the service worker, not just reload into the same cached shell')
+  assert.match(shell, /caches\.keys\(\)/, 'repair must also drop the cached shell')
+  // The watchdog must stand down once boot() has explained a failed start itself.
+  assert.match(shell, /__pscFail/)
+  assert.match(read('public/js/app.js'), /window\.__pscFail = true/, 'bootFailed() must claim the screen')
+  assert.match(read('public/js/app.js'), /window\.__pscBooted = true/, 'a reached boot must disarm the watchdog')
+})

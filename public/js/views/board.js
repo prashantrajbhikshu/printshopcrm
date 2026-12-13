@@ -1,5 +1,5 @@
-import { api, store, session, $, $$, el, esc, icon, money, fmtDate, relTime, pill, setPage, empty, toast, undoable, go, on, modal, closeModal, confirmModal, promptModal, formData, dueClass, dueLabel, daysOut, initials, onceClick, routeToken, routeIsCurrent, shopSymbol } from '../core.js'
-import { SIZES, sizeSummary, sizeKeys } from '../shared/pricing.js'
+import { api, store, session, $, $$, el, esc, icon, money, fmtDate, relTime, pill, setPage, empty, toast, undoable, go, on, modal, closeModal, confirmModal, promptModal, formData, dueClass, dueLabel, daysOut, initials, onceClick, routeToken, routeIsCurrent, shopSymbol, quickDates } from '../core.js'
+import { SIZES, sizeSummary, sizeKeys, sizeTotal } from '../shared/pricing.js'
 import { contactForm } from './contacts.js'
 import { mountArtProduction } from '../art-production.js'
 
@@ -26,6 +26,164 @@ const DECORATIONS = ['Screen Print', 'DTF Transfer', 'Embroidery', 'UV DTF', 'Vi
 const decoOptions = (cur) => {
   const list = cur && !DECORATIONS.includes(cur) ? [cur, ...DECORATIONS] : DECORATIONS
   return list.map((d) => `<option ${d === (cur || 'Screen Print') ? 'selected' : ''}>${esc(d)}</option>`).join('')
+}
+
+/**
+ * The same dropdown, drawn from the shop's own decoration sheet — Decorations & pricing is where
+ * those names live now.
+ *
+ * A decoration the shop has switched off must NOT come back through the built-in list. This used
+ * to union the shop's names with the eight built-ins, so "Remove decoration" on UV DTF hid it on
+ * the pricing sheet and it reappeared on the very next job form. Hidden is hidden: a name from the
+ * sheet is offered only when it is active, and the built-ins are only offered to a shop that has
+ * not set up a sheet at all — the first-minute case decoOptions() covers.
+ *
+ * The value already on this job is never dropped (decoOptions' rule): an existing job keeps saying
+ * what it was made as, even if the shop has since hidden or renamed it.
+ */
+export const decoOptionsFor = (cur, decorations = []) => {
+  const sheet = (decorations || []).filter((d) => d && String(d.name || '').trim())
+  const active = sheet.filter((d) => d.active !== false).map((d) => String(d.name).trim())
+  const base = [...new Set(sheet.length ? active : DECORATIONS)]
+  const list = cur && !base.includes(cur) ? [cur, ...base] : base
+  if (!list.length) return '<option value="">No decorations set up</option>'
+  return list.map((d) => `<option ${d === (cur || (sheet.length ? '' : 'Screen Print')) ? 'selected' : ''}>${esc(d)}</option>`).join('')
+}
+
+/**
+ * The Subtype dropdown that follows the chosen decoration, and the size dropdown that follows the
+ * subtype. A decoration with no subtypes (or a name that is not in the shop's list) simply does
+ * not show them — this is the same three-level pick the estimate editor offers, without making the
+ * job form depend on a sheet being maintained.
+ *
+ * Nothing is priced here. The subtype and size chosen are recorded on the job in `notes`-free
+ * fields (see the form's submit path) so the work ticket can print them.
+ */
+export function subtypeOptions(decorations, methodName, current = '') {
+  const d = (decorations || []).find((x) => x.name === methodName)
+  // A subtype the shop switched off is not offered — only the one this job already carries.
+  const subs = (d?.subtypes || []).filter((s) => s.active !== false)
+  const keep = String(current || '').trim()
+  if (!subs.length && !keep) return ''
+  const names = subs.map((s) => s.name)
+  const list = keep && !names.includes(keep) ? [keep, ...names] : names
+  return `<option value="">${list.length ? 'No subtype' : ''}</option>${list.map((n) => `<option ${n === keep ? 'selected' : ''}>${esc(n)}</option>`).join('')}`
+}
+
+export function sizesFor(decorations, methodName, subtypeName) {
+  const d = (decorations || []).find((x) => x.name === methodName)
+  const s = (d?.subtypes || []).find((x) => x.name === subtypeName && x.active !== false)
+  return (s?.sizes || []).map((r) => r.name)
+}
+
+/* ---------- more than one decoration on a job ------------------------------------------------
+ *
+ * A real job is often "front print + left chest + a back tag", and the job form could record only
+ * one of them. These helpers hold the extra lines in the same shape as the single one — a
+ * decoration, its subtype and its size — so the record reads the same however many there are.
+ *
+ * Storage: `decoration`/`decoration_subtype`/`decoration_size` keep the FIRST line, exactly as
+ * before, because the work ticket, the QR label and the production auto-match all read those
+ * columns. Line 2 onwards lives in the job's `decorations` JSON column. A single-decoration job
+ * therefore stores the identical row it always did, and an older build that has never heard of the
+ * column still shows the first decoration correctly.
+ */
+// The column is SQLite TEXT, so it arrives as JSON; a caller passing an array works too.
+const asList = (v) => {
+  if (Array.isArray(v)) return v
+  if (typeof v === 'string' && v.trim()) { try { const p = JSON.parse(v); return Array.isArray(p) ? p : [] } catch { return [] } }
+  return []
+}
+
+/**
+ * Every decoration line on a job: the legacy triple first, then the extras.
+ *
+ * Each line carries its own `qty` — the pieces that get THIS decoration. A 300-piece run can have
+ * 300 front prints, 60 left chests and 40 back tags, and a single job-wide number cannot say that:
+ * the floor prints the wrong count and the price is computed against the wrong pieces. `qty` is
+ * blank when the shop has not said, and a job stored before quantities existed reads as the job's
+ * own piece count so an old job still describes itself correctly.
+ */
+export function decorationLines(row = {}) {
+  const qtyOf = (v, fallback) => {
+    const n = Number(v)
+    return Number.isFinite(n) && n > 0 ? Math.round(n) : fallback
+  }
+  // A job stored before per-decoration counts: the pieces are the job's, so that is the honest
+  // answer for its single decoration rather than an empty box the shop has to fill in again.
+  const jobPieces = Number(row.pieces) || Number(row.total_pieces) || 0
+  const legacy = qtyOf(row.decoration_qty, 0) || (jobPieces > 0 ? jobPieces : '')
+  const first = {
+    decoration: String(row.decoration || '').trim(),
+    subtype: String(row.decoration_subtype || '').trim(),
+    size: String(row.decoration_size || '').trim(),
+    qty: legacy,
+  }
+  // Older readers pass only the array; keep the first line if it is already in it.
+  const extras = asList(row.decorations).map((d) => ({
+    decoration: String(d?.decoration || '').trim(), subtype: String(d?.subtype || '').trim(), size: String(d?.size || '').trim(),
+    qty: qtyOf(d?.qty, 0) || '',
+  })).filter((d) => d.decoration)
+  const same = (d) => d.decoration === first.decoration && d.subtype === first.subtype && d.size === first.size && d.qty === first.qty
+  const rest = extras.filter((d) => !same(d))
+  return first.decoration ? [first, ...rest.filter((_, i) => i < 7)] : rest.filter((_, i) => i < 8)
+}
+
+/** The `decorations` payload for the lines after the first ('' when there are none). */
+export function extraDecorations(lines) {
+  const list = asList(lines).slice(1)
+    .map((d) => ({
+      decoration: String(d?.decoration || '').trim(), subtype: String(d?.subtype || '').trim(), size: String(d?.size || '').trim(),
+      qty: Number(d?.qty) > 0 ? Math.round(Number(d.qty)) : 0,
+    }))
+    .filter((d) => d.decoration)
+    // Eight decorations to a job: line 1 plus these seven. Capped here as well as on the server so
+    // the form and the API agree on what "too many" means.
+    .slice(0, 7)
+  return list.length ? JSON.stringify(list) : ''
+}
+
+/**
+ * What the job actually is, as the floor reads it back: every decoration, its subtype, and how
+ * many pieces get it. Empty when the job has named no decoration at all.
+ */
+export function decorationSummary(row = {}) {
+  return decorationLines(row)
+    .filter((l) => l.decoration)
+    .map((l) => ({
+      decoration: l.decoration,
+      subtype: l.subtype || '',
+      size: l.size || '',
+      label: [l.decoration, l.subtype].filter(Boolean).join(' · '),
+      qty: Number(l.qty) > 0 ? Math.round(Number(l.qty)) : 0,
+    }))
+}
+
+/** One extra decoration line's three selects and its piece count. `i` is its index in the list. */
+export function extraDecoRow(decorations, line = {}, i = 1) {
+  const qty = Number(line.qty) > 0 ? Math.round(Number(line.qty)) : ''
+  return `<div class="job-deco-row" data-deco-row="${i}">
+    <div class="field"><label for="job-deco-${i}">Decoration ${i + 1}</label>
+      <select class="input" id="job-deco-${i}" data-deco-method="${i}">${decoOptionsFor(line.decoration, decorations)}</select></div>
+    <div class="field"><label for="job-sub-${i}">Subtype ${i + 1}</label>
+      <select class="input" id="job-sub-${i}" data-deco-sub="${i}">${subtypeOptions(decorations, line.decoration, line.subtype)}</select></div>
+    <div class="field"><label for="job-size-${i}">Size ${i + 1}</label>
+      <select class="input" id="job-size-${i}" data-deco-size="${i}">${sizeFieldOptions(decorations, line.decoration, line.subtype, line.size)}</select></div>
+    <div class="field"><label for="job-qty-${i}">Quantity ${i + 1}</label>
+      <input class="input" id="job-qty-${i}" data-deco-qty="${i}" type="number" min="0" step="1" inputmode="numeric"
+             value="${qty}" placeholder="e.g. 60"></div>
+    <button type="button" class="btn ghost sm" data-deco-drop="${i}" aria-label="Remove decoration ${i + 1}">Remove</button>
+  </div>`
+}
+
+/** The size `<option>`s for a job, keeping a size already on the job even if the sheet changed. */
+export function sizeFieldOptions(decorations, methodName, subtypeName, current = '') {
+  const keep = String(current || '').trim()
+  const names = sizesFor(decorations, methodName, subtypeName)
+  const list = keep && !names.includes(keep) ? [keep, ...names] : names
+  if (!list.length && !keep) return '<option value="">No sizes set up</option>'
+  return [keep ? '' : `<option value="">${list.length ? 'No size' : ''}</option>`,
+    ...list.map((n) => `<option value="${esc(n)}" ${n === keep ? 'selected' : ''}>${esc(n)}</option>`)].join('')
 }
 
 /* "My jobs | Everyone". Remembered on this device, not in the shop's settings: a person on the
@@ -346,11 +504,14 @@ export async function jobForm(job, after, opts) {
   //
   // /api/products is in the SAME round trip. It used to be a third await after these two resolved —
   // a second network wait, in series, on the path to every "New job".
-  const [{ contacts }, staff, { garments = [] }] = await Promise.all([
+  const [{ contacts }, staff, { garments = [] }, { decorations = [] }] = await Promise.all([
     api.get('/api/contacts'),
     api.get('/api/staff').catch(() => ({ members: [], auth: false, me: null })),
     api.get('/api/products').catch(() => ({ garments: [] })),
-  ])
+    // The shop's own decorations and their subtypes, for the same dropdown the estimate editor
+    // uses. A failure here leaves the eight built-ins in place, which is the old behaviour.
+    api.get('/api/decorations/picker').catch(() => ({ decorations: [] })), // picker: one round trip
+  ]) // const [{ contacts }, staff, { garments = [] }, { decorations = [] }] = await Promise.all(
   const members = staff?.members || []
   const knownNames = staff?.known || []
   // The dropdown appears as soon as there is anyone to pick: staff logins, or a name already on the
@@ -376,6 +537,36 @@ export async function jobForm(job, after, opts) {
   // The customer just created comes back as an explicit id (see boardView), so the job reopens
   // with them already chosen rather than asking the shop to type the name it entered a moment ago.
   const pre = opts?.contact ? contacts.find((c) => c.id === +opts.contact) || null : null
+  // Decoration lines 2..8, as stored. Line 1 is the three columns above, so an edit shows the
+  // first decoration in the same place it has always been and the extras underneath it.
+  const lines = decorationLines(job || draft || {})
+  const extraLines = lines.slice(1)
+  /* The size grid.
+   *
+   * A job with no per-size counts is not a smaller job, it is an unplanned one: jobPieces() reads
+   * jobs.sizes, so with no grid the job books zero press minutes in Capacity, prints a blank size
+   * table on the work ticket and orders no blanks on the purchase order. Until now the only ways
+   * into jobs.sizes were converting an estimate and the per-garment split editor — and the split
+   * editor opens only from a 409 that the (since removed) free-text Quantities box used to
+   * provoke. A job typed straight onto the board therefore had no route to a size breakdown at all.
+   *
+   * The grid lives behind "Options" with the garment and the address, because most walk-ins know
+   * their counts and the rest do not. It posts through the `quantities` text ("24 S / 36 M") that
+   * POST and PUT already parse into a real grid — the same tested path an estimate conversion
+   * uses — so nothing about storage changes.
+   */
+  const storedGrid = (() => {
+    const raw = job?.sizes
+    if (raw && typeof raw === 'object') return raw
+    try { const g = JSON.parse(String(raw || '{}')); return g && typeof g === 'object' ? g : {} } catch { return {} }
+  })()
+  // The everyday columns, plus any size this job already carries so an edit can never hide a count
+  // it was asked to keep (a 6XL or a tall the shop quoted once).
+  const everyday = ['S', 'M', 'L', 'XL', '2XL', '3XL']
+  const carried = Object.keys(storedGrid).filter((k) => Number(storedGrid[k]) > 0)
+  const moreSizes = SIZES.filter((sz) => !everyday.includes(sz))
+  const grid = Object.fromEntries(Object.entries(storedGrid).map(([k, v]) => [k, Number(v) || 0]))
+  const sizeGrid = [...everyday, ...carried.filter((k) => !everyday.includes(k))]
   // The garment is what the purchase order buys. A job typed onto the board had no field for it
   // anywhere in the product, so its PO came back with no SKU and no cost and could never be
   // submitted. The datalist is the shop's own catalogue, and the style number has to stay ahead
@@ -391,39 +582,136 @@ export async function jobForm(job, after, opts) {
           <input type="hidden" name="contact_id" value="${job?.contact_id ?? pre?.id ?? ''}">
           <div class="cac-list" id="cac-list" role="listbox" hidden></div>
         </div>
-        <div id="cac-hint" class="dim" style="font-size:11.5px;margin-top:5px">${job
+        <span id="cac-hint" class="sr-only">${job
           ? 'The customer is fixed once a job exists.'
-          : 'Suggestions appear as you type. Not in the list? Create them — the job comes back with them already chosen.'}</div></div>
+          : 'Type to search customers. The last suggestion creates a new one and returns to this job.'}</span></div>
       <div class="field"><label>Job title *</label><input class="input" name="title" value="${esc(job?.title || draft?.title || '')}" placeholder="200 tees — 2 color front"></div>
-      <div class="grid2">
-        <div class="field"><label>Decoration</label><select class="input" name="decoration">
-          ${decoOptions(job?.decoration || draft?.decoration)}</select></div>
-        <div class="field"><label>Quantities</label><input class="input" name="quantities" value="${esc(job?.quantities || draft?.quantities || '')}" placeholder="24 S / 60 M / 80 L / 36 XL"></div>
+      <div class="field"><label for="job-deco">Decoration</label>
+        <select class="input" name="decoration" id="job-deco">
+          ${decoOptionsFor(job?.decoration || draft?.decoration, decorations)}</select></div>
+      <div class="grid3" id="job-shape">
+        <div class="field"><label for="job-subtype">Subtype</label>
+          <select class="input" id="job-subtype" name="decoration_subtype">
+            ${subtypeOptions(decorations, job?.decoration || draft?.decoration, job?.decoration_subtype || '')}
+          </select></div>
+        <div class="field"><label for="job-size">Decoration size</label>
+          <select class="input" id="job-size" name="decoration_size">
+            ${sizeFieldOptions(decorations, job?.decoration || draft?.decoration, job?.decoration_subtype || '', job?.decoration_size || '')}
+          </select></div>
+        <div class="field"><label for="job-deco-qty">Quantity</label>
+          <input class="input" id="job-deco-qty" name="decoration_qty" type="number" min="0" step="1" inputmode="numeric"
+                 value="${Number(lines[0]?.qty) > 0 ? Math.round(Number(lines[0].qty)) : ''}" placeholder="e.g. 300" aria-label="Quantity — pieces getting this decoration"></div>
       </div>
-      <div class="field"><label>Garment</label>
-        <input class="input" name="garment" list="garment-styles" value="${esc(job?.garment || draft?.garment || '')}"
-               placeholder="Gildan 5000 Heavy Cotton Tee — Black">
-        <datalist id="garment-styles">${garments.map((g) => `<option value="${esc([g.brand, g.style, g.name].filter(Boolean).join(' '))}">`).join('')}</datalist>
-        <div class="dim" style="font-size:11.5px;margin-top:4px">What the purchase order buys. Keep the style number first.</div></div>
+      <div class="field" id="job-more-decorations">
+        <span class="lbl">More decorations on this job</span>
+        <div id="job-deco-extra">${extraLines.map((l, n) => extraDecoRow(decorations, l, n + 1)).join('')}</div>
+        <div class="row" style="gap:8px;margin-top:8px">
+          <button type="button" class="btn ghost sm" id="job-deco-add">＋ Add decoration</button>
+        </div>
+        <input type="hidden" name="decorations" id="job-decos-json" value="${esc(extraDecorations([lines[0], ...extraLines]))}">
+      </div>
       <div class="grid2">
-        <div class="field"><label>Due date</label><input class="input" name="due_date" type="date" value="${esc(job?.due_date || draft?.due_date || '')}"></div>
+        <div class="field"><label for="job-due">Due date</label><input class="input" id="job-due" name="due_date" type="date" value="${esc(job?.due_date || draft?.due_date || '')}">${quickDates('job-due', job?.due_date || draft?.due_date || '')}</div>
         <div class="field"><label for="job-assigned">Assigned to</label>${namesOnOffer
-          ? `<select class="input" id="job-assigned" name="assigned_to">${assigneeOptions(members, job?.assigned_to || '', knownNames)}</select>
+          ? `<select class="input" id="job-assigned" name="assigned_to" aria-describedby="job-assigned-hint">${assigneeOptions(members, job?.assigned_to || '', knownNames)}</select>
              <input class="input" id="job-assigned-new" maxlength="80" placeholder="Their name" hidden style="margin-top:6px" aria-label="New employee name">
-             <div class="dim" style="font-size:11px;margin-top:4px">Who on the floor picks this up. They see it highlighted on the board, and “My jobs” shows it alone.${members.length ? '' : ' <a href="#/settings">Add logins in Settings</a> so each person can sign in and see only their own.'}</div>`
+             <span id="job-assigned-hint" class="sr-only">Who on the floor picks this up. They see it highlighted on the board, and “My jobs” shows it alone.${members.length ? '' : ' Add logins in Settings so each person can sign in and see only their own.'}</span>`
           // A shop that has never assigned anything and has no logins: one person, no list. A select
           // with a single option is worse than the plain field this has always been.
           : `<input class="input" id="job-assigned" name="assigned_to" maxlength="80" value="${esc(job?.assigned_to || '')}" placeholder="Press 1 / Marco">
-             <div class="dim" style="font-size:11px;margin-top:4px">Nobody has been assigned yet, so this is a free-text name. <a href="#/settings">Add your team in Settings</a> and it becomes a list.</div>`}</div>
+             <span id="job-assigned-hint" class="sr-only">Nobody has been assigned yet, so this is a free-text name. Add your team in Settings and it becomes a list.</span>`}</div>
       </div>
-      <div class="field"><label for="job-shipping-address">Shipping address</label><textarea class="input" id="job-shipping-address" name="shipping_address" rows="4" maxlength="600">${esc(job?.shipping_address || '')}</textarea>
-        <div class="dim" style="font-size:12px;margin-top:4px">Up to 8 lines. Prints on the packing slip. Saved for this job; invoice addresses are edited separately.</div></div>
       <div class="field"><label>Notes</label><textarea class="input" name="notes" placeholder="Ink colors, placement, packing…">${esc(job?.notes || '')}</textarea></div>
-      <label class="row" style="gap:7px;cursor:pointer"><input type="checkbox" name="rush" ${job?.rush ? 'checked' : ''}> <span style="font-size:13px">Rush job</span></label>`,
+      <label class="row" style="gap:7px;cursor:pointer;margin-bottom:var(--sp-5)"><input type="checkbox" name="rush" ${job?.rush ? 'checked' : ''}> <span style="font-size:13px">Rush job</span></label>
+      <details class="job-more" id="job-more">
+        <summary class="fold-sum job-more-sum">Options<span class="job-more-what" id="job-more-what"></span></summary>
+        <div class="job-more-body">
+          <div class="field">
+            <span class="lbl">Sizes <span class="dim" style="font-weight:400;text-transform:none;letter-spacing:0">— how many of each</span></span>
+            <div class="job-sizes" id="job-sizes" role="group" aria-label="Pieces per size">
+              ${sizeGrid.map((sz) => `<label class="job-size" title="${esc(sz)}">
+                <span>${esc(sz)}</span>
+                <input class="input" type="number" min="0" step="1" inputmode="numeric" data-job-size="${esc(sz)}"
+                       value="${grid[sz] > 0 ? grid[sz] : ''}" aria-label="Pieces in size ${esc(sz)}"></label>`).join('')}
+            </div>
+            <div class="job-sizes-foot"><span class="dim" id="job-sizes-total"></span>
+              <button type="button" class="linkbtn" id="job-sizes-more" aria-expanded="false">More sizes</button></div>
+          </div>
+          <div class="field"><label for="job-garment">Garment</label>
+            <input class="input" id="job-garment" name="garment" list="garment-styles" value="${esc(job?.garment || draft?.garment || '')}"
+                   placeholder="Gildan 5000 Heavy Cotton Tee — Black">
+            <datalist id="garment-styles">${garments.map((g) => `<option value="${esc([g.brand, g.style, g.name].filter(Boolean).join(' '))}">`).join('')}</datalist></div>
+          <div class="field" style="margin-bottom:0"><label for="job-shipping-address">Shipping address</label><textarea class="input" id="job-shipping-address" name="shipping_address" rows="4" maxlength="600">${esc(job?.shipping_address || '')}</textarea></div>
+        </div>
+      </details>`,
     footer: `<button class="btn ghost" data-close>Cancel</button><button class="btn" id="save">${job ? 'Save' : 'Create job'}</button>`,
     onMount: (bg) => {
       // "+ Someone else…" is not a value — it turns the field back into the free text it has always
       // been for one name, and that typed name is what gets saved.
+      /* Garment and the shipping address are optional and usually typed last, so they live behind
+       * one "Options" toggle rather than taking six centimetres of every visit to the form. The
+       * toggle says what is already in there, so a job with a garment on it does not hide the fact
+       * behind a closed chevron; and it opens by itself when either field has something saved, so an
+       * edit never silently looks like the job has no garment. */
+      /* The size grid: what the shop typed, read the one way both the fold summary and the save
+       * need it. Keys are the SIZE_KEY vocabulary the server validates ('2XL', 'OSFA'), and a size
+       * left blank or at 0 is simply not on the job. */
+      const sizesRead = () => Object.fromEntries(
+        $$('[data-job-size]', bg)
+          .map((inp) => [String(inp.dataset.jobSize).toUpperCase(), Math.trunc(Number(inp.value) || 0)])
+          .filter(([, n]) => n > 0))
+      const sizesTotal = () => sizeTotal(sizesRead())
+      const sizeText = () => sizeSummary(sizesRead())
+      const more = $('#job-more', bg)
+      const paintSizes = () => {
+        const t = $('#job-sizes-total', bg)
+        if (!t) return
+        const n = sizesTotal(), kinds = Object.keys(sizesRead()).length
+        // Never "0 pieces": an empty grid is "not said yet", not an order for nothing.
+        t.textContent = n > 0 ? `${n} pieces across ${kinds} size${kinds === 1 ? '' : 's'}` : 'No sizes set — the job books no press time until they are.'
+      }
+      if (more) {
+        const gIn = $('#job-garment', bg), sIn = $('#job-shipping-address', bg)
+        const what = $('#job-more-what', bg)
+        const syncMore = () => {
+          const g = gIn?.value.trim() || '', sh = sIn?.value.trim() || '', n = sizesTotal()
+          const bits = [n > 0 ? `${n} pcs` : '', g, sh ? 'address' : ''].filter(Boolean)
+          if (what) what.textContent = bits.length ? ` · ${bits.join(' · ')}` : ''
+          if (g || sh || n > 0) more.open = true
+        }
+        if (job || gIn?.value.trim() || sIn?.value.trim() || sizesTotal() > 0) more.open = true
+        gIn?.addEventListener('input', syncMore)
+        sIn?.addEventListener('input', syncMore)
+        // A grid the shop is filling in is worth watching open: typing a count opens the fold it is
+        // in rather than silently recording a number nobody saw.
+        for (const inp of $$('[data-job-size]', bg)) {
+          inp.addEventListener('input', () => { paintSizes(); syncMore() })
+        }
+        // Every size the sheet knows, behind one press. Added rows are the same markup, so the
+        // submit handler's read needs no special case — it re-reads the DOM on save.
+        const addMore = $('#job-sizes-more', bg)
+        addMore?.addEventListener('click', () => {
+          const box = $('#job-sizes', bg)
+          const have = new Set($$('[data-job-size]', bg).map((i) => String(i.dataset.jobSize).toUpperCase()))
+          const next = moreSizes.filter((sz) => !have.has(sz))
+          if (!next.length) { addMore.disabled = true; addMore.textContent = 'Every size is shown'; return }
+          box.insertAdjacentHTML('beforeend', next.map((sz) => `<label class="job-size" title="${esc(sz)}">
+            <span>${esc(sz)}</span>
+            <input class="input" type="number" min="0" step="1" inputmode="numeric" data-job-size="${esc(sz)}"
+                   value="${grid[sz] > 0 ? grid[sz] : ''}" aria-label="Pieces in size ${esc(sz)}"></label>`).join(''))
+          for (const inp of $$('[data-job-size]', bg)) {
+            if (inp.dataset.wired) continue
+            inp.dataset.wired = '1'
+            inp.addEventListener('input', () => { paintSizes(); syncMore() })
+          }
+          addMore.disabled = true
+          addMore.textContent = 'Every size is shown'
+          paintSizes(); syncMore()
+        })
+        for (const inp of $$('[data-job-size]', bg)) inp.dataset.wired = '1'
+        paintSizes()
+        syncMore()
+      }
       const pick = $('#job-assigned', bg), addNew = $('#job-assigned-new', bg)
       if (pick && addNew) {
         const sync = () => {
@@ -434,6 +722,100 @@ export async function jobForm(job, after, opts) {
         pick.addEventListener('change', sync)
         sync()
       }
+      /* Decoration → subtype → size, the same three levels the estimate editor offers. The size
+       * list belongs to the subtype, so it is rebuilt when either one above it changes; nothing is
+       * priced from here, it is what the work ticket prints and what a reorder repeats. */
+      const decoPick = $('#job-deco', bg), subPick = $('#job-subtype', bg), sizePick = $('#job-size', bg)
+      if (decoPick && subPick && sizePick) {
+        const syncSubs = () => {
+          const subs = subtypeOptions(decorations, decoPick.value, '')
+          subPick.innerHTML = subs || '<option value="">No subtypes</option>'
+          subPick.disabled = !subs
+          syncSizes()
+        }
+        const syncSizes = () => {
+          sizePick.innerHTML = sizeFieldOptions(decorations, decoPick.value, subPick.value, '')
+          sizePick.disabled = !sizesFor(decorations, decoPick.value, subPick.value).length
+        }
+        decoPick.addEventListener('change', syncSubs)
+        subPick.addEventListener('change', syncSizes)
+      }
+
+      /* Decoration lines 2..8. Each row is the same three dependent lists as line 1, and the
+       * hidden `decorations` field is rebuilt from the rows on every change so the save posts what
+       * the form shows. Rebuilding from state (not from the DOM at submit time) keeps the JSON in
+       * step with rows added or removed in this session. */
+      const extraBox = $('#job-deco-extra', bg), jsonField = $('#job-decos-json', bg)
+      const rowCount = () => $$('[data-deco-row]', bg).length
+      const syncJson = () => {
+        if (!jsonField) return
+        const first = {
+          decoration: decoPick?.value || '',
+          subtype: subPick?.value || '',
+          size: sizePick?.value || '',
+          qty: $('#job-deco-qty', bg)?.value || '',
+        }
+        const extras = $$('[data-deco-row]', bg).map((row) => ({
+          decoration: $('[data-deco-method]', row)?.value || '',
+          subtype: $('[data-deco-sub]', row)?.value || '',
+          size: $('[data-deco-size]', row)?.value || '',
+          qty: $('[data-deco-qty]', row)?.value || '',
+        }))
+        jsonField.value = extraDecorations([first, ...extras])
+      }
+      const wireRow = (row) => {
+        const m = $('[data-deco-method]', row), s = $('[data-deco-sub]', row), z = $('[data-deco-size]', row)
+        if (!m || !s || !z) return
+        const syncS = () => {
+          const subs = subtypeOptions(decorations, m.value, '')
+          s.innerHTML = subs || '<option value="">No subtypes</option>'
+          s.disabled = !subs
+          syncZ(); syncJson()
+        }
+        const syncZ = () => {
+          z.innerHTML = sizeFieldOptions(decorations, m.value, s.value, '')
+          z.disabled = !sizesFor(decorations, m.value, s.value).length
+          syncJson()
+        }
+        m.addEventListener('change', syncS)
+        s.addEventListener('change', syncZ)
+        z.addEventListener('change', syncJson)
+        $('[data-deco-qty]', row)?.addEventListener('input', syncJson)
+      }
+      $$('[data-deco-row]', bg).forEach(wireRow)
+      decoPick?.addEventListener('change', syncJson)
+      subPick?.addEventListener('change', syncJson)
+      sizePick?.addEventListener('change', syncJson)
+      // The first decoration's own piece count feeds the same payload as the extra rows.
+      $('#job-deco-qty', bg)?.addEventListener('input', syncJson)
+      // Eight is the cap the server enforces; the button goes quiet rather than letting a save fail.
+      const syncAdd = () => { const add = $('#job-deco-add', bg); if (add) add.disabled = rowCount() >= 7 }
+      $('#job-deco-add', bg)?.addEventListener('click', () => {
+        if (rowCount() >= 7) return toast('A job can carry eight decorations', true)
+        const i = rowCount() + 1
+        extraBox.insertAdjacentHTML('beforeend', extraDecoRow(decorations, {}, i))
+        wireRow(extraBox.lastElementChild)
+        syncAdd(); syncJson()
+        $('[data-deco-method]', extraBox.lastElementChild)?.focus()
+      })
+      on(extraBox, '[data-deco-drop]', (_e, t) => {
+        t.closest('[data-deco-row]')?.remove()
+        // Renumber the labels so line 3 does not stay "Decoration 5" after a removal.
+        $$('[data-deco-row]', bg).forEach((row, n) => {
+          const i = n + 1
+          row.dataset.decoRow = String(i)
+          const lab = $('label', row)
+          if (lab) lab.textContent = `Decoration ${i + 1}`
+          for (const [sel, attr] of [['[data-deco-method]', 'decoMethod'], ['[data-deco-sub]', 'decoSub'], ['[data-deco-size]', 'decoSize']]) {
+            const el = $(sel, row)
+            if (el) { el.dataset[attr] = String(i); el.id = el.id.replace(/^(job-(?:deco|sub|size)-)\d+$/, `$1${i}`) }
+          }
+        })
+        syncAdd(); syncJson()
+      })
+      syncJson()
+      syncAdd()
+
       /* Customer, typed rather than scrolled.
        *
        * A shop's customer list is long and the person booking the job already knows the name, so a
@@ -544,6 +926,23 @@ export async function jobForm(job, after, opts) {
         if (!d.assigned_to) delete d.assigned_to
         if (!job && !d.contact_id) return toast(contacts.length ? 'Choose a customer for this job first' : 'Add a customer first', true)
         if (job) d.contact_id = job.contact_id
+        /* What the job is made of, in the one text field POST and PUT parse into a real size grid.
+         *
+         * A grid the shop filled in wins: "24 S / 36 M" is the per-size data the work ticket
+         * prints, the packing slip lists and Capacity books press time from, and it is the same
+         * shape an estimate conversion writes. Failing that, the decoration quantities give the
+         * total — the LARGEST line, because two decorations on one shirt are 300 shirts, not 360.
+         *
+         * An edit that touches neither keeps whatever `quantities` the job already had: blanking it
+         * would erase a count this form never showed, and PUT re-derives from that text. */
+        const sizeTxt = sizeText()
+        const lineQtys = decorationLines({
+          decoration: d.decoration, decoration_subtype: d.decoration_subtype, decoration_qty: d.decoration_qty,
+          decorations: d.decorations,
+        }).map((l) => Number(l.qty) || 0).filter((n) => n > 0)
+        if (sizeTxt) d.quantities = sizeTxt
+        else if (lineQtys.length) d.quantities = `${Math.max(...lineQtys)} pieces`
+        else if (job) delete d.quantities
         try {
           const saved = job ? await api.put(`/api/jobs/${job.id}`, d) : await api.post('/api/jobs', d)
           closeModal()
@@ -688,6 +1087,12 @@ export async function jobDetailView(id) {
    * rather than a typed string. `quantities` is the fallback, not a second figure. */
   const qtyText = String(j.quantities || '').trim()
   const quantity = total > 0 ? `${total} pieces` : (qtyText || null)
+  // Every decoration on the job, with its subtype and its own piece count. A job that runs 300
+  // fronts and 60 left chests has to say so on the one page the shop opens to check it.
+  const decoSummary = decorationSummary({
+    decoration: j.decoration, decoration_subtype: j.decoration_subtype, decoration_size: j.decoration_size,
+    decoration_qty: j.decoration_qty, decorations: j.decorations, pieces: total,
+  })
   // Screens/inks recorded on jobs that were separated before that tool was removed. Read-only:
   // the data still feeds capacity and costing, so it stays visible rather than silently vanishing.
   const sep = (() => { try { return j.separation ? JSON.parse(j.separation) : null } catch { return null } })()
@@ -782,9 +1187,21 @@ export async function jobDetailView(id) {
       <div class="card"><div class="card-h"><h3>Job Details</h3><div class="spacer"></div>
         <button class="btn ghost sm" id="print-ticket">Work ticket</button></div><div class="card-b">
         <div class="grid2" style="gap:14px">
-          ${[['Quantity', quantity], ['Decoration', j.decoration], ['Garment', j.garment], ['Due date', fmtDate(j.due_date)], ['Assigned to', j.assigned_to || '—']]
+          ${[['Quantity', quantity], ['Decoration', decoSummary.map((d) => d.label).join(', ') || j.decoration], ['Garment', j.garment], ['Due date', fmtDate(j.due_date)], ['Assigned to', j.assigned_to || '—']]
             .map(([k, v]) => `<div><div class="dim" style="font-size:10px;text-transform:uppercase;letter-spacing:.6px">${k}</div><div>${esc(v || '—')}</div></div>`).join('')}
         </div>
+        ${decoSummary.length ? `<div style="margin-top:14px;padding-top:14px;border-top:1px solid var(--line)">
+          <div class="dim" style="font-size:10px;text-transform:uppercase;letter-spacing:.6px;margin-bottom:7px">Decorations on this job</div>
+          <table class="tbl stack" style="margin:0">
+            <thead><tr><th>Decoration</th><th>Subtype</th><th>Size</th><th class="num">Pieces</th></tr></thead>
+            <tbody>${decoSummary.map((d) => `<tr>
+              <td data-label="Decoration">${esc(d.decoration)}</td>
+              <td data-label="Subtype">${esc(d.subtype || '—')}</td>
+              <td data-label="Size">${esc(d.size || '—')}</td>
+              <td class="num" data-label="Pieces">${d.qty || `<span class="dim">all ${total || '—'}</span>`}</td>
+            </tr>`).join('')}</tbody>
+          </table>
+        </div>` : ''}
         ${sizes.length ? `<div style="margin-top:14px;padding-top:14px;border-top:1px solid var(--line)">
           <div class="dim" style="font-size:10px;text-transform:uppercase;letter-spacing:.6px;margin-bottom:7px">Size breakdown — ${total} pieces</div>
           <div class="sizebar">${sizes.map(([s, n]) => `<div class="sizebox"><span>${esc(s)}</span><strong>${n}</strong></div>`).join('')}
@@ -1009,7 +1426,7 @@ export async function jobDetailView(id) {
     body: `<div class="field"><label for="inv-amt">Amount (${esc(shopSymbol())})</label>
         <input class="input" id="inv-amt" type="number" inputmode="decimal" step="0.01" placeholder="0.00"></div>
       <div class="field"><label for="inv-due">Payment due (optional)</label>
-        <input class="input" id="inv-due" type="date"></div>
+        <input class="input" id="inv-due" type="date">${quickDates('inv-due')}</div>
       <p class="muted" style="font-size:12.5px">No estimate is created behind it — the invoice stands on its own. Leave the date blank to use the customer's usual terms.</p>`,
     footer: '<button class="btn ghost" data-close>Cancel</button><button class="btn" id="go">Create invoice</button>',
     onMount: (bg) => {

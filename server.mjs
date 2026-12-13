@@ -20,7 +20,7 @@ import * as agentProduction from './lib/production.mjs'
 import { operatorConfig, saveOperatorConfig, operatorMessage } from './lib/slack-operator.mjs'
 import { validBrandColor, BRAND_THEMES } from './public/js/shared/branding.js'
 import { registerCostingRoutes } from './lib/costing-routes.mjs'
-import { registerDecorationRoutes, linkedDecoration } from './lib/decorations.mjs'
+import { registerDecorationRoutes, linkedDecoration, offeredDecorations } from './lib/decorations.mjs'
 import { forgetMember } from './lib/member-cleanup.mjs'
 import { registerProductionRoutes } from './lib/production-routes.mjs'
 import { tvSnapshot } from './lib/tv.mjs'
@@ -805,6 +805,37 @@ const MAX_PIECES = 1_000_000
 // crash the route. Coerce anything that isn't a usable scalar to a safe string before it is bound.
 const str = (v, fallback = '') =>
   v == null ? fallback : typeof v === 'string' ? v : (typeof v === 'number' || typeof v === 'boolean') ? String(v) : fallback
+/**
+ * Decorations 2..8 on a job, as the JSON that `jobs.decorations` holds. Line 1 keeps the three
+ * columns it has always had; this is only the extras, so a job with one decoration stores '' and
+ * behaves exactly as before. Each line is the same three shop-spelled strings as line 1, capped in
+ * count and length so a crafted body cannot grow a row without bound.
+ */
+const MAX_EXTRA_DECORATIONS = 7
+/** Pieces with the job's first decoration. 0 is "not said", never a negative or a NaN. */
+const decorationPieces = (v) => {
+  const n = Number(v)
+  return Number.isFinite(n) && n > 0 ? Math.min(Math.round(n), 1e7) : 0
+}
+const decorationExtras = (raw) => {
+  let list = raw
+  if (typeof list === 'string') { try { list = JSON.parse(list) } catch { list = [] } }
+  if (!Array.isArray(list)) return ''
+  // `qty` is the pieces that get this decoration. A 300-piece run with 60 left chests is a real
+  // job, and one job-wide number cannot say it. 0 means "not said" — never a negative or a NaN,
+  // which would reach the work ticket as a piece count.
+  const pieces = (v) => {
+    const n = Number(v)
+    return Number.isFinite(n) && n > 0 ? Math.min(Math.round(n), 1e7) : 0
+  }
+  const clean = list.map((d) => ({
+    decoration: str(d?.decoration).trim().slice(0, 80),
+    subtype: str(d?.subtype).trim().slice(0, 80),
+    size: str(d?.size).trim().slice(0, 80),
+    qty: pieces(d?.qty),
+  })).filter((d) => d.decoration).slice(0, MAX_EXTRA_DECORATIONS)
+  return clean.length ? JSON.stringify(clean) : ''
+}
 // A due date is a calendar day. `jobs` was the one write path in the product that never said so —
 // PUT /api/invoices/:id has checked the identical field since it was written — so it was the free
 // text column an attacker reached for: a `staff` account POSTed `<img src=x onerror=…>` into it
@@ -4064,8 +4095,11 @@ app.get('/api/jobs', wrap((req, res) => {
   const paged = req.query.limit !== undefined || req.query.offset !== undefined
   const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 20))
   const offset = Math.max(0, Number(req.query.offset) || 0)
-  const rows = all(`SELECT j.id, j.job_number, j.title, j.status, j.stage, j.decoration, j.garment,
-      j.assigned_to, j.rush, j.due_date, j.created_at, j.updated_at,
+  // The list's second line names every decoration the job runs, with its subtype and pieces, so
+  // these three columns travel with it. They were missing, and the list fell back to naming only
+  // j.decoration — a two-decoration job looked like a one-decoration job there.
+  const rows = all(`SELECT j.id, j.job_number, j.title, j.status, j.stage, j.decoration, j.decoration_subtype, j.decoration_qty, j.decorations, j.garment,
+      j.quantities, j.assigned_to, j.rush, j.due_date, j.created_at, j.updated_at,
       c.name AS contact_name, c.company,
       i.id AS invoice_id, i.invoice_number, i.due_date AS invoice_due_date,
       i.amount_due, i.amount_paid,
@@ -4761,7 +4795,7 @@ app.post('/api/jobs', wrap((req, res) => {
   if (contactId == null) return
   const addresses = postalPatch(b, {}, ['shipping_address'])
   if (badDate(b.due_date)) return res.status(400).json(BAD_DATE)
-  const textError = textFieldError(b, ['title', 'notes', 'quantities', 'assigned_to', 'decoration', 'garment'])
+  const textError = textFieldError(b, ['title', 'notes', 'quantities', 'assigned_to', 'decoration', 'garment', 'decoration_subtype', 'decoration_size'])
   if (textError) return res.status(400).json(textError)
   // estimate_id / invoice_id are foreign keys: a dangling id was a bare 500 (FOREIGN KEY constraint
   // failed), and another customer's quote was accepted — so the job, its tickets and its PO carried
@@ -4786,9 +4820,11 @@ app.post('/api/jobs', wrap((req, res) => {
   // typed onto the board never had a way to carry one — the column existed and no route bound it —
   // so its PO came back sku:null, est_cost 0, and submitting it said "set the exact style first"
   // with no field anywhere in the product to do that in. 17 columns, 17 placeholders, 17 values.
-  const id = Number(run('INSERT INTO jobs (contact_id, estimate_id, invoice_id, job_number, title, status, stage, decoration, garment, quantities, sizes, due_date, notes, assigned_to, rush, created_at, updated_at, shipping_address) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+  // The decoration sheet's subtype and size are record keeping for the work ticket — there is no
+  // price arithmetic behind them, which is why they are stored as the shop spelled them.
+  const id = Number(run('INSERT INTO jobs (contact_id, estimate_id, invoice_id, job_number, title, status, stage, decoration, decoration_subtype, decoration_size, decoration_qty, decorations, garment, quantities, sizes, due_date, notes, assigned_to, rush, created_at, updated_at, shipping_address) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
     contactId, links.estimate_id, links.invoice_id, num, str(b.title) || 'Untitled job', statusForStage(stage),
-    stage, str(b.decoration) || 'Screen Print', str(b.garment).trim() || null, str(b.quantities),
+    stage, str(b.decoration) || 'Screen Print', str(b.decoration_subtype), str(b.decoration_size), decorationPieces(b.decoration_qty), decorationExtras(b.decorations), str(b.garment).trim() || null, str(b.quantities),
     grid || '{}', String(b.due_date || '').trim() || null, str(b.notes), str(b.assigned_to), b.rush ? 1 : 0, now(), now(), Object.hasOwn(b,'shipping_address') ? addresses.shipping_address : null).lastInsertRowid)
   stampShipDate({ id, ship_date: null }, stage)
   logActivity('job', `Job ${num} created — ${str(b.title) || 'Untitled job'}`, { contact_id: contactId, job_id: id })
@@ -4946,8 +4982,13 @@ app.put('/api/jobs/:id', wrap((req, res) => {
   // field out of seven. An omitted field still means "leave it alone"; a malformed one now falls
   // back to what was already stored rather than taking the route down.
   tx(() => {
-  run('UPDATE jobs SET title=?, decoration=?, garment=?, quantities=?, sizes=?, line_sizes=?, due_date=?, notes=?, assigned_to=?, rush=?, updated_at=?, shipping_address=? WHERE id=?',
-    str(b.title, j.title), str(b.decoration, j.decoration), nextGarment, nextQuantities, nextSizes, nextLines, b.due_date === undefined ? j.due_date : (String(b.due_date ?? '').trim() || null),
+  run('UPDATE jobs SET title=?, decoration=?, decoration_subtype=?, decoration_size=?, decoration_qty=?, decorations=?, garment=?, quantities=?, sizes=?, line_sizes=?, due_date=?, notes=?, assigned_to=?, rush=?, updated_at=?, shipping_address=? WHERE id=?',
+    str(b.title, j.title), str(b.decoration, j.decoration), str(b.decoration_subtype, j.decoration_subtype), str(b.decoration_size, j.decoration_size),
+    b.decoration_qty === undefined ? (j.decoration_qty || 0) : decorationPieces(b.decoration_qty),
+    // Omitted means leave it alone, like every other column here — sending '' is how the form
+    // removes the extra decorations once the shop deletes them all.
+    b.decorations === undefined ? (j.decorations || '') : decorationExtras(b.decorations),
+    nextGarment, nextQuantities, nextSizes, nextLines, b.due_date === undefined ? j.due_date : (String(b.due_date ?? '').trim() || null),
     // `??` on every other field, and `b.rush ? 1 : 0` on this one — so any partial update cleared
     // it. PUT /api/jobs/:id {notes:"..."} took a job off RUSH: it dropped down the board's sort,
     // lost its badge on the work ticket and on Today, and stopped being counted by the Rush filter.
@@ -6592,8 +6633,12 @@ app.get('/api/pricing/matrix', wrap((req, res) => {
 app.get('/api/pricebook', wrap((_req, res) => {
   const s = getSettings()
   const book = resolveBook(s.price_book)
+  // A decoration the shop switched off on Decorations & pricing is not offered here either. The
+  // guided quote and the price calculator both read this list, so hiding a decoration on the sheet
+  // used to leave it on those two screens: the shop removed it and was still asked to quote it.
+  const offered = offeredDecorations(book)
   res.json({
-    services: serviceNames(book).map((name) => {
+    services: serviceNames(book).filter((name) => offered.names(name)).map((name) => {
       const svc = book.services[name]
       return {
         name, axis: svc.axis, axisLabel: AXIS_LABEL[svc.axis] || svc.axis,
@@ -10784,6 +10829,20 @@ app.get('/p/ticket/:id', pPage((req, res) => {
     .map((l) => ({ garment: l.description || l.garment || '', cells: Object.entries(l.sizes || {}).filter(([, n]) => Number(n) > 0) }))
     .filter((b) => b.cells.length)
   const grandTotal = sizeTables.reduce((t, b) => t + b.cells.reduce((s, [, n]) => s + Number(n), 0), 0)
+  // Every decoration the job carries, with its own piece count. The ticket used to name only the
+  // job-wide decoration, so a job that prints 300 fronts and 60 left chests ran the left chest 300
+  // times. `qty` of 0 means the whole run, which is what a one-decoration job has always meant.
+  const decoRows = (() => {
+    const out = []
+    if (j.decoration) out.push({ decoration: j.decoration, subtype: j.decoration_subtype || '', size: j.decoration_size || '', qty: Number(j.decoration_qty) > 0 ? Number(j.decoration_qty) : 0 })
+    let extra = []
+    try { extra = JSON.parse(j.decorations || '[]') } catch { extra = [] }
+    for (const d of Array.isArray(extra) ? extra : []) {
+      if (!d || !d.decoration) continue
+      out.push({ decoration: String(d.decoration), subtype: String(d.subtype || ''), size: String(d.size || ''), qty: Number(d.qty) > 0 ? Number(d.qty) : 0 })
+    }
+    return out
+  })()
   const current = latestProof({job_id:j.id})
   const approved = j.art_approved_at && current?.status === 'approved' ? current : null
   const technical = artProduction.getArtProduction(j.id)
@@ -10811,6 +10870,10 @@ app.get('/p/ticket/:id', pPage((req, res) => {
            ['Assigned', j.assigned_to || '—'], ['Invoice', j.invoice_number || '—'], ['Estimate', j.estimate_number || '—']]
           .map(([k, v]) => `<div><span>${esc(k)}</span><strong>${esc(v || '—')}</strong></div>`).join('')}
       </div>
+      ${decoRows.length > 1 || (decoRows.length === 1 && (decoRows[0].subtype || decoRows[0].qty)) ? `<h2>Decorations</h2>
+      <table class="tk-sz"><tr><th>Decoration</th><th>Subtype</th><th>Size</th><th class="t">Pieces</th></tr>
+        ${decoRows.map((d) => `<tr><td>${esc(d.decoration || '—')}</td><td>${esc(d.subtype || '—')}</td><td>${esc(d.size || '—')}</td><td class="t">${d.qty || total || '—'}</td></tr>`).join('')}
+      </table>` : ''}
       <h2>Size Breakdown</h2>
       ${sizeTables.length
         ? sizeTables.map((b) => `${sizeTables.length > 1 ? `<div class="tk-gname">${esc(b.garment || '—')}</div>` : ''}

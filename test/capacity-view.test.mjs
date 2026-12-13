@@ -38,6 +38,8 @@ function fixture() {
   }
   const ctx = vm.createContext({ api, $: selector => node(selector.slice(1)), $$: () => [], setPage() {}, empty: () => 'No active jobs', esc: value => String(value ?? '').replaceAll('<', '&lt;'),
     on: (root, _selector, callback, type) => root.listeners.set(type, callback), onOnce() {}, go() {}, fmtDate: value => String(value), today: () => '2026-09-04', localDay: date => date.toISOString().slice(0, 10), shopLocale: () => 'en-US',
+    // The promise card now offers today / tomorrow / the day after beside "Print by".
+    quickDates: () => '',
     announce: value => notices.push(value), toast: value => notices.push(value), setTimeout: fn => { timers.set(++timerId, fn); return timerId }, clearTimeout: id => timers.delete(id), console })
   vm.runInContext(source.replace(/^import[^\n]+\n/, '').replace('export async function capacityView', 'async function capacityView') + '\nglobalThis.renderView = capacityView', ctx)
   return { api, node, posts, puts, notices, view, render: () => ctx.renderView(),
