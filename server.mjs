@@ -11175,11 +11175,20 @@ app.use(express.static(PUBLIC, {
  * of serving a stale cached copy (the "unstyled page" failure). It used to be the newest mtime of
  * app.css and app.js alone, which was fine while those URLs were revalidated on every load; now
  * that a stamped URL is cached as immutable, a change to calendar.css that left app.css alone
- * would have been stale for a year. Computed once per process; a manual edit + restart re-reads it.
+ * would have been stale for a year.
+ *
+ * Re-read at most once a second rather than once per process. It used to be computed on first
+ * request and held for the life of the process, which is wrong for the one situation this stamp
+ * exists to survive: the server is usually already running when someone edits a stylesheet or a
+ * view, and it then went on advertising the OLD stamp — a URL its own static handler serves as
+ * `immutable, max-age=31536000`. The stale copy was cached for a year under a name that promised
+ * it was current, and no amount of reloading could dislodge it. A one-second window keeps the
+ * filesystem reads off the hot path while a running server still notices an edit.
  */
-let ASSET_VERSION = null
+let ASSET_VERSION = null, ASSET_VERSION_AT = 0
 const assetVersion = () => {
-  if (ASSET_VERSION) return ASSET_VERSION
+  const t = Date.now()
+  if (ASSET_VERSION && t - ASSET_VERSION_AT < 1000) return ASSET_VERSION
   try {
     const shell = readFileSync(join(PUBLIC, 'index.html'), 'utf8')
     const files = [...new Set([...shell.matchAll(/["']\/([^"'?]+)\?v=__ASSET_V__/g)].map((m) => m[1]))].sort()
@@ -11187,6 +11196,7 @@ const assetVersion = () => {
     for (const f of files) { h.update(f); try { h.update(readFileSync(join(PUBLIC, f))) } catch { h.update('missing') } }
     ASSET_VERSION = h.digest('hex').slice(0, 12)
   } catch { ASSET_VERSION = '1' }
+  ASSET_VERSION_AT = t
   return ASSET_VERSION
 }
 // Edition: the same codebase ships as 'pro' (full) or 'lite' (a stripped, separately-branded
