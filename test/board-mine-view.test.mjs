@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import vm from 'node:vm'
 import { readFileSync } from 'node:fs'
 import { SIZES, sizeSummary, sizeKeys } from '../public/js/shared/pricing.js'
+import { quickDates } from '../public/js/core.js'
 
 /**
  * "On the jobs page the employee's own task should be highlighted, with an option to see only
@@ -85,6 +86,9 @@ function fixture({ d: board, staff, detail, customers }) {
     promptModal(opts) { ctx.__prompted = opts; return Promise.resolve(ctx.__promptAnswer ?? null) },
     formData: () => ({}),
     dueClass: () => '', dueLabel: (v) => String(v ?? ''), daysOut: () => 4, initials: (n) => String(n || '').slice(0, 2),
+    // The real one-press dates, not a stub: these tests read the job form's own markup, and a
+    // stand-in would hide a broken chip from them.
+    quickDates,
     onceClick: (node, _l, fn) => { if (node) { node.listeners = node.listeners || {}; node.listeners.click = fn } }, routeToken: () => 1, routeIsCurrent: () => true,
     // The real size logic, not a stub. A stub that answers [] makes every size grid look empty, so
     // a test can never tell the grid path from the fallback — which is exactly the bug being fixed.

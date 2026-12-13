@@ -1,4 +1,4 @@
-import { api, store, session, $, $$, el, esc, icon, money, fmtDate, relTime, pill, setPage, empty, toast, undoable, go, on, modal, closeModal, confirmModal, promptModal, formData, dueClass, dueLabel, daysOut, initials, onceClick, routeToken, routeIsCurrent, shopSymbol } from '../core.js'
+import { api, store, session, $, $$, el, esc, icon, money, fmtDate, relTime, pill, setPage, empty, toast, undoable, go, on, modal, closeModal, confirmModal, promptModal, formData, dueClass, dueLabel, daysOut, initials, onceClick, routeToken, routeIsCurrent, shopSymbol, quickDates } from '../core.js'
 import { SIZES, sizeSummary, sizeKeys } from '../shared/pricing.js'
 import { contactForm } from './contacts.js'
 import { mountArtProduction } from '../art-production.js'
@@ -592,7 +592,7 @@ export async function jobForm(job, after, opts) {
         <datalist id="garment-styles">${garments.map((g) => `<option value="${esc([g.brand, g.style, g.name].filter(Boolean).join(' '))}">`).join('')}</datalist>
         <div class="dim" style="font-size:11.5px;margin-top:4px">What the purchase order buys. Keep the style number first.</div></div>
       <div class="grid2">
-        <div class="field"><label>Due date</label><input class="input" name="due_date" type="date" value="${esc(job?.due_date || draft?.due_date || '')}"></div>
+        <div class="field"><label for="job-due">Due date</label><input class="input" id="job-due" name="due_date" type="date" value="${esc(job?.due_date || draft?.due_date || '')}">${quickDates('job-due', job?.due_date || draft?.due_date || '')}</div>
         <div class="field"><label for="job-assigned">Assigned to</label>${namesOnOffer
           ? `<select class="input" id="job-assigned" name="assigned_to">${assigneeOptions(members, job?.assigned_to || '', knownNames)}</select>
              <input class="input" id="job-assigned-new" maxlength="80" placeholder="Their name" hidden style="margin-top:6px" aria-label="New employee name">
@@ -1320,7 +1320,7 @@ export async function jobDetailView(id) {
     body: `<div class="field"><label for="inv-amt">Amount (${esc(shopSymbol())})</label>
         <input class="input" id="inv-amt" type="number" inputmode="decimal" step="0.01" placeholder="0.00"></div>
       <div class="field"><label for="inv-due">Payment due (optional)</label>
-        <input class="input" id="inv-due" type="date"></div>
+        <input class="input" id="inv-due" type="date">${quickDates('inv-due')}</div>
       <p class="muted" style="font-size:12.5px">No estimate is created behind it — the invoice stands on its own. Leave the date blank to use the customer's usual terms.</p>`,
     footer: '<button class="btn ghost" data-close>Cancel</button><button class="btn" id="go">Create invoice</button>',
     onMount: (bg) => {

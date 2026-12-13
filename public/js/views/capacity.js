@@ -1,4 +1,4 @@
-import { api, $, $$, esc, setPage, empty, on, go, fmtDate, today, toast, onOnce, localDay, announce, shopLocale } from '../core.js'
+import { api, $, $$, esc, setPage, empty, on, go, fmtDate, today, toast, onOnce, localDay, announce, shopLocale, quickDates } from '../core.js'
 
 // This page estimates screenprinting presswork. It does not commit a production or shipping date.
 let viewRequest = 0
@@ -70,6 +70,7 @@ function render(d, draft = {}) {
               <label>Colors / screens<input type="number" id="pc" min="1" max="12" value="${esc(draft.colors || 3)}" inputmode="numeric"></label>
               <label>Print by<input type="date" id="pd" value="${esc(draft.due ?? nextFriday())}"></label>
             </div>
+            ${quickDates('pd', draft.due ?? nextFriday())}
             <div id="promise-out" class="promise-out" role="status" aria-live="polite" aria-atomic="true"></div>
           </div>
         </div>

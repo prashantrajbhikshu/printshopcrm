@@ -179,6 +179,45 @@ export function dueClass(d) {
   return ''
 }
 
+/**
+ * The date `n` days from the shop's today, as the same 'YYYY-MM-DD' the inputs hold.
+ *
+ * Built from localDay() rather than `new Date(x + 864e5)` so a daylight-saving change in between
+ * cannot land on the same day twice or skip one: the calendar arithmetic is done on the date parts.
+ */
+export function dayPlus(n = 0, from = new Date()) {
+  const d = new Date(from.getFullYear(), from.getMonth(), from.getDate() + Number(n || 0))
+  return localDay(d)
+}
+
+const QUICK_DAY_LABELS = ['Today', 'Tomorrow', 'Day after']
+
+/**
+ * The three one-press dates beside a due-date box: today, tomorrow, the day after.
+ *
+ * A native date picker offers "Today" and nothing else, so booking a job that is due tomorrow — the
+ * most common answer on a shop floor — meant opening the calendar and clicking the right square.
+ * These sit under the field as chips carrying the weekday and the day number, so the shop reads
+ * "Tomorrow · Sun 14" and presses it once.
+ *
+ * `id` is the date input the chips drive. The chips themselves carry no form value: they write to
+ * that input and fire its input/change events, so every save path, validation and `formData()` call
+ * sees exactly what it saw before. core.js wires the presses once for the whole app.
+ */
+export function quickDateChip(i, value = '') {
+  const day = dayPlus(i)
+  const on = String(value || '') === day
+  const label = QUICK_DAY_LABELS[i] || `In ${i} days`
+  const when = new Date(`${day}T12:00:00`).toLocaleDateString(shopLocale(), { weekday: 'short', day: 'numeric' })
+  return `<button type="button" class="qdate${on ? ' on' : ''}" data-quick-date="${i}" aria-pressed="${on}" title="Set the date to ${esc(when)}">
+        <span class="qdate-l">${esc(label)}</span><span class="qdate-d">${esc(when)}</span></button>`
+}
+
+export function quickDates(id, value = '', { days = 3 } = {}) {
+  const chips = Array.from({ length: Math.max(1, days) }, (_, i) => quickDateChip(i, value)).join('')
+  return `<div class="qdates" data-quick-group="${esc(id)}" role="group" aria-label="Pick a nearby date">${chips}</div>`
+}
+
 export function dueLabel(d) {
   const n = daysOut(d)
   if (n === null) return 'No due date'
@@ -838,6 +877,51 @@ export function a11yUpgrade(root) {
 
 if (typeof window !== 'undefined' && typeof document !== 'undefined' && !window.__pscA11y) {
   window.__pscA11y = true
+
+  /* Today / Tomorrow / Day after, for every date field in the app.
+   *
+   * One listener on the document, delegated, because the chips arrive inside modals, guides and
+   * re-rendered cards long after this file runs. A press writes the day into the input named by
+   * the group, fires the events that input would fire, and moves focus onto it — so a form that
+   * validates, previews or saves on `change` behaves as if the date had been typed. */
+  const quickGroupFor = (id) => {
+    if (!id) return null
+    try { return document.querySelector(`[data-quick-group="${CSS.escape(id)}"]`) } catch { return null }
+  }
+  const lightChips = (group, value) => {
+    for (const b of group.querySelectorAll('[data-quick-date]')) {
+      const i = Number(b.dataset.quickDate) || 0
+      // Re-stamp the weekday on the way past: a form left open over midnight would otherwise keep
+      // yesterday's calendar beside "Today", while the date it writes is already the right one.
+      const when = new Date(`${dayPlus(i)}T12:00:00`).toLocaleDateString(shopLocale(), { weekday: 'short', day: 'numeric' })
+      const dayEl = b.querySelector('.qdate-d')
+      if (dayEl && dayEl.textContent !== when) dayEl.textContent = when
+      b.setAttribute('title', `Set the date to ${when}`)
+      const on = value === dayPlus(i)
+      b.classList.toggle('on', on)
+      b.setAttribute('aria-pressed', String(on))
+    }
+  }
+  document.addEventListener('click', (e) => {
+    const chip = e.target?.closest?.('[data-quick-date]')
+    if (!chip) return
+    const group = chip.closest('[data-quick-group]')
+    const field = group && document.getElementById(group.dataset.quickGroup)
+    if (!field) return
+    field.value = dayPlus(Number(chip.dataset.quickDate) || 0)
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+    field.dispatchEvent(new Event('change', { bubbles: true }))
+    lightChips(group, field.value)
+    field.focus?.()
+  })
+  // A date typed or picked by hand keeps the chips honest: one is lit, and only when the field
+  // really holds that day.
+  const syncQuick = (field) => {
+    const group = field?.type === 'date' ? quickGroupFor(field.id) : null
+    if (group) lightChips(group, field.value)
+  }
+  document.addEventListener('input', (e) => syncQuick(e.target))
+  document.addEventListener('change', (e) => syncQuick(e.target))
 
   // Enter or Space on a clickable row dispatches the click its delegated handler already waits for.
   document.addEventListener('keydown', (e) => {

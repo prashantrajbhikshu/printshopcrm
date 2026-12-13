@@ -1,4 +1,4 @@
-import { api, today, $, esc, money, fmtDate, setPage, toast, go, on, copyText } from '../core.js'
+import { api, today, $, esc, money, fmtDate, setPage, toast, go, on, copyText, quickDates } from '../core.js'
 
 /**
  * Bill a customer — the guided way.
@@ -96,7 +96,7 @@ function drawTerms() {
       <div class="field"><label for="inv-title" class="sr-only">Job name</label><input class="input" id="inv-title" value="${esc(e.items?.[0]?.description || 'Custom order')}"></div>
       <p class="guide-hint">The job goes on the board so the shop can start printing.</p>
       <h2 class="guide-q">When do they need it? <span class="dim" style="font-weight:400;font-size:var(--fs-sm)">optional</span></h2>
-      <div class="field narrow"><label for="inv-due" class="sr-only">Date the order is needed</label><input class="input" id="inv-due" type="date" min="${today()}"></div>
+      <div class="field narrow"><label for="inv-due" class="sr-only">Date the order is needed</label><input class="input" id="inv-due" type="date" min="${today()}">${quickDates('inv-due')}</div>
       <p class="guide-hint">Leave it blank and the job gets your normal turnaround.</p>`}
     <p class="guide-hint">${depositPct >= 100 ? 'If you take cards, the pay page lets them pay the whole balance online.' : `If you take cards, the pay page lets them pay a ${depositPct}% deposit or the whole balance. Change the deposit in Settings.`}</p>
     <button type="button" class="btn primary big" id="inv-go">${lite() ? 'Create invoice →' : 'Create invoice and job →'}</button>

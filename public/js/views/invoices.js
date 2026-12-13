@@ -1,4 +1,4 @@
-import { api, $, $$, esc, money, money0, fmtDate, pill, setPage, empty, toast, go, on, onOnce, modal, closeModal, confirmModal, formData, daysOut, copyText, onceClick, moreMenu, shopSymbol, routeToken, routeIsCurrent } from '../core.js'
+import { api, $, $$, esc, money, money0, fmtDate, pill, setPage, empty, toast, go, on, onOnce, modal, closeModal, confirmModal, formData, daysOut, copyText, onceClick, moreMenu, shopSymbol, routeToken, routeIsCurrent, quickDates } from '../core.js'
 import { lineQty, lineAmount, lineUpcharge, sizeTotal, sizeSummary } from '../shared/pricing.js'
 import { recipientsPanel, bindRecipientEditor } from '../shared/billing-recipients.js'
 import { mountCollections } from '../shared/payment-collections.js'
@@ -244,7 +244,7 @@ export async function invoiceDetailView(id) {
   // line items, so it stays read-only here rather than letting the two documents disagree.
   $('#terms')?.addEventListener('click', () => modal({
     title: `Terms for ${i.invoice_number}`,
-    body: `<div class="field"><label>Payment due</label><input class="input" name="due_date" type="date" value="${esc(i.due_date || '')}"></div>
+    body: `<div class="field"><label for="invoice-due">Payment due</label><input class="input" id="invoice-due" name="due_date" type="date" value="${esc(i.due_date || '')}">${quickDates('invoice-due', i.due_date || '')}</div>
       <div class="field" style="margin-top:10px"><label>Customer PO number (optional)</label>
         <input class="input" name="po_number" value="${esc(i.po_number || '')}" placeholder="e.g. 4501-22"></div>
       <div class="grid2">

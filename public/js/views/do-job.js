@@ -1,4 +1,4 @@
-import { api, $, esc, setPage, toast, go, localDay } from '../core.js'
+import { api, $, esc, setPage, toast, go, localDay, quickDates } from '../core.js'
 import { customerPicker } from '../shared/customer-picker.js'
 
 /**
@@ -39,7 +39,7 @@ export async function doJobView() {
       <div class="field"><label for="dj-title" class="sr-only">Job name</label><input class="input" id="dj-title" autocomplete="off" placeholder="24 staff tees, front logo"></div>
       <div class="grid2">
         <div class="field"><label for="dj-garment">Item (optional)</label><input class="input" id="dj-garment" autocomplete="off" placeholder="Gildan 5000 Black"></div>
-        <div class="field"><label for="dj-due">Due date</label><input class="input" id="dj-due" type="date" value="${localDay(due)}"></div>
+        <div class="field"><label for="dj-due">Due date</label><input class="input" id="dj-due" type="date" value="${localDay(due)}">${quickDates('dj-due', localDay(due))}</div>
       </div>
       ${members.length ? `<div class="field"><label for="dj-assigned">Who is doing it? <span class="dim" style="font-weight:400">(optional)</span></label>
         <select class="input" id="dj-assigned" name="assigned_to">
