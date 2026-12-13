@@ -1115,6 +1115,28 @@ export async function jobDetailView(id) {
       : `<div class="schednote ok"><div><strong>Art approved ${fmtDate(sc.approvedOn)}</strong></div>
         <div class="dim">${j.turnaround_days} working days from approval → due ${fmtDate(sc.due)}.</div></div>`
 
+  /* What still stands between this job and Complete.
+   *
+   * The server decides (guardWorkflowStage refuses while any production task is pending), so the
+   * button must not promise a completion the API will reject one press later. The page already
+   * knows the proof state (j.art) and the money (amount due/paid); the task list is the one thing
+   * it does not carry, so it is read once here and painted over the placeholder below when it
+   * arrives — never awaited before the rest of the page, which stays on the one round trip it
+   * already paid for. */
+  const finishBlockLater = (async () => {
+    try {
+      const [prod, art] = await Promise.all([
+        api.get(`/api/production/jobs/${id}`),
+        api.get(`/api/jobs/${id}/art-production`).catch(() => null),
+      ])
+      return {
+        task: (prod?.tasks || []).find((t) => t.status === 'pending') || null,
+        // guardTechnicalRelease's refusal, in the guard's own terms — production and later only.
+        art: art && art.required && !art.technical_ready ? art : null,
+      }
+    } catch { return { task: null, art: null, unknown: true } }
+  })()
+
   setPage(j.title, `<a class="btn ghost" href="#/production/jobs/${id}">Production tasks</a>${window.__me?.can_manage===false?'':`<a class="btn ghost" href="#/costing/jobs/${id}">Job margin</a>`}<button class="btn ghost" id="edit">Edit</button><button class="btn" id="upload-btn">+ Upload art</button>`,
     `<a href="#/board">Board</a> /`)
 
@@ -1130,6 +1152,20 @@ export async function jobDetailView(id) {
         </div>
         <div class="field" style="margin:0"><label>Stage</label>
           <select class="input" id="stage">${STAGES.map(([k, l]) => `<option value="${k}" ${j.stage === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+        ${/* One press to finish a job, instead of opening the select, finding "Complete" and
+              confirming a dialog. It is not a second way to write the stage: it drives the same
+              PATCH /api/jobs/:id/stage the select does, so the transition, the ship-date stamp,
+              the timeline entry and job.completed all still happen in one place.
+              It states what the server will decide rather than guessing — a job with production
+              tasks still pending cannot skip to Complete (guardWorkflowStage), so the button says
+              which task is next instead of failing after the press. */ ''}
+        ${j.stage === 'complete'
+          ? `<div class="job-finish done" id="job-finish" role="status">
+              <span class="job-finish-ok">${icon('check', 'ico ico-inline')} This job is complete${j.ship_date ? ` · shipped ${esc(fmtDate(j.ship_date))}` : ''}.</span>
+              <button class="btn ghost sm" type="button" id="job-reopen">Reopen</button></div>`
+          : `<div class="job-finish" id="job-finish">
+              <button class="btn" type="button" id="job-complete">Mark complete</button>
+              <span class="dim job-finish-why" id="job-finish-why">Checking what is left…</span></div>`}
         ${sched}
       </div></div>
 
@@ -1488,6 +1524,102 @@ export async function jobDetailView(id) {
     if (!ask) return move()
     e.target.value = j.stage // nothing has moved until they answer
     confirmModal(ask[0], ask[1], move, ask[2])
+  }
+  /* Mark complete.
+   *
+   * Same route as the Stage select (PATCH /api/jobs/:id/stage) so the transition, the ship-date
+   * stamp, the timeline entry and the job.completed automation all still happen in the one place
+   * that owns them. What this adds is a single press for the commonest finish in the shop, and an
+   * honest account of what stands in the way before the press rather than after it.
+   *
+   * The blockers are the server's own, in the server's order:
+   *   - a pending production task (guardWorkflowStage refuses outright);
+   *   - no proof approved, when the job has not been through production yet (the same question the
+   *     Stage select asks in a dialog);
+   *   - an unpaid invoice (a question, not a refusal — goods leave before the money constantly).
+   * The last two are confirmations, asked in a dialog. The first two are refusals, so the button is
+   * never offered at all: it becomes the way to what is missing instead. A control that looks
+   * pressable and refuses on press is worse than no control. */
+  const finishWhy = $('#job-finish-why')
+  const completeBtn = $('#job-complete')
+  if (completeBtn) {
+    /* The confirmations are the Stage select's own, from stageGuard('complete') — the same rules,
+     * the same wording for the reasons — so the two ways into Complete cannot drift apart. Only the
+     * last sentence differs, because "move it to the press" is not what this button does. */
+    const owedNow = () => (j.invoice_id ? Math.round(((Number(j.amount_due) || 0) - (Number(j.amount_paid) || 0)) * 100) / 100 : 0)
+    const asksNow = () => {
+      const g = stageGuard('complete')
+      if (!g) return []
+      return [g[0] === 'This job is not paid yet'
+        ? `${money(owedNow())} is still owed on its invoice; the invoice stays open either way.`
+        : 'No approved proof is on record.']
+    }
+    // The hard refusals, exactly as guardWorkflowStage words them, in the order it checks them.
+    const refusals = ({ task, art }) => {
+      if (art) return { verb: 'Needs a technical release', rest: art.blocking_reasons?.[0] || 'Staff have not released this artwork for production yet.' }
+      if (task) return { verb: 'Next production task', rest: `${task.title}${task.department ? ` · ${task.department}` : ''}. Finish it to complete this job.` }
+      return null
+    }
+    const paint = (state) => {
+      const stop = refusals(state)
+      if (stop) { finishWhy.innerHTML = `<strong>${esc(stop.verb)}</strong>: ${esc(stop.rest)}`; return }
+      /* One short line: what it does, then — only when there is one — the reason it will confirm
+       * first. The confirmations are local facts, so they are stated even if the probe failed; a
+       * refusal the probe missed is still the server's to report on press. */
+      const owed = owedNow()
+      const ask = !asksNow().length ? '' : owed > 0 ? `${money(owed)} is still owed` : 'no approved proof'
+      finishWhy.textContent = ask
+        ? `Moves the job to Complete after confirming: ${ask}.`
+        : 'Moves the job to Complete and marks it done. You can reopen it.'
+    }
+    // The button is usable the moment it is painted — the picky guards are confirmations, and the
+    // refusals correct it a few microseconds later. The hint stays honest until then.
+    finishBlockLater.then((state) => {
+      if (!document.getElementById('job-finish')) return   // the page moved on
+      paint(state)
+      if (refusals(state)) {
+        /* Never a greyed-out green button reading "Mark complete": it is the one action on the card,
+         * and it would look pressable while being dead. The useful action is a way to what is
+         * missing — the production tasks, or the production file review below. */
+        const stop = refusals(state)
+        const link = document.createElement('a')
+        link.className = 'btn ghost'
+        link.href = state.task ? `#/production/jobs/${id}` : '#art-production'
+        // An in-page jump, not a route change: the review card is on this same page. No focus is
+        // moved — the hint above already states the requirement in words, which is what a screen
+        // reader needs, and browser focus rules in this view proved unreliable to negotiate.
+        if (!state.task) link.addEventListener('click', (e) => {
+          e.preventDefault()
+          document.getElementById('art-production')?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+        })
+        link.textContent = state.task ? 'Open production tasks' : 'Review production files'
+        completeBtn.replaceWith(link)
+      }
+    })
+    completeBtn.onclick = async () => {
+      const move = async () => {
+        completeBtn.disabled = true; completeBtn.textContent = 'Completing…'
+        try {
+          await api.patch(`/api/jobs/${id}/stage`, { stage: 'complete' })
+          toast(`${j.job_number} marked complete`)
+          jobDetailView(id)
+        } catch (err) {
+          // The guard the page cannot see (a task added in another tab, a technical release) still
+          // has the last word — say what it said instead of a dead "Completing…" button.
+          toast(err.message, true)
+          completeBtn.disabled = false; completeBtn.textContent = 'Mark complete'
+        }
+      }
+      const asks = asksNow()
+      if (!asks.length) return move()
+      confirmModal('Mark this job complete?', `${asks.join(' ')} Mark it complete anyway?`, move, 'Mark complete')
+    }
+  }
+  const reopen = $('#job-reopen')
+  if (reopen) reopen.onclick = async () => {
+    reopen.disabled = true; reopen.textContent = 'Reopening…'
+    try { await api.patch(`/api/jobs/${id}/stage`, { stage: 'production' }); toast(`${j.job_number} reopened`); jobDetailView(id) }
+    catch (err) { toast(err.message, true); reopen.disabled = false; reopen.textContent = 'Reopen' }
   }
   $('#edit').onclick = () => jobForm(j, () => jobDetailView(id))
 
