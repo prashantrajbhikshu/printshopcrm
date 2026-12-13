@@ -2764,12 +2764,17 @@ section('the app does not discard what the shop has typed')
     for (const [ctl, want] of [
       ["'#mx-svc'", 'the Service select'],
       ["'#mx-colors'", 'the colours-on-your-press box'],
-      ["'#pm-tabs button'", 'the tabs'],
     ]) {
       const line = pb.split('\n').find((l) => l.includes(ctl) && l.includes('onOnce'))
       assert.ok(line, `${want} should still be bound`)
       assert.match(line, /leaveMatrix\(/, `${want} must not discard typed prices`)
     }
+    // #pm-tabs used to be six in-place tabs that each rebuilt the card from the server. It is two
+    // links to other screens now (the decoration sheet and the matrix list), and a link navigates
+    // through the router — so the thing this test must hold is that the strip no longer pretends
+    // to be a tab list that swaps state under the grid.
+    assert.doesNotMatch(pb, /'#pm-tabs button'/, 'the tab strip hands off to the router; it cannot load charts in place')
+    assert.match(pb, /id="pm-tabs"[^>]*role="group"/, 'and it is two links, not a tablist')
     // A redraw marks the freshly-drawn grid clean, or the guard fires on a grid nobody touched.
     assert.match(pb, /mxDirty = false\s*\n\s*for \(const i of card\.querySelectorAll\('\.pm-in'\)\)/,
       'renderMatrix has to reset the flag and re-bind to the cells it just drew')
@@ -3465,7 +3470,7 @@ await t('a decoration outside the eight built-ins survives an edit', async () =>
   const src = readFileSync(join(root, 'public/js/views/board.js'), 'utf8')
 
   // Run the shipped helper, not a copy of it.
-  const body = src.slice(src.indexOf('const decoOptions = (cur) =>'), src.indexOf('\nconst boardState'))
+  const body = src.slice(src.indexOf('const decoOptions = (cur) =>'), src.indexOf('export function subtypeOptions'))
   assert.ok(body.length > 40, 'the job form must build its options through a helper')
   const DECORATIONS = ['Screen Print', 'DTF Transfer', 'Embroidery', 'UV DTF', 'Vinyl', 'Patch', 'Laser', 'Promo']
   const decoOptions = new Function('DECORATIONS', 'esc', `${body}; return decoOptions`)(
@@ -3487,7 +3492,7 @@ await t('a decoration outside the eight built-ins survives an edit', async () =>
 
   // And the form really uses it.
   // The value comes from the job, or from the draft a job carries back from Customers → New.
-  assert.match(src, /name="decoration">\s*\$\{decoOptions\(job\?\.decoration \|\| draft\?\.decoration\)\}/,
+  assert.match(src, /name="decoration" id="job-deco">\s*\$\{decoOptionsFor\(job\?\.decoration \|\| draft\?\.decoration, decorations\)\}/,
     'the select must be built from the helper')
 })
 
@@ -3828,7 +3833,7 @@ await t('four more segmented controls hand the keyboard back after they repaint'
   for (const [f, why] of [
     ['public/js/views/contacts.js', 'the customer tag filter rebuilds #tags, destroying the tag that was pressed'],
     ['public/js/views/roi.js', 'the Profitability sort tabs are inside the #view repaint they trigger'],
-    ['public/js/views/pricing.js', 'chartTabs() is re-emitted by every branch of loadChart()'],
+    ['public/js/views/decorations.js', 'opening a decoration, or adding a size, rebuilds the card that was pressed'],
     ['public/js/views/assistant.js', 'the followup chips and "Undo that" live inside the #asst-log this innerHTML replaces'],
   ]) {
     const src = read(f)
@@ -16372,7 +16377,7 @@ section('the employee\'s own jobs: marked in words, remembered, and pickable fro
     assert.match(board, /<select class="input" id="job-assigned" name="assigned_to">/, 'the form has a real <select>')
     // Everything the form needs is in ONE Promise.all. /api/products used to be a third await after
     // the pair resolved — a second network wait in series on the path to every "New job".
-    assert.match(board, /const \[\{ contacts \}, staff, \{ garments = \[\] \}\] = await Promise\.all\(/, 'the form fetches once, in parallel')
+    assert.match(board, /const \[\{ contacts \}, staff, \{ garments = \[\] \}, \{ decorations = \[\] \}\] = await Promise\.all\(/, 'the form fetches once, in parallel')
     assert.doesNotMatch(board, /garments = \[\] \} = await api\.get\('\/api\/products'\)/, 'and not twice')
     assert.match(board, /const stored = cur && !names\.some/, 'a stored name that is not a member keeps its place')
     assert.match(board, /<option value="__new">\+ Someone else…<\/option>/, 'and a shop with no list yet can still type a name')

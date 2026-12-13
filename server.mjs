@@ -4761,7 +4761,7 @@ app.post('/api/jobs', wrap((req, res) => {
   if (contactId == null) return
   const addresses = postalPatch(b, {}, ['shipping_address'])
   if (badDate(b.due_date)) return res.status(400).json(BAD_DATE)
-  const textError = textFieldError(b, ['title', 'notes', 'quantities', 'assigned_to', 'decoration', 'garment'])
+  const textError = textFieldError(b, ['title', 'notes', 'quantities', 'assigned_to', 'decoration', 'garment', 'decoration_subtype', 'decoration_size'])
   if (textError) return res.status(400).json(textError)
   // estimate_id / invoice_id are foreign keys: a dangling id was a bare 500 (FOREIGN KEY constraint
   // failed), and another customer's quote was accepted — so the job, its tickets and its PO carried
@@ -4786,9 +4786,11 @@ app.post('/api/jobs', wrap((req, res) => {
   // typed onto the board never had a way to carry one — the column existed and no route bound it —
   // so its PO came back sku:null, est_cost 0, and submitting it said "set the exact style first"
   // with no field anywhere in the product to do that in. 17 columns, 17 placeholders, 17 values.
-  const id = Number(run('INSERT INTO jobs (contact_id, estimate_id, invoice_id, job_number, title, status, stage, decoration, garment, quantities, sizes, due_date, notes, assigned_to, rush, created_at, updated_at, shipping_address) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+  // The decoration sheet's subtype and size are record keeping for the work ticket — there is no
+  // price arithmetic behind them, which is why they are stored as the shop spelled them.
+  const id = Number(run('INSERT INTO jobs (contact_id, estimate_id, invoice_id, job_number, title, status, stage, decoration, decoration_subtype, decoration_size, garment, quantities, sizes, due_date, notes, assigned_to, rush, created_at, updated_at, shipping_address) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
     contactId, links.estimate_id, links.invoice_id, num, str(b.title) || 'Untitled job', statusForStage(stage),
-    stage, str(b.decoration) || 'Screen Print', str(b.garment).trim() || null, str(b.quantities),
+    stage, str(b.decoration) || 'Screen Print', str(b.decoration_subtype), str(b.decoration_size), str(b.garment).trim() || null, str(b.quantities),
     grid || '{}', String(b.due_date || '').trim() || null, str(b.notes), str(b.assigned_to), b.rush ? 1 : 0, now(), now(), Object.hasOwn(b,'shipping_address') ? addresses.shipping_address : null).lastInsertRowid)
   stampShipDate({ id, ship_date: null }, stage)
   logActivity('job', `Job ${num} created — ${str(b.title) || 'Untitled job'}`, { contact_id: contactId, job_id: id })
@@ -4946,8 +4948,8 @@ app.put('/api/jobs/:id', wrap((req, res) => {
   // field out of seven. An omitted field still means "leave it alone"; a malformed one now falls
   // back to what was already stored rather than taking the route down.
   tx(() => {
-  run('UPDATE jobs SET title=?, decoration=?, garment=?, quantities=?, sizes=?, line_sizes=?, due_date=?, notes=?, assigned_to=?, rush=?, updated_at=?, shipping_address=? WHERE id=?',
-    str(b.title, j.title), str(b.decoration, j.decoration), nextGarment, nextQuantities, nextSizes, nextLines, b.due_date === undefined ? j.due_date : (String(b.due_date ?? '').trim() || null),
+  run('UPDATE jobs SET title=?, decoration=?, decoration_subtype=?, decoration_size=?, garment=?, quantities=?, sizes=?, line_sizes=?, due_date=?, notes=?, assigned_to=?, rush=?, updated_at=?, shipping_address=? WHERE id=?',
+    str(b.title, j.title), str(b.decoration, j.decoration), str(b.decoration_subtype, j.decoration_subtype), str(b.decoration_size, j.decoration_size), nextGarment, nextQuantities, nextSizes, nextLines, b.due_date === undefined ? j.due_date : (String(b.due_date ?? '').trim() || null),
     // `??` on every other field, and `b.rush ? 1 : 0` on this one — so any partial update cleared
     // it. PUT /api/jobs/:id {notes:"..."} took a job off RUSH: it dropped down the board's sort,
     // lost its badge on the work ticket and on Today, and stopped being counted by the Rush filter.

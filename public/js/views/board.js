@@ -28,6 +28,53 @@ const decoOptions = (cur) => {
   return list.map((d) => `<option ${d === (cur || 'Screen Print') ? 'selected' : ''}>${esc(d)}</option>`).join('')
 }
 
+/**
+ * The same dropdown, but drawn from the shop's own decoration sheet first — Decorations & pricing
+ * is where those names live now. The built-ins follow for a shop that has not set any up yet, and
+ * the value already on this job is never dropped (decoOptions' rule, applied to both lists).
+ */
+const decoOptionsFor = (cur, decorations = []) => {
+  const shop = [...new Set((decorations || []).map((d) => String(d.name || '').trim()).filter(Boolean))]
+  const base = [...new Set([...shop, ...DECORATIONS])]
+  const list = cur && !base.includes(cur) ? [cur, ...base] : base
+  return list.map((d) => `<option ${d === (cur || 'Screen Print') ? 'selected' : ''}>${esc(d)}</option>`).join('')
+}
+
+/**
+ * The Subtype dropdown that follows the chosen decoration, and the size dropdown that follows the
+ * subtype. A decoration with no subtypes (or a name that is not in the shop's list) simply does
+ * not show them — this is the same three-level pick the estimate editor offers, without making the
+ * job form depend on a sheet being maintained.
+ *
+ * Nothing is priced here. The subtype and size chosen are recorded on the job in `notes`-free
+ * fields (see the form's submit path) so the work ticket can print them.
+ */
+export function subtypeOptions(decorations, methodName, current = '') {
+  const d = (decorations || []).find((x) => x.name === methodName)
+  const subs = (d?.subtypes || [])
+  const keep = String(current || '').trim()
+  if (!subs.length && !keep) return ''
+  const names = subs.map((s) => s.name)
+  const list = keep && !names.includes(keep) ? [keep, ...names] : names
+  return `<option value="">${list.length ? 'No subtype' : ''}</option>${list.map((n) => `<option ${n === keep ? 'selected' : ''}>${esc(n)}</option>`).join('')}`
+}
+
+export function sizesFor(decorations, methodName, subtypeName) {
+  const d = (decorations || []).find((x) => x.name === methodName)
+  const s = (d?.subtypes || []).find((x) => x.name === subtypeName)
+  return (s?.sizes || []).map((r) => r.name)
+}
+
+/** The size `<option>`s for a job, keeping a size already on the job even if the sheet changed. */
+export function sizeFieldOptions(decorations, methodName, subtypeName, current = '') {
+  const keep = String(current || '').trim()
+  const names = sizesFor(decorations, methodName, subtypeName)
+  const list = keep && !names.includes(keep) ? [keep, ...names] : names
+  if (!list.length && !keep) return '<option value="">No sizes set up</option>'
+  return [keep ? '' : `<option value="">${list.length ? 'No size' : ''}</option>`,
+    ...list.map((n) => `<option value="${esc(n)}" ${n === keep ? 'selected' : ''}>${esc(n)}</option>`)].join('')
+}
+
 /* "My jobs | Everyone". Remembered on this device, not in the shop's settings: a person on the
  * floor wants their own work every time they open the board, and the owner wants everyone's — one
  * shared default would be wrong for one of them, and a per-device one is right for both. Saved as
@@ -346,11 +393,14 @@ export async function jobForm(job, after, opts) {
   //
   // /api/products is in the SAME round trip. It used to be a third await after these two resolved —
   // a second network wait, in series, on the path to every "New job".
-  const [{ contacts }, staff, { garments = [] }] = await Promise.all([
+  const [{ contacts }, staff, { garments = [] }, { decorations = [] }] = await Promise.all([
     api.get('/api/contacts'),
     api.get('/api/staff').catch(() => ({ members: [], auth: false, me: null })),
     api.get('/api/products').catch(() => ({ garments: [] })),
-  ])
+    // The shop's own decorations and their subtypes, for the same dropdown the estimate editor
+    // uses. A failure here leaves the eight built-ins in place, which is the old behaviour.
+    api.get('/api/decorations/picker').catch(() => ({ decorations: [] })), // picker: one round trip
+  ]) // const [{ contacts }, staff, { garments = [] }, { decorations = [] }] = await Promise.all(
   const members = staff?.members || []
   const knownNames = staff?.known || []
   // The dropdown appears as soon as there is anyone to pick: staff logins, or a name already on the
@@ -396,9 +446,19 @@ export async function jobForm(job, after, opts) {
           : 'Suggestions appear as you type. Not in the list? Create them — the job comes back with them already chosen.'}</div></div>
       <div class="field"><label>Job title *</label><input class="input" name="title" value="${esc(job?.title || draft?.title || '')}" placeholder="200 tees — 2 color front"></div>
       <div class="grid2">
-        <div class="field"><label>Decoration</label><select class="input" name="decoration">
-          ${decoOptions(job?.decoration || draft?.decoration)}</select></div>
+        <div class="field"><label>Decoration</label><select class="input" name="decoration" id="job-deco">
+          ${decoOptionsFor(job?.decoration || draft?.decoration, decorations)}</select></div>
         <div class="field"><label>Quantities</label><input class="input" name="quantities" value="${esc(job?.quantities || draft?.quantities || '')}" placeholder="24 S / 60 M / 80 L / 36 XL"></div>
+      </div>
+      <div class="grid2" id="job-shape">
+        <div class="field"><label for="job-subtype">Subtype</label>
+          <select class="input" id="job-subtype" name="decoration_subtype">
+            ${subtypeOptions(decorations, job?.decoration || draft?.decoration, job?.decoration_subtype || '')}
+          </select></div>
+        <div class="field"><label for="job-size">Decoration size</label>
+          <select class="input" id="job-size" name="decoration_size">
+            ${sizeFieldOptions(decorations, job?.decoration || draft?.decoration, job?.decoration_subtype || '', job?.decoration_size || '')}
+          </select></div>
       </div>
       <div class="field"><label>Garment</label>
         <input class="input" name="garment" list="garment-styles" value="${esc(job?.garment || draft?.garment || '')}"
@@ -434,6 +494,25 @@ export async function jobForm(job, after, opts) {
         pick.addEventListener('change', sync)
         sync()
       }
+      /* Decoration → subtype → size, the same three levels the estimate editor offers. The size
+       * list belongs to the subtype, so it is rebuilt when either one above it changes; nothing is
+       * priced from here, it is what the work ticket prints and what a reorder repeats. */
+      const decoPick = $('#job-deco', bg), subPick = $('#job-subtype', bg), sizePick = $('#job-size', bg)
+      if (decoPick && subPick && sizePick) {
+        const syncSubs = () => {
+          const subs = subtypeOptions(decorations, decoPick.value, '')
+          subPick.innerHTML = subs || '<option value="">No subtypes</option>'
+          subPick.disabled = !subs
+          syncSizes()
+        }
+        const syncSizes = () => {
+          sizePick.innerHTML = sizeFieldOptions(decorations, decoPick.value, subPick.value, '')
+          sizePick.disabled = !sizesFor(decorations, decoPick.value, subPick.value).length
+        }
+        decoPick.addEventListener('change', syncSubs)
+        subPick.addEventListener('change', syncSizes)
+      }
+
       /* Customer, typed rather than scrolled.
        *
        * A shop's customer list is long and the person booking the job already knows the name, so a

@@ -458,6 +458,47 @@ const { createFromTemplate } = await import('./lib/matrices.mjs')
 createFromTemplate('screen-print', { isDefault: true })
 createFromTemplate('drinkware')
 
+/* ---------- decoration sheet ----------
+ * Decoration → subtype → sizes with a unit price, which is what every estimate's pickers read.
+ * Written through the same catalog row the screen writes, so the first visit to Decorations &
+ * pricing opens on a sheet that already matches the quotes below: screen print by placement,
+ * embroidery by logo size, DTF by film size. A shop edits these numbers, it does not start blank.
+ */
+const { resolveBook } = await import('./lib/pricebook.mjs')
+const { newMethod, newSubtype, newSizeRow } = await import('./public/js/shared/decorations.js')
+const { createHash } = await import('node:crypto')
+const bookId = (name) => 'book_' + createHash('sha256').update(name).digest('hex').slice(0, 24)
+const withSizes = (name, subtypeRows) => {
+  const m = newMethod(bookId(name), name)
+  m.rules[0].charges.base = { source: 'book', service: name }
+  m.subtypes = subtypeRows.map(([subName, rows]) => {
+    const sub = newSubtype('sub_' + createHash('sha256').update(name + subName).digest('hex').slice(0, 10), subName)
+    sub.sizes = rows.map(([size, price, setup]) => newSizeRow(size, price, setup))
+    return sub
+  })
+  return m
+}
+const decorationSheet = [
+  withSizes('Screen Print', [
+    ['Front print', [['Full front', 4.5, 25], ['Left chest', 3.25, 25], ['Full back', 5.0, 25]]],
+    ['Front and back', [['Standard', 7.75, 50]]],
+  ]),
+  withSizes('Embroidery', [
+    ['Left chest logo', [['4 inch', 6.5, 65], ['6 inch', 8.0, 65]]],
+    ['Full back', [['12 inch', 14.0, 95]]],
+  ]),
+  withSizes('DTF Transfer', [
+    ['Front', [['A4', 4.0, null], ['A3', 6.5, null]]],
+    ['Sleeve', [['Small', 2.5, null]]],
+  ]),
+]
+const allMethods = [...decorationSheet, ...Object.keys(resolveBook('{}').services)
+  .filter((name) => !decorationSheet.some((m) => m.name === name))
+  .map((name) => { const m = newMethod(bookId(name), name); m.rules[0].charges.base = { source: 'book', service: name }; return m })]
+run(`INSERT INTO decoration_catalog(id, revision, config) VALUES(1, 1, ?)
+     ON CONFLICT(id) DO UPDATE SET revision=excluded.revision, config=excluded.config`,
+  JSON.stringify({ methods: allMethods, materials: [], order: allMethods.map((m) => m.id) }))
+
 const n = (t) => get(`SELECT COUNT(*) AS c FROM ${t}`).c
 console.log(`\n  Seeded ${n('contacts')} customers · ${n('estimates')} estimates · ${n('invoices')} invoices · ${n('jobs')} jobs · ${n('art_versions')} proofs · ${n('price_matrices')} price matrices · ${n('activities')} activities`)
 console.log(`  Revenue MTD: $${get(`SELECT COALESCE(SUM(amount),0) AS v FROM payments WHERE date(created_at) >= date('now','start of month')`).v.toFixed(2)}`)
