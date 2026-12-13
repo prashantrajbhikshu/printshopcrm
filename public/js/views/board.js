@@ -597,15 +597,15 @@ export async function jobForm(job, after, opts) {
           : `<input class="input" id="job-assigned" name="assigned_to" maxlength="80" value="${esc(job?.assigned_to || '')}" placeholder="Press 1 / Marco">
              <div class="dim" style="font-size:11px;margin-top:4px">Nobody has been assigned yet, so this is a free-text name. <a href="#/settings">Add your team in Settings</a> and it becomes a list.</div>`}</div>
       </div>
+      <div class="field"><label>Notes</label><textarea class="input" name="notes" placeholder="Ink colors, placement, packing…">${esc(job?.notes || '')}</textarea></div>
+      <label class="row" style="gap:7px;cursor:pointer;margin-bottom:var(--sp-5)"><input type="checkbox" name="rush" ${job?.rush ? 'checked' : ''}> <span style="font-size:13px">Rush job</span></label>
       <div class="field"><label>Garment</label>
         <input class="input" name="garment" list="garment-styles" value="${esc(job?.garment || draft?.garment || '')}"
                placeholder="Gildan 5000 Heavy Cotton Tee — Black">
         <datalist id="garment-styles">${garments.map((g) => `<option value="${esc([g.brand, g.style, g.name].filter(Boolean).join(' '))}">`).join('')}</datalist>
         <div class="dim" style="font-size:11.5px;margin-top:4px">What the purchase order buys. Keep the style number first.</div></div>
       <div class="field"><label for="job-shipping-address">Shipping address</label><textarea class="input" id="job-shipping-address" name="shipping_address" rows="4" maxlength="600">${esc(job?.shipping_address || '')}</textarea>
-        <div class="dim" style="font-size:12px;margin-top:4px">Up to 8 lines. Prints on the packing slip. Saved for this job; invoice addresses are edited separately.</div></div>
-      <div class="field"><label>Notes</label><textarea class="input" name="notes" placeholder="Ink colors, placement, packing…">${esc(job?.notes || '')}</textarea></div>
-      <label class="row" style="gap:7px;cursor:pointer"><input type="checkbox" name="rush" ${job?.rush ? 'checked' : ''}> <span style="font-size:13px">Rush job</span></label>`,
+        <div class="dim" style="font-size:12px;margin-top:4px">Up to 8 lines. Prints on the packing slip. Saved for this job; invoice addresses are edited separately.</div></div>`,
     footer: `<button class="btn ghost" data-close>Cancel</button><button class="btn" id="save">${job ? 'Save' : 'Create job'}</button>`,
     onMount: (bg) => {
       // "+ Someone else…" is not a value — it turns the field back into the free text it has always

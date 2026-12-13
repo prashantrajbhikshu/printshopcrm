@@ -157,19 +157,29 @@ test('the job piece total rolls up from the decorations, never merging them', ()
     'an edit that does not touch decorations must not blank a count this form never showed')
 })
 
-test('the job form asks when and who before what it is made of', () => {
-  // The shop books a date and a person first; the garment is the detail it fills in last. Reading
-  // order in the markup is the order on the screen, because the form renders top to bottom.
+test('the job form reads: decorations, when and who, notes, then what it is made of', () => {
+  // The shop books a date and a person straight after the decoration; the garment and the address
+  // are the details it fills in at the end. Reading order in the markup is the order on screen,
+  // because the form renders top to bottom.
   const src = readFileSync(new URL('../public/js/views/board.js', import.meta.url), 'utf8')
   const at = (needle) => src.indexOf(needle)
-  const due = at('id="job-due" name="due_date"')
-  const assigned = at('id="job-assigned"')
-  const garment = at('list="garment-styles"')
-  const shipping = at('id="job-shipping-address"')
-  assert.ok(due > 0 && assigned > 0 && garment > 0 && shipping > 0, 'all four fields are still there')
-  assert.ok(due < garment, 'due date sits above the garment')
-  assert.ok(assigned < garment, 'assigned to sits above the garment')
-  assert.ok(garment < shipping, 'and the garment is still before shipping')
-  // The two share a row, so the form does not grow a taller stack than it had.
+  const order = {
+    decorations: at('id="job-more-decorations"'),
+    due: at('id="job-due" name="due_date"'),
+    assigned: at('id="job-assigned"'),
+    notes: at('name="notes"'),
+    garment: at('list="garment-styles"'),
+    shipping: at('id="job-shipping-address"'),
+  }
+  for (const [k, v] of Object.entries(order)) assert.ok(v > 0, `${k} is still on the form`)
+  assert.ok(order.decorations < order.due, 'due date follows the decorations')
+  assert.ok(order.due < order.assigned, 'and the assignee follows the due date')
+  assert.ok(order.assigned < order.notes, 'notes come next')
+  assert.ok(order.notes < order.garment, 'garment is below the notes')
+  assert.ok(order.garment < order.shipping, 'shipping address is last')
+  // The rush toggle sits between notes and garment, which is where the shop reads it.
+  const rush = at('name="rush"')
+  assert.ok(order.notes < rush && rush < order.garment, 'the rush toggle stays with the notes, above garment')
+  // Due date and assignee still share a row, so the form is no taller than it was.
   assert.match(src, /<div class="grid2">\s*<div class="field"><label for="job-due">/)
 })
