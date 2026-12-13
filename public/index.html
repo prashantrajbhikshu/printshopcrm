@@ -354,5 +354,81 @@
 
   <div id="modal-root"></div>
   <script type="module" src="/js/app.js?v=__ASSET_V__"></script>
+  <script>
+    /* The shell in index.html is inert until /js/app.js runs: #nav is empty and every control in
+     * the topbar is a plain element with no handler. If that module never arrives — a stale cache
+     * entry, a blocked request, an offline device reading a half-written shell — the browser shows
+     * a working-looking app where nothing clicks and there is no message at all. That is the worst
+     * failure this product has: it looks idle rather than broken, so nobody knows to retry.
+     *
+     * So the shell starts with a plain-language "starting" line in #view, and this watchdog
+     * replaces it with a real explanation and real controls if the module has not booted. It runs
+     * inline, not in a module, so it still works when the thing that failed IS the module graph. */
+    (function () {
+      var view = document.getElementById('view')
+      if (!view) return
+      var startedAt = Date.now()
+      function starting() {
+        view.innerHTML = '<div class="card" style="max-width:520px;margin:60px auto;text-align:center">'
+          + '<h2 style="margin-top:0">Starting PrintShopCRM…</h2>'
+          + '<p class="dim" style="line-height:1.6">Loading the app. If this stays here, the browser '
+          + 'did not run it — reload, and if it happens again clear this site\'s data.</p></div>'
+        view.removeAttribute('role')
+      }
+      // Paint the "starting" line only if the app is not up yet — a normal load must not flash it.
+      setTimeout(function () {
+        if (!window.__pscBooted && !window.__pscFail) starting()
+      }, 1200)
+      // bootFailed() has already painted a more specific explanation (and its own retry) — stand down.
+      function failed() {
+        if (window.__pscBooted || window.__pscFail) return
+        // A service worker that cached a shell against a deleted or renamed module is the usual
+        // cause, and it survives a normal refresh. Offer the repair, not just the diagnosis.
+        var slow = Date.now() - startedAt > 8000
+        view.innerHTML = '<div class="card" style="max-width:560px;margin:60px auto;text-align:center">'
+          + '<h2 style="margin-top:0">PrintShopCRM did not start</h2>'
+          + '<p class="dim" style="line-height:1.6">The page loaded but its app code did not run'
+          + (slow ? ' within 8 seconds' : '') + '. On a device that has opened this app before, the '
+          + 'usual cause is a saved copy of an older version of the app.</p>'
+          + '<div class="row" style="gap:8px;justify-content:center;margin-top:16px;flex-wrap:wrap">'
+          + '<button class="btn" type="button" id="psc-repair">Repair and reload</button>'
+          + '<a class="btn ghost" href="/">Reload the page</a>'
+          + '<button class="btn ghost" type="button" id="psc-signout">Sign out</button></div>'
+          + '<p class="dim" style="font-size:12px;margin-top:14px">Repairing clears this site\'s saved '
+          + 'app files and reloads. Your shop data stays on the server.</p></div>'
+        view.setAttribute('role', 'alert')
+        // Signing out is a POST on the API; without app.js there is no client to send it, so this
+        // does the one thing a stuck device can still do reliably: drop its local identity and go
+        // to the sign-in page.
+        var out = document.getElementById('psc-signout')
+        if (out) out.onclick = function () {
+          out.disabled = true; out.textContent = 'Signing out…'
+          fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' })
+            .catch(function () {}).then(function () { location.replace('/login') })
+        }
+        var repair = document.getElementById('psc-repair')
+        if (repair) repair.onclick = function () {
+          repair.disabled = true
+          repair.textContent = 'Repairing…'
+          var work = []
+          try {
+            if (navigator.serviceWorker) {
+              work.push(navigator.serviceWorker.getRegistrations().then(function (rs) {
+                return Promise.all(rs.map(function (r) { return r.unregister() }))
+              }).catch(function () {}))
+            }
+          } catch (e) {}
+          try { if (window.caches) work.push(caches.keys().then(function (ks) { return Promise.all(ks.map(function (k) { return caches.delete(k) })) }).catch(function () {})) } catch (e) {}
+          // Reload from the network whatever the above did, so a half-completed repair still recovers.
+          function done() { location.replace('/?fresh=' + Date.now()) }
+          if (!work.length) return done()
+          Promise.all(work).then(done, done)
+        }
+      }
+      // If the module is running but boot() is stuck on a slow request, this still fires — and that
+      // is correct: a shop staring at an empty app is better served by a retry than by silence.
+      setTimeout(failed, 8000)
+    })();
+  </script>
 </body>
 </html>

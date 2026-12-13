@@ -712,10 +712,15 @@ async function boot() {
   drawNav()
   navigate()
   connectRealtime()
+  // The module started, reached the server and painted: index.html's watchdog can stand down.
+  window.__pscBooted = true
 }
 
 /** The app could not start. Say why, keep the address bar, and offer the way back in. */
 function bootFailed(e) {
+  // Tells index.html's watchdog that the module DID run and has already explained itself, so it
+  // must not replace this specific message with its generic one 8 seconds later.
+  window.__pscFail = true
   const view = document.getElementById('view')
   const why = String(e?.message || 'The server did not answer.')
   if (!view) { location.reload(); return }
