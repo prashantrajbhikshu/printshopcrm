@@ -36,7 +36,7 @@ import { verifyTwilio, ingestSms, phoneKey } from './lib/inbound-sms.mjs'
 import multer from 'multer'
 import crypto from 'node:crypto'
 import { mkdirSync, existsSync, readFileSync, statSync, unlinkSync } from 'node:fs'
-import { join, dirname, extname, basename } from 'node:path'
+import { join, dirname, extname, basename, normalize, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { gzip } from 'node:zlib'
 import {
@@ -11141,6 +11141,72 @@ app.get('/docs-api.html', (_req, res) => {
  */
 const SHADOWED_BY_A_ROUTE = /^\/(uploads(\/|$)|index\.html$|auth\.html$|docs-api\.html$)/i
 app.use((req, res, next) => (SHADOWED_BY_A_ROUTE.test(req.path) ? res.status(404).end() : next()))
+
+/**
+ * The same question, per module.
+ *
+ * app.js and the stylesheets carry one ?v= stamp hashed from the whole shell, but the sixty-odd
+ * ES modules app.js statically imports were requested by bare path — and the static handler below
+ * only treats a stamped URL as immutable. That left exactly one hole, and it is the one that bit:
+ * the shell could be current while /js/views/board.js came out of the browser's cache from the
+ * previous release. A view that merely looked old, with no way for the person looking at it to tell
+ * a stale module from a change nobody made.
+ *
+ * Unlike the shell stamp this one is per file, so editing one view invalidates one view and the
+ * other sixty stay cached. No build hashing and no second copy of the tree: the bytes are
+ * content-addressed at request time and never rewritten on disk. Only the bare-path form is
+ * touched — importer-relative './x.js' and '../shared/y.js' resolve through the URL that imported
+ * them, and rewriting a string literal that merely mentions a path would be a way to break code
+ * that has nothing to do with caching.
+ */
+const MODULE_QUERY = /(["'`])((?:\.{1,2}\/|\/)[A-Za-z0-9._/-]+\.(?:js|mjs|css))\1/g
+const moduleStamps = new Map()
+/** The file a specifier names, resolved against the module doing the importing. Null if outside
+ *  /js and /css — a stray '../..' or an absolute URL is not ours to stamp. */
+const modulePath = (spec, fromRel) => {
+  const rel = spec.startsWith('/') ? spec.slice(1) : normalize(join(dirname(fromRel), spec)).split(sep).join('/')
+  return /^(js|css)\//.test(rel) && !rel.includes('..') ? rel : null
+}
+const moduleStamp = (rel) => {
+  const t = Date.now()
+  const hit = moduleStamps.get(rel)
+  if (hit && t - hit.at < 1000) return hit.v
+  let v
+  try { v = crypto.createHash('sha1').update(readFileSync(join(PUBLIC, rel))).digest('hex').slice(0, 10) }
+  catch { v = '1' }
+  moduleStamps.set(rel, { v, at: t })
+  return v
+}
+const stampModuleUrls = (body, fromRel) => body.replace(MODULE_QUERY, (m, q, spec) => {
+  if (spec.includes('?')) return m
+  const rel = modulePath(spec, fromRel)
+  return rel ? `${q}${spec}?v=${moduleStamp(rel)}${q}` : m
+})
+
+/**
+ * Ship JS and CSS with their imports stamped. Text in, text out, at the same URL.
+ *
+ * Every module that is served here gets its own `from './x.js?v=<hash>'` rewritten to the hash of
+ * what it actually is, so a browser can keep sixty of them cached without ever being able to run a
+ * stale one. `.pop` is the path express would have resolved, so nothing can be smuggled in that
+ * express.static would have refused: the shadow-spelling guard above has already run, the uploads
+ * tree is served by its own handler, and only /js and /css are considered at all.
+ */
+app.use((req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return next()
+  if (!/^\/(js|css)\/[\w./-]+\.(js|mjs|css)$/.test(req.path)) return next()
+  let body
+  try { body = readFileSync(join(PUBLIC, req.path)) } catch { return next() }   // let static 404 it
+  // A request that already names an exact version wants THOSE bytes. Rewriting them would make the
+  // content disagree with the address that promised it, which is the one thing a hash in a URL is
+  // for — and a stale stamp must serve stale bytes, not today's.
+  const stamped = typeof req.query.v === 'string'
+  if (stamped && req.query.v !== moduleStamp(req.path.slice(1))) return next()
+  const out = stamped ? body : Buffer.from(stampModuleUrls(body.toString('utf8'), req.path.slice(1)))
+  res.setHeader('Content-Type', req.path.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8')
+  res.setHeader('Cache-Control', stamped ? 'public, max-age=31536000, immutable' : 'no-cache')
+  res.end(out)
+})
 
 app.use(express.static(PUBLIC, {
   index: false,
