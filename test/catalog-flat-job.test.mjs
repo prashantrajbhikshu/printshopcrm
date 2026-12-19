@@ -17,10 +17,29 @@ const freePort = () => new Promise((resolve, reject) => { const s = createServer
 test('flat catalog quantities use the largest decoration line and never invent sizes', () => {
   const job = { sizes: '{}', decoration_qty: 300, decorations: JSON.stringify([{ decoration: 'Embroidery', qty: 60 }]), line_sizes: JSON.stringify([{ product_id: 1, sizes: {}, qty: 300 }]) }
   assert.equal(jobPieces(job), 300)
-  assert.equal(jobPieces({ ...job, sizes: JSON.stringify({ S: 200, M: 160 }) }), 360, 'a legacy grid remains authoritative')
-  assert.equal(jobPieces({ sizes: '{}', line_sizes: JSON.stringify([{ product_id: 1, sizes: {}, qty: 300 }, { product_id: 2, sizes: {}, qty: 60 }]) }), 300, 'flat representations are not summed')
-  const mixed = jobLinesSummary([{ product_id: 1, sizes: { S: 2, M: 3 }, qty: 99 }, { product_id: 2, sizes: {}, qty: 4 }], 4)
+  const legacyGrid = { ...job, sizes: JSON.stringify({ S: 200, M: 160 }) }
+  assert.equal(jobPieces(legacyGrid), 360, 'a legacy grid remains authoritative')
+  assert.deepEqual(countExpectations(legacyGrid), { sizes: { S: 200, M: 160 }, sizedTotal: 360, flatQty: 0, total: 360, hasFlat: false },
+    'an irreconcilable grid is not added to its flat representation')
+  const mismatchedLines = { sizes: JSON.stringify({ S: 2 }), line_sizes: JSON.stringify([{ product_id: 1, sizes: { S: 2, M: 3 } }, { product_id: 2, sizes: {}, qty: 4 }]) }
+  assert.equal(jobPieces(mismatchedLines), 2, 'a conflicting legacy grid still wins')
+  assert.deepEqual(countExpectations(mismatchedLines), { sizes: { S: 2 }, sizedTotal: 2, flatQty: 0, total: 2, hasFlat: false })
+  const multipleFlat = { sizes: '{}', line_sizes: JSON.stringify([{ product_id: 1, sizes: {}, qty: 300 }, { product_id: 2, sizes: {}, qty: 60 }]) }
+  assert.equal(jobPieces(multipleFlat), 300, 'flat-only representations retain the merged maximum rule, even with different IDs')
+  assert.equal(jobLinesSummary(JSON.parse(multipleFlat.line_sizes), 300).pieces, 300, 'a decoration header cannot turn flat representations into extra garments')
+  assert.equal(countExpectations(multipleFlat).total, 300, 'receiving uses the same flat-only total')
+  const sameProduct = { sizes: '{}', decoration_qty: 300, decorations: JSON.stringify([{ qty: 60 }]),
+    line_sizes: JSON.stringify([{ product_id: 1, sizes: {}, qty: 300 }, { product_id: 1, sizes: {}, qty: 60 }]) }
+  assert.equal(jobPieces(sameProduct), 300, 'duplicate decorations for one product are not additional stock')
+  assert.equal(jobLinesSummary(JSON.parse(sameProduct.line_sizes), 300).pieces, 300)
+  assert.equal(countExpectations(sameProduct).total, 300)
+  const mixedLines = [{ product_id: 1, sizes: { S: 2, M: 3 }, qty: 99 }, { product_id: 2, sizes: {}, qty: 4 }]
+  const mixedJob = { sizes: JSON.stringify({ S: 2, M: 3 }), decoration_qty: 4, line_sizes: JSON.stringify(mixedLines) }
+  assert.equal(jobPieces(mixedJob), 9, 'a reconciled grid adds a distinct flat product once, not the grid twice')
+  assert.deepEqual(countExpectations(mixedJob), { sizes: { S: 2, M: 3 }, sizedTotal: 5, flatQty: 4, total: 9, hasFlat: true })
+  const mixed = jobLinesSummary(mixedLines, 4)
   assert.deepEqual(mixed.sizes, { S: 2, M: 3 })
+  assert.equal(mixed.pieces, 9)
   assert.equal(mixed.quantities, '2 S / 3 M / 4 pieces without size breakdown')
   const inherited = garmentLines([{ product_id: 1, description: 'Catalog tee', sizes: {}, qty: 12 }])
   assert.equal(inherited.length, 1)
@@ -94,6 +113,34 @@ test('direct flat catalog jobs survive create, quantity-only edit, reopen and st
     assert.equal(r.json.lines[0].product_snapshot.sku, product.sku)
     assert.equal(r.json.pricing.total, 3900)
     assert.equal((await call('/api/board')).json.columns.reduce((sum, column) => sum + column.pieces, 0), 300)
+
+    // The run total is the largest decoration line, but decoration_qty belongs to decoration one.
+    // A larger second decoration must not rewrite that individual quantity on create or update.
+    r = await call('/api/jobs', { contact_id: contact.id, title: 'Larger second decoration', decoration: 'Screen Print', decoration_qty: 300,
+      decorations: JSON.stringify([{ decoration: 'Embroidery', subtype: 'Left chest', qty: 500 }]),
+      line_sizes: [{ product_id: product.id, description: 'Flat F1 Catalog tee', sizes: {}, qty: 300, unit_price: 0, decoration_price: 1 }] })
+    assert.equal(r.status, 200, r.text)
+    const decorationJobId = r.json.id
+    assert.equal(r.json.quantities, '500 pieces')
+    assert.equal(r.json.lines[0].qty, 500)
+    assert.equal(r.json.decoration_qty, 300)
+    r = await call(`/api/jobs/${decorationJobId}`, { decoration_qty: 250,
+      decorations: JSON.stringify([{ decoration: 'Embroidery', subtype: 'Left chest', qty: 400 }]) }, 'PUT')
+    assert.equal(r.status, 200, r.text)
+    assert.equal(r.json.quantities, '400 pieces')
+    assert.equal(r.json.lines[0].qty, 400)
+    assert.equal(r.json.decoration_qty, 250)
+    r = await call(`/api/jobs/${decorationJobId}`, { decoration_qty: 0,
+      decorations: JSON.stringify([{ decoration: 'Embroidery', subtype: 'Left chest', qty: 400 }]) }, 'PUT')
+    assert.equal(r.status, 200, r.text)
+    assert.equal(r.json.decoration_qty, 0, 'zero retains the legacy whole-run marker on update')
+    assert.equal(r.json.quantities, '400 pieces')
+    r = await call('/api/jobs', { contact_id: contact.id, title: 'Legacy zero decoration', decoration: 'Screen Print', decoration_qty: 0,
+      decorations: JSON.stringify([{ decoration: 'Embroidery', subtype: 'Left chest', qty: 60 }]),
+      line_sizes: [{ product_id: product.id, description: 'Flat F1 Catalog tee', sizes: {}, qty: 60, unit_price: 0, decoration_price: 1 }] })
+    assert.equal(r.status, 200, r.text)
+    assert.equal(r.json.decoration_qty, 60, 'zero retains the legacy create fallback')
+    assert.equal(r.json.quantities, '60 pieces')
 
     // A catalog change must not rewrite the saved snapshot during an ordinary edit.
     await call(`/api/garments/${product.id}`, { selling_price: 99, cost: 88 }, 'PUT')

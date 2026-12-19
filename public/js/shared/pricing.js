@@ -243,23 +243,45 @@ export function decorationPieces(job = {}) {
 
 export const productionLine = (line) => line && !/\b(?:screen\s+setup|setup|digitiz\w*|shipping|discount|gang\s+sheet|fee)\b/i.test(String(line.description || ''))
 
+/** Structured garment lines are additive; a rolled-up grid is not an additional garment line. */
+function structuredPieceTotals(lines) {
+  let sizedTotal = 0, flatTotal = 0, flatMax = 0
+  for (const line of Array.isArray(lines) ? lines : []) {
+    if (!productionLine(line)) continue
+    if (sizeTotal(line?.sizes) > 0) sizedTotal += lineQty(line)
+    else {
+      const qty = lineQty(line)
+      if (Number.isFinite(qty) && qty > 0) {
+        flatTotal += qty
+        flatMax = Math.max(flatMax, qty)
+      }
+    }
+  }
+  return { sizedTotal, flatTotal, flatMax }
+}
+
 /**
- * Pieces on a job. A real size grid is authoritative for legacy and mixed jobs. Without one,
- * decoration quantities describe one catalog run and their largest positive line wins; summing
- * 300 front prints and 60 left chests would incorrectly book 360 shirts. Sized legacy lines
- * still add their own size grids when an old row has no rolled-up jobs.sizes column.
+ * Pieces on a job. A rolled-up size grid is never added to its own sized lines. A grid that
+ * cannot be reconciled to those lines remains authoritative for legacy rows. Flat-only jobs keep
+ * the established decoration rule: the largest positive line wins, so 300 front prints and 60
+ * left chests are 300 shirts, not 360. Mixed sized/flat jobs count their explicit flat lines once.
  */
 export function jobPieces(job = {}) {
+  const storedLines = parsedJson(job.line_sizes, [])
+  const structured = structuredPieceTotals(storedLines)
   const gridTotal = sizeTotal(parsedJson(job.sizes, {}))
-  if (gridTotal > 0) return gridTotal
+  if (gridTotal > 0) {
+    // A matching rollup contains exactly the structured sized lines, so any flat lines are
+    // additional products. Otherwise an old/manual grid may already include those pieces.
+    return structured.sizedTotal > 0 && gridTotal === structured.sizedTotal
+      ? gridTotal + structured.flatTotal : gridTotal
+  }
+  if (structured.sizedTotal > 0) return structured.sizedTotal + structured.flatTotal
   const decorated = decorationPieces(job)
   if (decorated > 0) return decorated
-  const storedLines = parsedJson(job.line_sizes, [])
-  const lines = (Array.isArray(storedLines) ? storedLines : []).filter(productionLine)
-  const sized = lines.filter((line) => sizeTotal(line?.sizes) > 0)
-  if (sized.length) return sized.reduce((sum, line) => sum + lineQty(line), 0)
-  const flat = lines.map((line) => lineQty(line)).filter((n) => Number.isFinite(n) && n > 0)
-  if (flat.length) return Math.max(...flat)
+  // Do not turn several flat representations into extra garments. This deliberately retains the
+  // merged contract for ambiguous legacy multi-line jobs; new/guided catalog jobs have one line.
+  if (structured.flatMax > 0) return structured.flatMax
   const q = parsedJson(job.quantities, job.quantities)
   if (Array.isArray(q)) return q.reduce((sum, n) => sum + (Number(n) || 0), 0)
   if (q && typeof q === 'object') return Object.values(q).reduce((sum, n) => sum + (Number(n) || 0), 0)
@@ -270,24 +292,25 @@ export function jobPieces(job = {}) {
 
 /**
  * Derived storage for direct job lines; never invents a size for a flat catalog line.
- * `decorationQty` is supplied by the job route so several decorations still produce one run
- * total. flatPieces remains the actual line total for document/disclosure readers; pieces is
- * the board/capacity total and deliberately does not add a second representation of the run.
+ * `decorationQty` is supplied by the job route so several decorations on ONE flat product still
+ * produce one run total. Flat-only jobs retain the largest-line rule; mixed sized/flat jobs add
+ * their explicit flat lines once. `flatPieces` remains the line total for disclosure readers.
  */
 export function jobLinesSummary(lines, decorationQty = 0) {
   const list = Array.isArray(lines) ? lines : []
   const sizes = rollupSizes(list)
   const sizedPieces = sizeTotal(sizes)
-  const flatLines = list.filter((line) => productionLine(line) && sizeTotal(line?.sizes) === 0)
-  const flatPieces = flatLines.reduce((sum, line) => sum + Math.max(0, Number(lineQty(line)) || 0), 0)
-  const flatQuantities = flatLines.map((line) => lineQty(line)).filter((n) => Number.isFinite(n) && n > 0)
+  const structured = structuredPieceTotals(list)
+  const flatPieces = structured.flatTotal
   const decorated = Math.max(0, Math.round(Number(decorationQty) || 0))
-  const flatTotal = decorated > 0 ? decorated : (flatQuantities.length ? Math.max(...flatQuantities) : 0)
+  const flatTotal = sizedPieces === 0
+    ? (decorated > 0 ? decorated : structured.flatMax)
+    : flatPieces
   const sizeText = sizeSummary(sizes)
   const quantities = sizedPieces > 0
     ? [sizeText, flatPieces > 0 ? `${flatPieces} pieces without size breakdown` : ''].filter(Boolean).join(' / ')
     : (flatTotal > 0 ? `${flatTotal} pieces` : '')
-  return { sizes, quantities, pieces: sizedPieces > 0 ? sizedPieces : flatTotal, sizedPieces, flatPieces, flatTotal }
+  return { sizes, quantities, pieces: sizedPieces + flatTotal, sizedPieces, flatPieces, flatTotal }
 }
 
 /**

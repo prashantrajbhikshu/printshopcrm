@@ -346,6 +346,9 @@ export function announce(msg, assertive = false) {
 
 let toastTimer
 export function toast(msg, isErr = false) {
+  // Replacing an Undo toast must settle its pending action first. Otherwise the button disappears
+  // while the old timer/state remains alive and the operator silently loses the promised choice.
+  try { pendingUndoable?.flush() } catch { /* the new message still needs to be shown */ }
   $('.toast')?.remove()
   const t = el(`<div class="toast ${isErr ? 'err' : ''}" role="${isErr ? 'alert' : 'status'}">${esc(msg)}</div>`)
   document.body.appendChild(t)

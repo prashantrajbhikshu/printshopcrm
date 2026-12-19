@@ -39,6 +39,8 @@ test('product pricing snapshots and local stock survive the estimate/job lifecyc
     assert.equal(product.selling_price, 12)
     r = await call(`/api/garments/${product.id}`, { stock_add: 5 }, 'PUT')
     assert.equal(r.json.garment.stock, 30)
+    const catalog = await call('/api/products')
+    assert.equal(catalog.json.removable[product.id], undefined, 'stock history does not offer a deletion the server must refuse')
 
     const upload = new FormData(); upload.append('file', new Blob([png], { type: 'image/png' }), 'pixel.png')
     r = await call(`/api/garments/${product.id}/picture`, upload)
@@ -128,6 +130,9 @@ test('product pricing snapshots and local stock survive the estimate/job lifecyc
     assert.ok(history.movements.some((m) => m.reason === 'job_complete' && m.delta === -5))
     assert.ok(history.movements.some((m) => m.reason === 'job_quantity_change' && m.delta === -2))
     assert.ok(history.movements.some((m) => m.reason === 'job_reopened' && m.delta === 7))
+    const limitedHistory = await call(`/api/garments/${product.id}/stock?limit=2.9`)
+    assert.equal(limitedHistory.status, 200, limitedHistory.text)
+    assert.equal(limitedHistory.json.movements.length, 2, 'a fractional query limit is normalized instead of causing a SQLite 500')
 
     // A product booked directly on the order board uses the same saved per-size lines and pricing.
     r = await call('/api/garments', { brand: 'Board', style: 'B1', name: 'Board tee', cost: 3, selling_price: 10, type: 'tee', stock: 9 })

@@ -13,7 +13,7 @@ globalThis.removeEventListener = dom.window.removeEventListener.bind(dom.window)
 globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0)
 dom.window.HTMLElement.prototype.scrollIntoView ||= () => {}
 
-const { api, stockResultNotice, undoable } = await import('../public/js/core.js')
+const { api, stockResultNotice, toast, undoable } = await import('../public/js/core.js')
 const { productsView } = await import('../public/js/views/products.js')
 const { estimateEditor } = await import('../public/js/views/estimates.js')
 const { sizeSplitLine } = await import('../public/js/views/board.js')
@@ -79,6 +79,28 @@ test('a catalog picture retry uploads only the picture after the product and sto
   assert.equal(uploads.length, 2)
   assert.ok(uploads.every((upload) => upload.method === 'POST' && upload.path === '/api/garments/42/picture'))
   assert.ok(uploads.every((upload) => upload.body instanceof window.FormData && upload.body.get('file')?.name === 'pixel.png'))
+})
+
+test('the product stock form rejects fractions instead of previewing a truncated total', async () => {
+  screen('#/products')
+  const product = { id: 7, sku: 'FIX-P1', brand: 'Fixture', style: 'P1', name: 'Catalog tee', cost: 4, selling_price: 12, stock: 5, supplier: 'shop', vendors: [] }
+  let writes = 0
+  api.get = async (path) => {
+    if (path === '/api/products') return { garments: [product], byBrand: { Fixture: [product] }, count: 1, suppliers: {}, removable: {} }
+    throw new Error(`Unexpected GET ${path}`)
+  }
+  api.put = async () => { writes++; return { garment: product } }
+  await productsView()
+  document.querySelector('[data-edit="7"]').click()
+  const stock = document.querySelector('#gf-stock-add')
+  input(stock, '2.9')
+  assert.match(document.querySelector('#gf-stock-preview').textContent, /whole number/)
+  assert.doesNotMatch(document.querySelector('#gf-stock-preview').textContent, /New total: 7/)
+  await document.querySelector('#gf-save').onclick()
+  assert.equal(writes, 0, 'an invalid stock value never reaches the server')
+  assert.match(document.querySelector('#gf-err').textContent, /whole number/)
+  input(stock, '2')
+  assert.equal(document.querySelector('#gf-stock-preview').textContent, 'New total: 7')
 })
 
 test('typing a manual product rate cancels a stale catalog apply and keeps decoration separate', async () => {
@@ -158,6 +180,30 @@ test('changing a product on a customer-supplied line keeps its zero garment char
   assert.equal(line.price_source, 'manual')
 })
 
+test('a deleted catalog product remains explicit as a saved snapshot in the estimate editor', async () => {
+  screen('#/estimates/6/edit')
+  let payload
+  api.get = async (path) => {
+    if (path === '/api/contacts') return { contacts: [{ id: 1, name: 'Product Customer' }] }
+    if (path === '/api/settings') return { settings: { tax_rate: 0, size_upcharges: '{}', estimate_terms: '', target_margin_pct: 0 } }
+    if (path === '/api/decorations/picker') return { decorations: [] }
+    if (path === '/api/products') return { garments: [] }
+    if (path === '/api/estimates/6') return {
+      id: 6, estimate_number: 'EST-6', contact_id: 1, status: 'draft', tax_rate: 0, notes: '', terms_snapshot: '', edit_revision: 0,
+      items: [{ description: 'Historical tee', detail: '', sizes: { M: 2 }, unit_price: 12, product_id: 99, product_line_key: 'historical-line', product_snapshot: { id: 99, name: 'Deleted catalog tee', cost: 4, selling_price: 12 }, product_name: 'Deleted catalog tee', product_cost: 4, product_price: 12, price_source: 'product' }],
+    }
+    throw new Error(`Unexpected GET ${path}`)
+  }
+  api.put = async (path, body) => { payload = body; return { id: 6, estimate_number: 'EST-6' } }
+  await estimateEditor('6')
+  const select = document.querySelector('[data-product="0"]')
+  assert.equal(select.value, '99')
+  assert.match(select.selectedOptions[0].textContent, /Deleted catalog tee — saved snapshot/)
+  await document.querySelector('#save').onclick()
+  assert.equal(payload.items[0].product_id, 99)
+  assert.equal(payload.items[0].product_snapshot.name, 'Deleted catalog tee')
+})
+
 test('catalog mockup downloads validate MIME/extension and stop at the byte limit without Content-Length', async () => {
   const originalFetch = globalThis.fetch
   try {
@@ -233,6 +279,19 @@ test('a late drag warning does not remove the visible Undo control', async () =>
   assert.equal(toast.querySelector('.toast-undo').textContent, 'Undo')
   pending.flush()
   assert.equal(document.querySelector('.toast'), null)
+  await tick()
+})
+
+test('an ordinary toast settles a pending Undo before replacing its control', async () => {
+  screen('#/jobs')
+  let commits = 0
+  const pending = undoable('Moved to Complete', { commit: () => { commits++ }, delay: 60000 })
+  toast('Another result')
+  assert.equal(commits, 1, 'the pending action is settled exactly once')
+  assert.equal(document.querySelector('.toast.undo'), null)
+  assert.equal(document.querySelector('.toast').textContent, 'Another result')
+  pending.flush()
+  assert.equal(commits, 1, 'the late flush cannot commit twice')
   await tick()
 })
 
