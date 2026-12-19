@@ -170,14 +170,42 @@ export function rollupSizes(items) {
  */
 export function garmentLines(items) {
   return (items || [])
-    .filter((i) => i && i.sizes && sizeTotal(i.sizes) > 0)
+    .filter((i) => i && ((i.sizes && sizeTotal(i.sizes) > 0) || ((i.product_id || i.product_snapshot) && lineQty(i) > 0)))
     .map((i) => ({
       description: String(i.description || ''),
       garment: String(i.description || '').split('—')[0].trim(),
       sizes: i.sizes,
+      // Keep a flat catalog total through estimate inheritance and art/production snapshots.
+      ...((i.product_id || i.product_snapshot) && sizeTotal(i.sizes || {}) === 0 ? { qty: lineQty(i) } : {}),
       // The distributor SKU per size, when the quote resolved it from live stock — the purchase
       // order reads these. Present only when set, so older lines keep their exact shape.
       ...(i.skus && Object.keys(i.skus).length ? { skus: i.skus, sku_color: i.sku_color || '', sku_source: i.sku_source || '' } : {}),
+      // Product pricing is an additive snapshot. Older lines keep their exact shape; converted
+      // jobs retain the catalog facts and the garment/decoration components for stock and billing.
+      ...(i.product_id || i.product_snapshot ? {
+        product_id: i.product_id,
+        product_line_key: i.product_line_key || '',
+        product_snapshot: i.product_snapshot,
+        product_sku: i.product_sku || i.product_snapshot?.sku || '',
+        product_name: i.product_name || i.product_snapshot?.name || '',
+        product_cost: i.product_cost ?? i.product_snapshot?.cost ?? null,
+        product_price: i.product_price ?? i.product_snapshot?.selling_price ?? null,
+        ...(i.product_vendor_id != null || i.product_vendor_name || i.product_vendor_sku || i.product_snapshot?.preferred_vendor_id != null || i.product_snapshot?.preferred_vendor_name || i.product_snapshot?.preferred_vendor_sku ? {
+          product_vendor_id: i.product_vendor_id ?? i.product_snapshot?.preferred_vendor_id ?? null,
+          product_vendor_name: i.product_vendor_name || i.product_snapshot?.preferred_vendor_name || null,
+          product_vendor_sku: i.product_vendor_sku || i.product_snapshot?.preferred_vendor_sku || null,
+        } : {}),
+        ...(i.product_images !== undefined || i.product_snapshot?.product_images !== undefined ? { product_images: i.product_images || i.product_snapshot?.product_images || [] } : {}),
+        mockup_picture: i.mockup_picture || i.product_snapshot?.mockup_picture || null,
+        price_source: i.price_source || 'product',
+        unit_price: Number(i.unit_price) || 0,
+        ...(i.decoration_pricing ? { decoration_pricing: i.decoration_pricing, detail: i.detail || '', decoration: i.decoration || '' } : {
+          decoration_price: Number(i.decoration_price) || 0,
+          decoration_flat: Number(i.decoration_flat) || 0,
+          detail: i.detail || '', decoration: i.decoration || '',
+        }),
+        ...(i.size_upcharges ? { size_upcharges: i.size_upcharges } : {}),
+      } : {}),
     }))
 }
 
@@ -198,13 +226,80 @@ export function lineQty(item) {
   return item?.sizes && sizeTotal(item.sizes) > 0 ? sizeTotal(item.sizes) : posQty(item?.qty ?? item?.quantity)
 }
 
+const parsedJson = (value, fallback) => {
+  if (value == null || value === '') return fallback
+  if (typeof value !== 'string') return value
+  try { return JSON.parse(value) } catch { return fallback }
+}
+
+/** The largest positive decoration quantity is the run size, not a sum of decorations. */
+export function decorationPieces(job = {}) {
+  const first = Number(job?.decoration_qty)
+  const extra = parsedJson(job?.decorations, [])
+  const quantities = [first, ...(Array.isArray(extra) ? extra.map((line) => Number(line?.qty)) : [])]
+    .filter((n) => Number.isFinite(n) && n > 0).map((n) => Math.round(n)).filter((n) => n > 0)
+  return quantities.length ? Math.max(...quantities) : 0
+}
+
+export const productionLine = (line) => line && !/\b(?:screen\s+setup|setup|digitiz\w*|shipping|discount|gang\s+sheet|fee)\b/i.test(String(line.description || ''))
+
+/**
+ * Pieces on a job. A real size grid is authoritative for legacy and mixed jobs. Without one,
+ * decoration quantities describe one catalog run and their largest positive line wins; summing
+ * 300 front prints and 60 left chests would incorrectly book 360 shirts. Sized legacy lines
+ * still add their own size grids when an old row has no rolled-up jobs.sizes column.
+ */
+export function jobPieces(job = {}) {
+  const gridTotal = sizeTotal(parsedJson(job.sizes, {}))
+  if (gridTotal > 0) return gridTotal
+  const decorated = decorationPieces(job)
+  if (decorated > 0) return decorated
+  const storedLines = parsedJson(job.line_sizes, [])
+  const lines = (Array.isArray(storedLines) ? storedLines : []).filter(productionLine)
+  const sized = lines.filter((line) => sizeTotal(line?.sizes) > 0)
+  if (sized.length) return sized.reduce((sum, line) => sum + lineQty(line), 0)
+  const flat = lines.map((line) => lineQty(line)).filter((n) => Number.isFinite(n) && n > 0)
+  if (flat.length) return Math.max(...flat)
+  const q = parsedJson(job.quantities, job.quantities)
+  if (Array.isArray(q)) return q.reduce((sum, n) => sum + (Number(n) || 0), 0)
+  if (q && typeof q === 'object') return Object.values(q).reduce((sum, n) => sum + (Number(n) || 0), 0)
+  if (Number(q) > 0) return Number(q)
+  const flatText = /^\s*(\d[\d,]*)\s*(pcs|pieces|pc)\b/i.exec(String(job.quantities || ''))
+  return flatText ? Number(flatText[1].replace(/,/g, '')) || 0 : 0
+}
+
+/**
+ * Derived storage for direct job lines; never invents a size for a flat catalog line.
+ * `decorationQty` is supplied by the job route so several decorations still produce one run
+ * total. flatPieces remains the actual line total for document/disclosure readers; pieces is
+ * the board/capacity total and deliberately does not add a second representation of the run.
+ */
+export function jobLinesSummary(lines, decorationQty = 0) {
+  const list = Array.isArray(lines) ? lines : []
+  const sizes = rollupSizes(list)
+  const sizedPieces = sizeTotal(sizes)
+  const flatLines = list.filter((line) => productionLine(line) && sizeTotal(line?.sizes) === 0)
+  const flatPieces = flatLines.reduce((sum, line) => sum + Math.max(0, Number(lineQty(line)) || 0), 0)
+  const flatQuantities = flatLines.map((line) => lineQty(line)).filter((n) => Number.isFinite(n) && n > 0)
+  const decorated = Math.max(0, Math.round(Number(decorationQty) || 0))
+  const flatTotal = decorated > 0 ? decorated : (flatQuantities.length ? Math.max(...flatQuantities) : 0)
+  const sizeText = sizeSummary(sizes)
+  const quantities = sizedPieces > 0
+    ? [sizeText, flatPieces > 0 ? `${flatPieces} pieces without size breakdown` : ''].filter(Boolean).join(' / ')
+    : (flatTotal > 0 ? `${flatTotal} pieces` : '')
+  return { sizes, quantities, pieces: sizedPieces > 0 ? sizedPieces : flatTotal, sizedPieces, flatPieces, flatTotal }
+}
+
 /**
  * A line's extended amount, including per-size upcharges.
  * Base rate applies to every piece; 2XL+ add their upcharge on top.
  */
 export function lineAmount(item, upcharges) {
   const locations = locationPricing(item)
-  const price = locations ? locations.perPiece : Number(item?.unit_price) || 0
+  const productLine = !!(item?.product_id || item?.product_snapshot)
+  const decorationPerPiece = productLine && !locations ? Number(item?.decoration_price) || 0 : 0
+  const decorationFlat = productLine && !locations ? Number(item?.decoration_flat) || 0 : 0
+  const price = (locations ? locations.perPiece : Number(item?.unit_price) || 0) + decorationPerPiece
   if (item?.sizes && sizeTotal(item.sizes) > 0) {
     const up = lineUpcharges(item, upcharges)
     let total = 0
@@ -212,9 +307,10 @@ export function lineAmount(item, upcharges) {
       const qty = Number(n) || 0
       if (qty > 0) total += qty * (price + upchargeFor(s, up))
     }
-    return roundMoney(total + (locations?.flat || 0))
+    return roundMoney(total + (locations?.flat || 0) + decorationFlat)
   }
-  return roundMoney(posQty(item?.qty ?? item?.quantity) * price + (locations?.flat || 0))
+  const qty = posQty(item?.qty ?? item?.quantity)
+  return roundMoney(qty * price + (locations?.flat || 0) + (qty > 0 ? decorationFlat : 0))
 }
 
 /** Sum of upcharges on a line — surfaced so the customer sees why the math isn't qty × rate. */
@@ -490,7 +586,10 @@ export function lineBlankCost(it) {
   const stamped = Number(it?.garment_cost) > 0 ? Number(it.garment_cost)
     : Number(it?.blank_cost) > 0 ? Number(it.blank_cost)
     : 0
-  return stamped > 0 ? stamped : guessGarmentCost(it?.description)
+  if (stamped > 0) return stamped
+  const snapshot = Number(it?.product_snapshot?.cost ?? it?.product_cost)
+  if (Number.isFinite(snapshot) && snapshot >= 0 && (it?.product_snapshot || it?.product_cost != null)) return snapshot
+  return guessGarmentCost(it?.description)
 }
 export function guessColors(text) {
   const t = String(text || '')
@@ -570,10 +669,11 @@ export function raiseToSubtotal(items, target, upcharges) {
  */
 export function lineBlankCostKnown(it) {
   if (it?.matrix?.customerSupplied === true) return true
-  for (const f of ['garment_cost', 'blank_cost']) {
+  for (const f of ['garment_cost', 'blank_cost', 'product_cost']) {
     const v = it?.[f]
     if (v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v)) && Number(v) >= 0) return true
   }
+  if (it?.product_snapshot && Number.isFinite(Number(it.product_snapshot.cost)) && Number(it.product_snapshot.cost) >= 0) return true
   return lineBlankCost(it) > 0
 }
 

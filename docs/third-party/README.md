@@ -1,14 +1,14 @@
 # Locked npm dependency notices
 
-Reviewed on 2026-10-10. This is a notice-packaging record, not legal advice,
+Reviewed on 2026-12-19. This is a notice-packaging record, not legal advice,
 ownership verification, an independent-authorship claim, or a guarantee that a
 release meets every applicable obligation. The application license is unchanged.
 
 ## Distributed files and evidence
 
 - [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md) retains the complete
-  license texts for all 114 locked npm dependency entries: 113 packaged notices
-  and one supplemental upstream notice. The original wording, authors and
+  license texts for all 143 locked npm dependency entries: 141 packaged notices
+  and two supplemental upstream notices. The original wording, authors and
   copyright notices are preserved. CRLF line endings are normalized to LF, as
   required by this repository's checkout rules.
 - [dependency-inventory.json](dependency-inventory.json) records each installed
@@ -16,13 +16,15 @@ release meets every applicable obligation. The application license is unchanged.
   file paths. `source_commit` identifies the original inventory snapshot;
   `packaging_verified_commit` identifies the base release checkout used for the
   latest review, including any dependency updates in its working tree.
-  `lockfile_sha256` identifies the exact reviewed lockfile for all 114 entries.
+  `lockfile_sha256` identifies the exact reviewed lockfile for all 143 entries.
   The two copies of `content-type` 2.0.0 remain separately attributed by path.
   `busboy` and `streamsearch` lack lockfile license metadata but include the MIT
   texts recorded here.
 - [third-party/nodable-entities/LICENSE](../../third-party/nodable-entities/LICENSE)
   is the unchanged supplemental upstream MIT text omitted from the npm archive
   for `@nodable/entities` 3.0.0.
+- [third-party/saxes/LICENSE](../../third-party/saxes/LICENSE) is the unchanged
+  supplemental ISC and historical notice omitted from the `saxes` 6.0.0 npm archive.
 - [nodable-notice-verification.json](nodable-notice-verification.json) records
   upstream source URLs, installed/source Git blob hashes and the supplemental
   license's SHA-256. Eight installed files, including `package.json` and all
@@ -35,6 +37,14 @@ release meets every applicable obligation. The application license is unchanged.
   single-commit match. The package carries stale declarations (a default export
   and no `setXmlVersion`). This packaging change does not alter that dependency
   or its declarations.
+- [saxes-notice-verification.json](saxes-notice-verification.json) pins the
+  supplemental license to `saxes` tag `v6.0.0`, commit
+  [`211fa0ebec9b628affc09219199639887174bfc3`](https://github.com/lddubeau/saxes/tree/211fa0ebec9b628affc09219199639887174bfc3).
+  The installed README matches that tag byte-for-byte. The installed package
+  metadata differs only by the publish removal of `private: true`. Its
+  JavaScript, declaration and source-map files are generated publish artifacts
+  absent from the tag; the evidence explicitly does not claim byte-identical
+  source matches or a fully traced single snapshot for those files.
 
 These records cover the npm lockfile only. They do not cover Node, Alpine,
 operating-system packages in the container, isolated browser/test tooling,
@@ -57,17 +67,19 @@ The test performs no network requests and also runs within `npm test`. It checks
    installed package identities, and the lockfile digest.
 2. Complete installed license text in each dependency's attributed section,
    allowing only CRLF-to-LF line-ending normalization.
-3. Exact supplemental license bytes, its pinned SHA-256 and Git blob hash.
+3. Exact supplemental license bytes, their pinned SHA-256 and Git blob hashes.
 4. Installed file hashes against the recorded upstream evidence, including the
-   separate declaration source and the explicit single-snapshot mismatch.
+   separate declaration source, explicit single-snapshot mismatches, and the
+   generated-artifact limits for `saxes`.
 
-CI's Docker job builds the normal image and reads both `/app/THIRD_PARTY_NOTICES.md`
-and `/app/third-party/nodable-entities/LICENSE` from it with networking disabled.
-Each must be byte-identical to its source file. This catches accidental exclusions
-or changes in the shipped notices. The Dockerfile's existing `COPY . .` includes
-these files; the container entry point and runtime dependencies are unchanged.
-The isolated demo launcher also copies the complete notices, supplemental license and this
-evidence directory; its existing integration test compares all of those files byte-for-byte.
+CI's Docker job builds the normal image and reads `/app/THIRD_PARTY_NOTICES.md`,
+`/app/third-party/nodable-entities/LICENSE`, and `/app/third-party/saxes/LICENSE`
+from it with networking disabled. Each must be byte-identical to its source file.
+This catches accidental exclusions or changes in the shipped notices. The
+Dockerfile's existing `COPY . .` includes these files; the container entry point
+and runtime dependencies are unchanged. The isolated demo launcher also copies
+the complete notices, supplemental licenses and this evidence directory; its
+existing integration test compares all of those files byte-for-byte.
 
 ## When dependencies change
 

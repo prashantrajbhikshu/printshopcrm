@@ -95,6 +95,11 @@ export async function productionJobView(id) {
       `/api/production/jobs/${id}${location.hash.includes('?') ? '?' + location.hash.split('?')[1] : ''}`
     ),
     j = d.job
+  const expectation = d.count_expectations || { sizes: {}, flatQty: 0, total: 0, hasFlat: false }
+  const sizedCountFields = Object.entries(expectation.sizes || {}).filter(([, n]) => Number(n) > 0)
+    .map(([size, n]) => field(size + ' / ' + n + ' expected', input(size, d.counts[size] || 0, 'number'))).join('')
+  const flatCountField = expectation.hasFlat ? field(`Flat quantity / ${expectation.flatQty} expected — no size breakdown`, input('qty', d.counts.qty || 0, 'number')) : ''
+  const manualCountForm = `<form id="prod-counts"><p>${expectation.hasFlat ? 'Enter total received so far. Flat quantities have no size breakdown; no size has been inferred.' : 'Customer-supplied or manually purchased garments. Count by size.'}</p><div class="prod-fields">${sizedCountFields}${flatCountField}</div>${expectation.total > 0 ? '<button class="btn">Save received totals</button>' : '<p class="dim">No production quantity is recorded on this job.</p>'}</form>`
   setPage(
     j.job_number,
     buttons() + `<a class="btn ghost" href="#/jobs/${id}">Full job</a>`,
@@ -111,22 +116,15 @@ export async function productionJobView(id) {
     ${next ? `<section class="card card-b prod-next"><span class="dim">NEXT TASK · ${esc(next.department)}</span><h2>${esc(next.title)}</h2><p>${esc(d.members.find((m) => m.id === next.assigned_id)?.name || 'Available to any team member')}</p>${next.can_complete === true ? `<button class="btn primary" data-task-action="complete" data-task-id="${next.id}">Complete task</button>` : `<p role="status">${esc(next.completion_blocked || next.blocked || 'This task is not available to complete. Refresh the job to check its current assignment and status.')}</p>`}</section>` : d.tasks.length ? '<p class="prod-ready">All tasks resolved.</p>' : '<p>No task workflow on this job yet.</p>'}
     ${!d.tasks.length && d.manager ? '<button class="btn" id="prod-apply">Choose workflow</button>' : ''}
     <section class="card"><div class="card-h"><h3>Task sequence</h3>${d.manager ? '<button class="btn ghost" id="prod-add-task">Add task</button>' : ''}</div><div class="card-b">${d.tasks.map((t) => `<div class="prod-task"><div><strong>${esc(t.title)}</strong><div class="dim">${esc(t.department)} · ${esc(d.members.find((m) => m.id === t.assigned_id)?.name || 'Unassigned')} · ${esc(t.status)}${t.planned_due_date ? ' · task due ' + esc(fmtDate(t.planned_due_date)) : ''}${t.completed_by ? ` by ${esc(t.completed_by)}` : ''}</div>${t.note ? `<p>${esc(t.note)}</p>` : ''}</div>${d.manager ? `<div class="prod-actions">${t.status === 'pending' ? `<button class="btn ghost" data-edit-task="${t.id}">Edit</button><button class="btn ghost" data-task-action="skip" data-task-id="${t.id}">Skip</button>` : `<button class="btn ghost" data-task-action="reopen" data-task-id="${t.id}">Reopen</button>`}</div>` : ''}</div>`).join('')}</div></section>
-    <details class="card card-b" ${next?.gate === 'receiving' || /[?&]receiving=1(?:&|$)/.test(location.hash) ? 'open' : ''}><summary>Receiving & garment counts</summary><p>Enter total received so far for each size. Shortages stay open until received or resolved by a manager.</p>${
+    <details class="card card-b" ${next?.gate === 'receiving' || /[?&]receiving=1(?:&|$)/.test(location.hash) ? 'open' : ''}><summary>Receiving & garment counts</summary><p>Enter total received so far for each size or flat quantity. Shortages stay open until received or resolved by a manager.</p>${
       d.pos.length
         ? d.pos
             .map(
               (po) =>
-                `<form data-receive-po="${po.id}" class="prod-receive"><h3>${esc(po.po_number)} · ${esc(po.status)}</h3>${d.manager ? `<button type="button" class="btn ghost" data-supplier-check="${po.id}">Refresh supplier status</button>` : ''}${po.supplier_check ? `<p class="dim">Supplier checked ${esc(po.supplier_check.checked_at)}</p>${supplierSummary(po.supplier_check.payload)}` : ''}${po.lines.map((l) => field(`${l.style || l.sku || 'Garment'} · ${l.color || ''} · ${l.size || ''} / ${l.qty_ordered} ordered`, input(`line_${l.id}`, l.qty_received, 'number'))).join('')}<button class="btn">Save counts</button></form>`
+                `<form data-receive-po="${po.id}" class="prod-receive"><h3>${esc(po.po_number)} · ${esc(po.status)}</h3>${d.manager ? `<button type="button" class="btn ghost" data-supplier-check="${po.id}">Refresh supplier status</button>` : ''}${po.supplier_check ? `<p class="dim">Supplier checked ${esc(po.supplier_check.checked_at)}</p>${supplierSummary(po.supplier_check.payload)}` : ''}${po.lines.map((l) => field(`${l.style || l.sku || 'Garment'} · ${l.color || ''} · ${l.size || 'No size breakdown'} / ${l.qty_ordered} ordered`, input(`line_${l.id}`, l.qty_received, 'number'))).join('')}<button class="btn">Save counts</button></form>`
             )
             .join('')
-        : `<form id="prod-counts"><p>Customer-supplied or manually purchased garments. Count by size.</p><div class="prod-fields">${Object.entries(
-            JSON.parse(j.sizes || '{}')
-          )
-            .filter(([, n]) => n > 0)
-            .map(([size, n]) =>
-              field(size + ' / ' + n + ' expected', input(size, d.counts[size] || 0, 'number'))
-            )
-            .join('')}</div><button class="btn">Save received totals</button></form>`
+        : manualCountForm
     }</details>
     <details class="card card-b" ${next?.stage === 'shipping' ? 'open' : ''}><summary>Outgoing shipments / collection</summary>
       <p><strong>Ship to</strong></p><p style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(j.shipping_address || 'No shipping address saved. Check with the job owner before dispatch.')}</p>

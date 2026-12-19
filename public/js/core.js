@@ -354,6 +354,19 @@ export function toast(msg, isErr = false) {
   toastTimer = setTimeout(() => t.remove(), 3400)
 }
 
+/** Combine a stock-writing response into one message; separate toasts would replace each other. */
+export function stockResultNotice(result, message = '') {
+  const warnings = (Array.isArray(result?.stock_warnings) ? result.stock_warnings : [])
+    .filter((warning) => typeof warning === 'string' && warning.trim()).map((warning) => warning.trim())
+  return { text: [String(message || '').trim(), ...warnings].filter(Boolean).join(' '), isError: warnings.length > 0, warnings }
+}
+
+export function toastStockResult(result, message = '') {
+  const notice = stockResultNotice(result, message)
+  toast(notice.text, notice.isError)
+  return notice
+}
+
 /**
  * Undo-instead-of-confirm. Replaces an "Are you sure?" dialog: the action appears to happen
  * instantly (caller hides the row), but the real, irreversible `commit` is DEFERRED until the
@@ -410,8 +423,16 @@ export function undoable(msg, { commit, undo, label = 'Undo', delay = 6000 } = {
   const settle = (fn) => { if (done) return; done = true; clearTimeout(timer); t.remove(); if (pendingUndoable === handle) pendingUndoable = null; try { fn?.() } catch (e) { console.error(e) } }
   const timer = setTimeout(() => settle(commit), delay)
   $('.toast-undo', t).onclick = () => settle(undo)
+  // A late stock warning must not replace this toast and strand its Undo button without a visible
+  // control. Once the undo window has settled, fall back to an ordinary alert toast instead.
+  const notify = (msg, isErr = false) => {
+    if (done) return toast(msg, isErr)
+    t.classList.add('has-note')
+    t.appendChild(el(`<span class="toast-note ${isErr ? 'err' : ''}">${esc(msg)}</span>`))
+    announce(msg, isErr)
+  }
   // flush commits early — called on navigation/tab-close and when the next undoable begins.
-  const handle = { flush: () => settle(commit) }
+  const handle = { flush: () => settle(commit), notify }
   pendingUndoable = handle
   return handle
 }

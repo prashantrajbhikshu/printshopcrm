@@ -2,8 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
 import { readFileSync } from 'node:fs'
-import { SIZES, sizeSummary, sizeKeys, sizeTotal } from '../public/js/shared/pricing.js'
-import { quickDates } from '../public/js/core.js'
+import { SIZES, sizeSummary, sizeKeys, sizeTotal, lineQty, jobPieces } from '../public/js/shared/pricing.js'
+import { quickDates, stockResultNotice } from '../public/js/core.js'
 
 /**
  * "On the jobs page the employee's own task should be highlighted, with an option to see only
@@ -79,7 +79,7 @@ function fixture({ d: board, staff, detail, customers }) {
     el: () => { throw new Error('not used') },
     esc: (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])),
     icon: () => '', money: String, fmtDate: String, relTime: String, pill: String, setPage() {}, empty: () => '',
-    toast() {}, undoable() {}, go: (h) => { ctx.__went = h }, on: (root, sel, fn) => { bindings.set(sel, fn) },
+    toast() {}, toastStockResult() {}, stockResultNotice, undoable() {}, go: (h) => { ctx.__went = h }, on: (root, sel, fn) => { bindings.set(sel, fn) },
     modal(opts) { ctx.__lastModal = opts }, closeModal() {},
     // Recorded rather than run: the point of the test is WHICH decision reaches the server.
     confirmModal(title, msg, onYes) { ctx.__confirmed = { title, onYes } },
@@ -92,7 +92,7 @@ function fixture({ d: board, staff, detail, customers }) {
     onceClick: (node, _l, fn) => { if (node) { node.listeners = node.listeners || {}; node.listeners.click = fn } }, routeToken: () => 1, routeIsCurrent: () => true,
     // The real size logic, not a stub. A stub that answers [] makes every size grid look empty, so
     // a test can never tell the grid path from the fallback — which is exactly the bug being fixed.
-    SIZES, sizeSummary, sizeKeys, sizeTotal, contactForm() {}, mountArtProduction() {},
+    SIZES, sizeSummary, sizeKeys, sizeTotal, lineQty, jobPieces, contactForm() {}, mountArtProduction() {},
     window: { addEventListener() {}, __me: { shop_name: 'Test shop' } },
     // jobDetailView paints its cards into #view and then walks the painted markup by id
     // (document.getElementById). The Node stand-in above only records innerHTML, so this returns
@@ -518,7 +518,11 @@ test('coming back with a new customer reopens the job with them already chosen',
   assert.match(mounted.body, /id="job-deco-qty"[^>]*value="300"/, 'the first decoration keeps its count')
   assert.match(mounted.body, /data-deco-qty="1"[^>]*value="60"|value="60"[^>]*data-deco-qty="1"/,
     'and the extra decoration keeps its own')
-  assert.match(mounted.body, /value="Richardson 112"/)
+  // The old free-text garment in a parked draft must not recreate the removed input. New jobs
+  // offer one catalog choice instead; legacy sized-job coverage below still exercises the grid.
+  assert.match(mounted.body, /id="job-product"/)
+  assert.ok(!mounted.body.includes('id="job-garment"'))
+  assert.ok(!mounted.body.includes('id="job-sizes"'))
   assert.match(mounted.body, /value="2026-12-20"/)
 })
 

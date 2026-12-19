@@ -26,9 +26,12 @@ export function quantityBands(rows) {
 export function locationPricing(item) {
   const p=item?.decoration_pricing
   if (p == null) return null
-  if (p.version!==1 || !Array.isArray(p.locations) || !p.locations.length || p.locations.length>20) fail('A garment needs between 1 and 20 decoration locations.')
-  const qty=item.sizes ? Object.values(item.sizes).reduce((s,n)=>s+Number(n||0),0) : Number(item.qty??item.quantity)
-  if (!Number.isSafeInteger(qty) || qty<=0 || qty>1000000) fail('Enter the garment quantities before pricing its locations.')
+  if (p.version!==1 || !Array.isArray(p.locations) || p.locations.length>20 || (!p.locations.length && p.garment_only!==true)) fail('A garment needs between 1 and 20 decoration locations, or a product-only garment price.')
+  const sizedQty = item.sizes && typeof item.sizes === 'object' && !Array.isArray(item.sizes)
+    ? Object.values(item.sizes).reduce((s,n)=>s+Number(n||0),0) : 0
+  // An empty grid is the explicit representation of a flat catalog line, not a zero-piece line.
+  const qty = sizedQty > 0 ? sizedQty : Number(item.qty??item.quantity)
+  if (!Number.isSafeInteger(qty) || qty<0 || qty>1000000 || (qty===0 && p.garment_only!==true)) fail('Enter the garment quantities before pricing its locations.')
   if(p.customer_supplied!=null && typeof p.customer_supplied!=='boolean') fail('Choose whether the customer supplies the garments.')
   const garment=amount(p.garment_price)
   if(p.customer_supplied && garment!==0) fail('Customer-supplied garments must have a zero garment charge.')
@@ -71,7 +74,7 @@ export function normalizeLocationItem(item) {
   const {matrix:_old,...rest}=item
   return {...rest,unit_price:result.perPiece,decoration:[...new Set(result.locations.map(l=>l.method))].join(' + '),
     detail,
-    decoration_pricing:{version:1,customer_supplied:p.customer_supplied===true,garment_price:result.garment,notes,locations:result.locations}}
+    decoration_pricing:{version:1,customer_supplied:p.customer_supplied===true,garment_price:result.garment,notes,locations:result.locations,...(result.locations.length?{}:{garment_only:true})}}
 }
 export function pickedLocation(pick, location) {
   return {location,method:pick.matrix.decoration||pick.matrix.name,unit:pick.unit,price:pick.price,matrix:pick.matrix,priced_qty:pick.qty,...(pick.quantity_tiers?{tiers:pick.quantity_tiers}:{})}

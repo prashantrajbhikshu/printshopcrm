@@ -56,6 +56,34 @@ async function mediaFile(mediaId, signal) {
   return { file: new File(chunks, `ss-product-photo.${extension}`, { type: mime }), ticket }
 }
 
+/** A shop-owned catalog picture is bounded exactly like a supplier download, but needs no
+ * supplier ticket: it is an ordinary shop photo with a catalog label, not verified provenance. */
+export async function productPhotoFile(filename, originalName, signal) {
+  const response = await fetch(`/uploads/${encodeURIComponent(filename)}`, { credentials: 'same-origin', signal })
+  if (!response.ok) throw new Error('The saved product photo is unavailable. Upload a shop photo instead.')
+  if (Number(response.headers.get('content-length')) > MOCKUP_LIMITS.inputBytes) { await response.body?.cancel(); throw new Error('This product photo exceeds 10 MiB. Choose a smaller shop photo.') }
+  const mime = response.headers.get('content-type')?.split(';')[0] || 'application/octet-stream'
+  const extensions = { 'image/png': ['png'], 'image/jpeg': ['jpg', 'jpeg'], 'image/webp': ['webp'] }
+  const allowed = extensions[mime]
+  if (!allowed) { await response.body?.cancel(); throw new Error('The saved catalog picture is not a PNG, JPEG or WebP. Upload a shop photo instead.') }
+  if (!response.body?.getReader) throw new Error('This browser cannot safely download the catalog photo. Upload a shop photo instead.')
+  const reader = response.body.getReader(), chunks = []
+  let size = 0
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      size += value.byteLength
+      if (size > MOCKUP_LIMITS.inputBytes) { await reader.cancel(); throw new Error('This product photo exceeds 10 MiB. Choose a smaller shop photo.') }
+      chunks.push(value)
+    }
+  } finally { reader.releaseLock() }
+  const original = String(originalName || '').split(/[\\/]/).pop()
+  const extension = original.includes('.') ? original.split('.').pop().toLowerCase() : ''
+  const name = allowed.includes(extension) ? original : `catalog-product.${allowed[0]}`
+  return new File(chunks, name, { type: mime })
+}
+
 export async function mockupComposerView(jobId) {
   activeCleanup?.()
   loadStyles()
@@ -98,6 +126,7 @@ export async function mockupComposerView(jobId) {
       </div>
       <div class="mc-source-column">
         <section class="mc-panel" aria-labelledby="mc-photo-title"><h3 id="mc-photo-title">1. Product photo</h3><p class="mc-help">Use a clear photo of the actual product and color.</p>
+          <div id="mc-product-photos"></div>
           <label class="mc-file-pick btn ghost">Choose shop photo<input id="mc-photo-input" type="file" accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"></label>
           <p id="mc-photo-meta" class="mc-file-meta">No photo selected</p><p id="mc-photo-status" class="mc-help" role="status"></p><div id="mc-photo-error" class="mc-error" role="alert" hidden></div>
           <button type="button" id="mc-cancel-photo" class="btn ghost" hidden>Cancel photo loading</button>
@@ -159,7 +188,7 @@ export async function mockupComposerView(jobId) {
     find('#mc-lookup').textContent = supplierBusy ? 'Finding photos…' : 'Find available photos'
     find('#mc-refresh-revision').disabled = saving
     find('#mc-clear-ticket').disabled = saving || processing
-    for (const button of root.querySelectorAll('[data-media-id]')) button.disabled = saving || loading.photo || inputTasks > 0
+    for (const button of root.querySelectorAll('[data-media-id],[data-product-photo]')) button.disabled = saving || loading.photo || inputTasks > 0
     for (const role of ['photo', 'artwork']) find(`#mc-cancel-${role}`).hidden = !loading[role]
     canvas.setAttribute('aria-disabled', String(saving || !ready))
     root.setAttribute('aria-busy', String(saving))
@@ -184,7 +213,7 @@ export async function mockupComposerView(jobId) {
     const asset = slots[role]
     find(`#mc-${role}-meta`).textContent = asset ? `${asset.file.name} · ${asset.header.orientedWidth} × ${asset.header.orientedHeight} px · ${(asset.file.size / 1048576).toFixed(2)} MiB` : `No ${role === 'photo' ? 'photo' : 'artwork'} selected`
     if (role === 'photo') {
-      find('#mc-photo-status').textContent = asset?.supplierLabel ? `Verified supplier source: ${asset.supplierLabel}` : asset ? 'Shop photo. Confirm product and color during review.' : ''
+      find('#mc-photo-status').textContent = asset?.catalogLabel ? `Catalog product photo: ${asset.catalogLabel}` : asset?.supplierLabel ? `Verified supplier source: ${asset.supplierLabel}` : asset ? 'Shop photo. Confirm product and color during review.' : ''
       find('#mc-clear-ticket').hidden = !asset?.mediaTicket
     } else find('#mc-artwork-status').textContent = asset ? 'Original file retained unchanged. Only this preview is resized.' : ''
   }
@@ -392,6 +421,39 @@ export async function mockupComposerView(jobId) {
     return false
   })
   if (!context) showError('#mc-job-error', 'This browser cannot create a canvas preview. Use a current browser to create a mockup.')
+
+  function paintProductPhotos(job) {
+    const imagesFor = (line) => {
+      const saved = line?.product_snapshot?.product_images
+      if (Array.isArray(saved) && saved.length) return saved.filter((m) => m?.filename)
+      const filename = line?.product_snapshot?.mockup_picture || line?.mockup_picture
+      return filename ? [{ filename, original_name: line?.product_snapshot?.mockup_picture_name }] : []
+    }
+    const entries = (Array.isArray(job.lines) ? job.lines : []).flatMap((line, index) => imagesFor(line).map((image, imageIndex) => ({ line, index, image, imageIndex })))
+    const box = find('#mc-product-photos')
+    if (!box) return
+    box.innerHTML = entries.length ? `<details class="mc-details" open><summary>Use a saved catalog product photo</summary><p class="mc-help">These pictures were uploaded in Products and snapshotted on this job. Choose any gallery image; the cover is simply the default catalog thumbnail.</p><div class="mc-media-views">${entries.map(({ line, index, image, imageIndex }) => `<button type="button" class="btn ghost" data-product-photo="${index}" data-product-image="${imageIndex}">${esc(line.product_snapshot?.name || line.product_name || line.description || `Product ${index + 1}`)}${entries.length > 1 ? ` — ${esc(image.original_name || image.filename)}` : ''}</button>`).join('')}</div></details>` : ''
+    for (const button of box.querySelectorAll('[data-product-photo]')) button.addEventListener('click', async () => {
+      const line = job.lines[Number(button.dataset.productPhoto)]
+      const image = imagesFor(line)[Number(button.dataset.productImage || 0)]
+      const filename = image?.filename
+      if (!filename || saving || loading.photo || inputTasks > 0) return
+      const seq = ++generation.photo
+      photoAbort?.abort(); photoAbort = new AbortController()
+      loading.photo = true; updateControls(); showError('#mc-photo-error')
+      find('#mc-photo-status').textContent = 'Opening the saved catalog photo…'
+      try {
+        const file = await productPhotoFile(filename, image?.original_name || line.product_snapshot?.mockup_picture_name, photoAbort.signal)
+        if (!alive || seq !== generation.photo) return
+        await selectFile('photo', file, { catalogLabel: line.product_snapshot?.name || line.product_name || file.name }, seq)
+      } catch (error) {
+        if (alive && seq === generation.photo && error.name !== 'AbortError') showError('#mc-photo-error', error.message)
+      } finally {
+        if (alive && seq === generation.photo) { loading.photo = false; updateControls() }
+      }
+    })
+  }
+
   async function loadJob() {
     find('#mc-retry-job').disabled = true
     find('#mc-job-context').textContent = 'Loading job…'
@@ -400,6 +462,7 @@ export async function mockupComposerView(jobId) {
       if (!alive) return
       if (!Number.isSafeInteger(job.art_revision)) throw new Error('The job has no current artwork version. Retry loading the job before saving.')
       revision = job.art_revision
+      paintProductPhotos(job)
       find('#mc-job-context').textContent = [job.job_number, job.title, job.contact_name].filter(Boolean).join(' · ')
       find('#mc-retry-job').hidden = true
       if (context) showError('#mc-job-error')

@@ -22,9 +22,9 @@ test('isolated demo keeps private data safe and serves customer proofs from a hi
     assert.equal(readFileSync(sentinel, 'utf8'), 'existing customer data')
     // An evaluation install redistributes the same dependencies, so its notices
     // must travel with them instead of being left behind in the source checkout.
-    for (const path of ['LICENSE', 'THIRD_PARTY_NOTICES.md', 'third-party/nodable-entities/LICENSE',
+    for (const path of ['LICENSE', 'THIRD_PARTY_NOTICES.md', 'third-party/nodable-entities/LICENSE', 'third-party/saxes/LICENSE',
       'docs/third-party/README.md', 'docs/third-party/dependency-inventory.json',
-      'docs/third-party/nodable-notice-verification.json']) {
+      'docs/third-party/nodable-notice-verification.json', 'docs/third-party/saxes-notice-verification.json']) {
       assert.deepEqual(readFileSync(join(dest, path)), readFileSync(new URL(path, root)),
         `The isolated demo must preserve ${path} unchanged`)
     }

@@ -51,7 +51,7 @@ import { renderDocument, packingSlip, pickTicket, customerStatement } from './li
 import { db, tenantStore, getDb } from './lib/db.mjs'
 // Money rounded to the shop currency's minor unit (pricing.js) — ¥ whole, $ cents.
 import { roundMoney } from './lib/db.mjs'
-import { lineUpcharges, upchargeFor } from './public/js/shared/pricing.js'
+import { lineUpcharges, upchargeFor, jobLinesSummary, decorationPieces as decorationRunPieces } from './public/js/shared/pricing.js'
 import {
   createTenant, authMember, createSession, getSession, getSessionTenant, deleteSession,
   openTenantDb, withTenant, getTenantByEmbedKey, getTenantBySlug, tenantOpen, saveOnboarding, tenantPublic,
@@ -72,7 +72,7 @@ import {
 import { initAutomations, seedAutomations, listAutomations, needsSetup, fire, tick, TRIGGERS, ACTIONS, CONDITIONS, STARTER_AUTOMATIONS } from './lib/automations.mjs'
 import { parseIntake, aiStatus, draftReply, testAi, AI_PROVIDERS, DEFAULT_MODELS, parseSizeRun } from './lib/ai.mjs'
 import * as pipeline from './lib/pipeline.mjs'
-import { capacityReport, promise as capacityPromise, colorsFromItems } from './lib/capacity.mjs'
+import { capacityReport, promise as capacityPromise, colorsFromItems, jobPieces } from './lib/capacity.mjs'
 import { reorderRadar, snoozeReorder, unsnoozeReorder } from './lib/reorder.mjs'
 import { estimateTermsIn, commercialEstimateChanged, invalidateEstimateApproval, recordEstimateApproval, estimateApprovalHistory, latestAcceptedEstimate, assertEstimateRevision } from './lib/estimate-approvals.mjs'
 import { qrSvg } from './lib/qr.mjs'
@@ -89,6 +89,7 @@ import { registerQuickbooksRoutes } from './lib/quickbooks-routes.mjs'
 import * as gdrive from './lib/gdrive.mjs'
 import { liveInventory } from './lib/suppliers.mjs'
 import { registerStockRoutes } from './lib/stock-routes.mjs'
+import { priceProductLines, productLinesForJob, productViews, jobPricing, syncJobStock } from './lib/product-inventory.mjs'
 import { isStockCatalogSku } from './lib/suppliers.mjs'
 import { sanitizeLineSkus } from './lib/stock.mjs'
 import { jobRoi, shopRoi, laborActualMinutes } from './lib/roi.mjs'
@@ -754,6 +755,15 @@ const uploadMem = multer({ storage: multer.memoryStorage(), limits: { fileSize: 
 // metadata inspection; nothing decodes pixels or renders artwork in the server process.
 const mockupUpload = multer({
   limits: { fileSize: 16 * 1024 * 1024, files: 3, fields: 4, parts: 8, fieldSize: 8192, fieldNameSize: 40, fieldNestingDepth: 0, fieldArrayIndexLimit: 0 },
+  storage: multer.diskStorage({ destination: UPLOADS, filename: (_req,file,cb) => {
+    const ext = extname(file.originalname || '').toLowerCase()
+    cb(null,`${Date.now()}-${crypto.randomBytes(16).toString('hex')}${/^\.[a-z0-9]{1,8}$/.test(ext) ? ext : ''}`)
+  } }),
+})
+// Product galleries have their own multipart budget: up to twelve still images per request,
+// without weakening the three-file mockup composition endpoint above.
+const catalogUpload = multer({
+  limits: { fileSize: 10 * 1024 * 1024, files: 12, fields: 8, parts: 20, fieldSize: 8192, fieldNameSize: 40, fieldNestingDepth: 0, fieldArrayIndexLimit: 0 },
   storage: multer.diskStorage({ destination: UPLOADS, filename: (_req,file,cb) => {
     const ext = extname(file.originalname || '').toLowerCase()
     cb(null,`${Date.now()}-${crypto.randomBytes(16).toString('hex')}${/^\.[a-z0-9]{1,8}$/.test(ext) ? ext : ''}`)
@@ -2535,7 +2545,7 @@ const activeJobsForCapacity = () => {
       stage: j.stage, rush: !!j.rush, due: scheduleFor(j).due || j.due_date, separation: j.separation,
       colors: colorsFromItems(parse(j.est_items, [])),
       sizes: j.sizes, quantities: j.quantities,
-      status:j.status,decoration:j.decoration,est_items:j.est_items,line_sizes:j.line_sizes,
+      status:j.status,decoration:j.decoration,decoration_qty:j.decoration_qty,decorations:j.decorations,est_items:j.est_items,line_sizes:j.line_sizes,
       workflow_enrolled:j.workflow_id != null,workflow_tasks:tasks.get(j.id) || [],
     }))
 }
@@ -3102,8 +3112,8 @@ const unknownSizes = (keys) => ({
 /** A refusal sanitizeEstimateItems raises; the error handler answers it as a 400 with this text. */
 const lineRefusal = (message, code) => Object.assign(new Error(message), { status: 400, expose: true, code, lineRefusal: true })
 /** sanitizeEstimateItems for a route: a refusal is answered 400 with its code; null means answered. */
-const sanitizeEstimateItemsOr400 = (items, res, rejected) => {
-  try { return sanitizeEstimateItems(items, rejected) }
+const sanitizeEstimateItemsOr400 = (items, res, rejected, previousItems = []) => {
+  try { return sanitizeEstimateItems(items, rejected, previousItems) }
   catch (e) { if (!e?.lineRefusal) throw e; res.status(400).json({ error: e.message, code: e.code }); return null }
 }
 // No shop charges more than this EXTRA per piece for a size. Far above any real 6XL upcharge,
@@ -3134,11 +3144,11 @@ function sanitizeUpcharges(table) {
   return out
 }
 
-function sanitizeEstimateItems(items, rejected = []) {
+function sanitizeEstimateItems(items, rejected = [], previousItems = []) {
   // Freeze the upcharge table these lines are priced with (lib/db.mjs freezeUpcharges), so the
   // document keeps adding up after the shop changes its rates. Every writer of an estimate does
   // this now — the gate holds that — but this is still the door the editor comes through.
-  return freezeUpcharges(items.map((it) => {
+  const sanitized = items.map((it) => {
     if (!it || typeof it !== 'object' || Array.isArray(it)) return {}
     const out = { ...it }
     if (out.size_upcharges != null) out.size_upcharges = sanitizeUpcharges(out.size_upcharges)
@@ -3190,6 +3200,11 @@ function sanitizeEstimateItems(items, rejected = []) {
         out.matrix = { id: Number(m.id) || null, name: String(m.name ?? '').slice(0, 60), row: String(m.row ?? '').slice(0, 40), col: String(m.col ?? '').slice(0, 48) }
       } else delete out.matrix
     }
+    return out
+  })
+  // Product IDs are resolved on the server. The previous document is supplied on PUT so a
+  // catalog edit cannot reprice an existing line or replace its historical cost/picture snapshot.
+  return freezeUpcharges(priceProductLines(sanitized, previousItems).map((out) => {
     sanitizeLineSkus(out) // distributor SKUs per size, when the quote resolved them from live stock
     return normalizeLocationItem(out)
   }))
@@ -3238,6 +3253,11 @@ const representableLines = (items) => {
     const price = Number(it.unit_price ?? 0)
     if (!Number.isFinite(qty) || !Number.isFinite(price)) return false
     let amount = qty * price
+    // Product-only lines keep decoration as a separate component; include it in the same
+    // overflow check as the garment rate rather than letting a large charge become a stored zero.
+    if ((it.product_id || it.product_snapshot) && !it.decoration_pricing) {
+      amount += qty * (Number(it.decoration_price) || 0) + (qty > 0 ? Number(it.decoration_flat) || 0 : 0)
+    }
     // …and the size upcharges, which are part of what the line bills (lineAmount). Measured raw,
     // before rounding, because lineAmount's rounding floors an overflow to 0 — {M: 1e306} came
     // back as a perfectly "representable" $0.
@@ -3245,6 +3265,9 @@ const representableLines = (items) => {
       const up = lineUpcharges(it, getUpcharges())
       amount = 0
       for (const [size, n] of Object.entries(it.sizes)) if (Number(n) > 0) amount += Number(n) * (price + upchargeFor(size, up))
+      if ((it.product_id || it.product_snapshot) && !it.decoration_pricing) {
+        amount += qty * (Number(it.decoration_price) || 0) + (Number(it.decoration_flat) || 0)
+      }
     }
     if (!representable(amount)) return false
     sum += amount
@@ -3352,7 +3375,7 @@ app.put('/api/estimates/:id', wrap((req, res) => {
   const s = getSettings()
   if (b.items !== undefined && !Array.isArray(b.items)) return res.status(400).json({ error: 'items must be a list of line items', code: 'invalid_items' })
   const badSizes = []
-  const items = sanitizeEstimateItemsOr400(b.items ?? parse(e.items, []), res, badSizes)
+  const items = sanitizeEstimateItemsOr400(b.items ?? parse(e.items, []), res, badSizes, parse(e.items, []))
   if (!items) return
   if (badSizes.length) return res.status(400).json(unknownSizes(badSizes))
   // Fall back to the estimate's OWN stored rate before the shop's current setting — otherwise
@@ -3415,6 +3438,13 @@ app.put('/api/estimates/:id', wrap((req, res) => {
       contactId, JSON.stringify(items), t.subtotal, t.tax, t.total, rate, str(b.notes, e.notes),
       next.rush_days, addresses.billing_address, addresses.shipping_address, next.terms_snapshot,
       termsChanged ? 'edited' : e.terms_snapshot_source, exemptOverride ? 1 : 0, id)
+    // Pre-line_sizes jobs inherit their production quantities from this estimate. Reconcile those
+    // inherited lines in the same transaction; stored line_sizes remain the job's own snapshot.
+    for (const linked of all('SELECT * FROM jobs WHERE estimate_id=?', id)) {
+      const stored = parse(linked.line_sizes, [])
+      if (Array.isArray(stored) && stored.length) continue
+      syncJobStock(linked.id, { complete: linked.stage === 'complete', actor: req.member?.name || 'staff' })
+    }
     // Repricing and reopening the linked sale belong to this same revision transaction.
     pipeline.syncFromEstimate(get('SELECT * FROM estimates WHERE id=?',id), revised ? 'revised' : 'updated')
     if (!linesChanged) return []
@@ -4590,7 +4620,7 @@ app.get('/api/board', wrap((req, res) => {
       i.status AS invoice_status
     FROM jobs j LEFT JOIN contacts c ON c.id = j.contact_id LEFT JOIN invoices i ON i.id = j.invoice_id
     WHERE j.status = 'active' ORDER BY j.rush DESC, j.due_date IS NULL, j.due_date, j.sort_order, j.id`)
-    .map((j) => ({ ...j, pieces: sizeTotal(parse(j.sizes, {})) }))
+    .map((j) => ({ ...j, pieces: jobPieces(j) }))
 
   /* Filters are applied server-side so the counts in the column headers stay honest.
    *
@@ -4687,6 +4717,8 @@ app.get('/api/jobs/:id', wrap((req, res) => {
   if(j.art_approved_at && currentProof && currentProof.status!=='approved')j.art_approved_at=null
   res.json({
     ...j,
+    lines: productLinesForJob(j),
+    pricing: jobPricing(j),
     schedule: scheduleFor(j),
     ticket_url: shareUrl('ticket', j.id), // tokenized internal work-ticket link for staff printing
     art: all('SELECT * FROM art_versions WHERE job_id = ? ORDER BY version DESC', j.id).map((a) => ({ ...a, url: artUrl(a), drive: !!a.drive_file_id }))
@@ -4789,6 +4821,47 @@ const gridFromQuantities = (q) => {
   return sizeTotal(g) > 0 ? JSON.stringify(g) : null
 }
 
+/** Validate the additive product fields on a direct job's per-garment lines. */
+function productJobLinesInput(raw) {
+  if (!Array.isArray(raw) || !raw.length) throw lineRefusal('Send line_sizes as a list of garments, each with its own size grid.', 'bad_line_sizes')
+  if (raw.length > 50) throw lineRefusal('A job cannot carry more than 50 garment lines.', 'bad_line_sizes')
+  const out = []
+  for (const [i, line] of raw.entries()) {
+    if (!line || typeof line !== 'object' || Array.isArray(line)) throw lineRefusal(`Garment ${i + 1} has no size grid.`, 'bad_line_sizes')
+    const catalogLine = line.product_id != null || line.product_snapshot != null
+    const hasSizes = line.sizes !== undefined
+    if ((hasSizes && (!line.sizes || typeof line.sizes !== 'object' || Array.isArray(line.sizes))) || (!hasSizes && !catalogLine))
+      throw lineRefusal(`Garment ${i + 1} has no size grid.`, 'bad_line_sizes')
+    const sizes = {}
+    for (const [size, value] of Object.entries(line.sizes || {})) {
+      if (!Number.isInteger(value) || value < 0 || value > MAX_PIECES) throw lineRefusal(`Garment ${i + 1}: ${JSON.stringify(String(size)).slice(0, 40)} is not a piece count.`, 'bad_line_sizes')
+      const key = String(size).trim().toUpperCase()
+      if (!SIZE_KEY.test(key)) throw Object.assign(lineRefusal(`Unknown size "${String(size).slice(0, 24)}".`, 'unknown_size'), { size: String(size).slice(0, 24) })
+      if (value > 0) sizes[key] = value
+    }
+    // Simplified catalog jobs carry one total, not an invented OSFA/size breakdown. Legacy
+    // non-catalog lines still have to provide sizes, and sized lines remain authoritative.
+    let flatQty = 0
+    if (!sizeTotal(sizes) && catalogLine) {
+      flatQty = line.qty ?? line.quantity ?? 0
+      if (!Number.isInteger(flatQty) || flatQty < 0 || flatQty > MAX_PIECES)
+        throw lineRefusal(`Catalog product ${i + 1}: quantity must be a whole number from 0 to ${MAX_PIECES}.`, 'bad_line_sizes')
+    }
+    if (!sizeTotal(sizes) && flatQty <= 0) continue
+    const description = str(line.description ?? line.garment ?? '').trim().slice(0, 300)
+    const normalized = { ...line, description, garment: (str(line.garment ?? '').trim() || description.split('—')[0].trim()).slice(0, 200), sizes }
+    if (flatQty > 0) { normalized.qty = flatQty; delete normalized.quantity }
+    out.push(normalized)
+  }
+  if (!out.length) throw lineRefusal('Every garment came to zero pieces — a job has to make something.', 'bad_line_sizes')
+  return out
+}
+
+const pricedJobLines = (lines, previous = []) => priceProductLines(lines, previous).map((line) => normalizeLocationItem(line))
+const catalogFlatLine = (line) => !!(line && (line.product_id || line.product_snapshot) && sizeTotal(line.sizes || {}) === 0 && lineQty(line) > 0)
+const withFlatRunQuantity = (lines, qty) => lines.length === 1 && catalogFlatLine(lines[0]) && qty > 0
+  ? [{ ...lines[0], sizes: {}, qty, quantity: undefined }] : lines
+
 app.post('/api/jobs', wrap((req, res) => {
   const b = req.body || {}
   const contactId = resolveContactId(b.contact_id, res, 'book a job')
@@ -4816,19 +4889,51 @@ app.post('/api/jobs', wrap((req, res) => {
   const stage = STAGE_KEYS.includes(b.stage) ? b.stage : 'new'
   const num = nextJobNumber()
   const grid = gridFromQuantities(str(b.quantities))
+  let initialLines = [], initialFlatQty = null
+  try {
+    let candidate = []
+    if (b.line_sizes !== undefined) candidate = productJobLinesInput(b.line_sizes)
+    else if (b.product_id !== undefined || b.product_snapshot !== undefined) {
+      const sizes = grid ? JSON.parse(grid) : parse(b.sizes, {})
+      candidate = productJobLinesInput([{ description: str(b.garment), garment: str(b.garment), sizes, qty: b.qty ?? b.quantity ?? decorationRunPieces(b), product_id: b.product_id, product_snapshot: b.product_snapshot, unit_price: b.unit_price, price_source: b.price_source, decoration_price: b.decoration_price, decoration_flat: b.decoration_flat }])
+    }
+    if (candidate.length === 1 && catalogFlatLine(candidate[0])) {
+      const hasDecorationInput = b.decoration_qty !== undefined || b.decorations !== undefined
+      const runQty = hasDecorationInput ? decorationRunPieces(b) : lineQty(candidate[0])
+      if (hasDecorationInput && (!(runQty > 0) || runQty > MAX_PIECES)) throw lineRefusal(`Enter a whole-number quantity from 1 to ${MAX_PIECES} for this catalog product.`, 'bad_line_sizes')
+      if (runQty > 0) { candidate = withFlatRunQuantity(candidate, runQty); initialFlatQty = runQty }
+    }
+    initialLines = pricedJobLines(candidate)
+  } catch (e) {
+    if (e?.lineRefusal || e?.status === 400) return res.status(400).json({ error: e.message, code: e.code || 'bad_line_sizes' })
+    throw e
+  }
+  // The request's quantities text is not authoritative when structured lines were sent. Derive
+  // both columns from those lines: flat catalog lines keep sizes {}, and decoration quantities
+  // use the largest positive line rather than adding decorations on the same garments.
+  const initialSummary = initialLines.length ? jobLinesSummary(initialLines, initialFlatQty ?? decorationRunPieces(b)) : null
+  const initialGrid = initialSummary ? JSON.stringify(initialSummary.sizes) : (grid || '{}')
+  const initialQuantities = initialSummary ? initialSummary.quantities : str(b.quantities)
+  const initialGarment = initialLines.length && (initialLines[0].product_id || initialLines[0].product_snapshot)
+    ? (initialLines[0].garment || initialLines[0].description || initialLines[0].product_name || initialLines[0].product_snapshot?.name || null) : (str(b.garment).trim() || null)
   // `garment` is what costFor() reads to pick the SKU the purchase order spends money on. A job
   // typed onto the board never had a way to carry one — the column existed and no route bound it —
   // so its PO came back sku:null, est_cost 0, and submitting it said "set the exact style first"
   // with no field anywhere in the product to do that in. 17 columns, 17 placeholders, 17 values.
   // The decoration sheet's subtype and size are record keeping for the work ticket — there is no
   // price arithmetic behind them, which is why they are stored as the shop spelled them.
-  const id = Number(run('INSERT INTO jobs (contact_id, estimate_id, invoice_id, job_number, title, status, stage, decoration, decoration_subtype, decoration_size, decoration_qty, decorations, garment, quantities, sizes, due_date, notes, assigned_to, rush, created_at, updated_at, shipping_address) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-    contactId, links.estimate_id, links.invoice_id, num, str(b.title) || 'Untitled job', statusForStage(stage),
-    stage, str(b.decoration) || 'Screen Print', str(b.decoration_subtype), str(b.decoration_size), decorationPieces(b.decoration_qty), decorationExtras(b.decorations), str(b.garment).trim() || null, str(b.quantities),
-    grid || '{}', String(b.due_date || '').trim() || null, str(b.notes), str(b.assigned_to), b.rush ? 1 : 0, now(), now(), Object.hasOwn(b,'shipping_address') ? addresses.shipping_address : null).lastInsertRowid)
-  stampShipDate({ id, ship_date: null }, stage)
+  const created = tx(() => {
+    const jobId = Number(run('INSERT INTO jobs (contact_id, estimate_id, invoice_id, job_number, title, status, stage, decoration, decoration_subtype, decoration_size, decoration_qty, decorations, garment, quantities, sizes, line_sizes, due_date, notes, assigned_to, rush, created_at, updated_at, shipping_address) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      contactId, links.estimate_id, links.invoice_id, num, str(b.title) || 'Untitled job', statusForStage(stage),
+      stage, str(b.decoration) || 'Screen Print', str(b.decoration_subtype), str(b.decoration_size), initialFlatQty ?? decorationPieces(b.decoration_qty), decorationExtras(b.decorations), initialGarment, initialQuantities,
+      initialGrid, JSON.stringify(initialLines), String(b.due_date || '').trim() || null, str(b.notes), str(b.assigned_to), b.rush ? 1 : 0, now(), now(), Object.hasOwn(b,'shipping_address') ? addresses.shipping_address : null).lastInsertRowid)
+    stampShipDate({ id: jobId, ship_date: null }, stage)
+    const stock = syncJobStock(jobId, { complete: stage === 'complete', actor: req.member?.name || 'staff' })
+    return { jobId, stock }
+  })
+  const id = created.jobId
   logActivity('job', `Job ${num} created — ${str(b.title) || 'Untitled job'}`, { contact_id: contactId, job_id: id })
-  res.json(get('SELECT * FROM jobs WHERE id = ?', id))
+  res.json({ ...get('SELECT * FROM jobs WHERE id = ?', id), lines: productLinesForJob(get('SELECT * FROM jobs WHERE id = ?', id)), pricing: jobPricing(get('SELECT * FROM jobs WHERE id = ?', id)), stock_warnings: created.stock.warnings })
 }))
 
 app.put('/api/jobs/:id', wrap((req, res) => {
@@ -4850,39 +4955,59 @@ app.put('/api/jobs/:id', wrap((req, res) => {
   // wants; this accepts it back. Validated hard, because these numbers are what the purchase
   // order spends the shop's money on.
   let explicitLines = null
+  let flatQuantityOverride = null
   if (b.line_sizes !== undefined) {
-    const refuse = (error) => res.status(400).json({ error, code: 'bad_line_sizes' })
-    if (!Array.isArray(b.line_sizes) || !b.line_sizes.length) return refuse('Send line_sizes as a list of garments, each with its own size grid.')
-    if (b.line_sizes.length > 50) return refuse('A job cannot carry more than 50 garment lines.')
-    const out = []
-    for (const [i, l] of b.line_sizes.entries()) {
-      if (!l || typeof l !== 'object' || Array.isArray(l) || !l.sizes || typeof l.sizes !== 'object' || Array.isArray(l.sizes)) {
-        return refuse(`Garment ${i + 1} has no size grid.`)
-      }
-      const sizes = {}
-      for (const [size, n] of Object.entries(l.sizes)) {
-        // Not Number(n): '' and null coerce to 0 and would quietly drop a size the shop typed.
-        if (!Number.isInteger(n) || n < 0 || n > 1000000) return refuse(`Garment ${i + 1}: ${JSON.stringify(String(size)).slice(0, 40)} is ${JSON.stringify(n)}, which is not a piece count.`)
-        // The same rule the estimate uses. These two halves disagreed: the estimate DELETED any
-        // key outside SIZES, while this accepted any string at all truncated to 12 characters — so
-        // a job could carry a size its own quote had thrown away, and the only thing standing
-        // between a stored `<script>alert` key and the screens that render it was every render
-        // site remembering to escape. One definition, and it refuses rather than dropping.
-        const key = String(size).trim().toUpperCase()
-        if (!SIZE_KEY.test(key)) return res.status(400).json(unknownSizes([String(size).slice(0, 24)]))
-        if (n > 0) sizes[key] = n
-      }
-      if (!sizeTotal(sizes)) continue
-      const description = str(l.description ?? l.garment ?? '').trim().slice(0, 300)
-      out.push({ description, garment: (str(l.garment ?? '').trim() || description.split('—')[0].trim()).slice(0, 200), sizes })
+    try { explicitLines = pricedJobLines(productJobLinesInput(b.line_sizes), jobLines(j)) }
+    catch (e) {
+      if (e?.code === 'unknown_size') return res.status(400).json(unknownSizes([String(e.size || '').slice(0, 24)]))
+      if (e?.lineRefusal || e?.status === 400) return res.status(400).json({ error: e.message, code: e.code || 'bad_line_sizes' })
+      throw e
     }
-    if (!out.length) return refuse('Every garment came to zero pieces — a job has to make something.')
-    explicitLines = out
+  }
+  // A flat catalog job can also be edited by an integration that sends only quantities or
+  // decoration fields. Keep its product line and snapshot, changing the flat qty rather than
+  // dropping into the legacy size-grid parser (which would either refuse it or erase the line).
+  if (!explicitLines && (b.quantities !== undefined || b.decoration_qty !== undefined || b.decorations !== undefined)) {
+    const currentLines = jobLines(j)
+    const flatCatalog = currentLines.length === 1 && currentLines[0] && (currentLines[0].product_id || currentLines[0].product_snapshot) && sizeTotal(currentLines[0].sizes || {}) === 0 && lineQty(currentLines[0]) > 0
+    if (flatCatalog) {
+      const quantitiesOnly = b.quantities !== undefined && b.decoration_qty === undefined && b.decorations === undefined
+      const requestedPieces = quantitiesOnly
+        ? jobPieces({ sizes: '{}', line_sizes: '[]', quantities: b.quantities })
+        : jobPieces({ ...j, ...b, sizes: '{}', line_sizes: '[]' })
+      if (!(requestedPieces > 0)) return res.status(400).json({ error: 'Enter a usable positive quantity for this catalog product.', code: 'bad_line_sizes' })
+      flatQuantityOverride = quantitiesOnly ? Math.max(requestedPieces, decorationRunPieces({ decoration_qty: 0, decorations: j.decorations })) : requestedPieces
+      try {
+        explicitLines = pricedJobLines(productJobLinesInput([{ ...currentLines[0], sizes: {}, qty: flatQuantityOverride, quantity: undefined }]), currentLines)
+      } catch (e) {
+        if (e?.lineRefusal || e?.status === 400) return res.status(400).json({ error: e.message, code: e.code || 'bad_line_sizes' })
+        throw e
+      }
+    }
+  }
+  // Normalize a single flat catalog line to the effective run quantity before deriving storage.
+  // If an integration supplies a new line but no decoration fields, its line quantity replaces
+  // the first decoration quantity; untouched extra decorations still participate in the maximum.
+  if (explicitLines?.length === 1 && catalogFlatLine(explicitLines[0])) {
+    const hasDecorationInput = b.decoration_qty !== undefined || b.decorations !== undefined
+    if (flatQuantityOverride == null && !hasDecorationInput && b.line_sizes !== undefined) {
+      const fromText = b.quantities !== undefined ? jobPieces({ sizes: '{}', line_sizes: '[]', quantities: b.quantities }) : 0
+      if (b.quantities !== undefined && !(fromText > 0)) return res.status(400).json({ error: 'Enter a usable positive quantity for this catalog product.', code: 'bad_line_sizes' })
+      flatQuantityOverride = Math.max(fromText > 0 ? fromText : lineQty(explicitLines[0]), decorationRunPieces({ decoration_qty: 0, decorations: j.decorations }))
+    }
+    const runQty = flatQuantityOverride ?? decorationRunPieces({ decoration_qty: b.decoration_qty ?? j.decoration_qty, decorations: b.decorations ?? j.decorations })
+    if (hasDecorationInput && (!(runQty > 0) || runQty > MAX_PIECES)) return res.status(400).json({ error: `Enter a whole-number quantity from 1 to ${MAX_PIECES} for this catalog product.`, code: 'bad_line_sizes' })
+    if (runQty > MAX_PIECES) return res.status(400).json({ error: `Enter a whole-number quantity from 1 to ${MAX_PIECES} for this catalog product.`, code: 'bad_line_sizes' })
+    if (runQty > 0) explicitLines = withFlatRunQuantity(explicitLines, runQty)
   }
   // Re-derive the size grid when the quantities text changes — but never clobber a grid that came
   // from a converted estimate (which is already structured) with an empty parse of an untouched
   // free-text field. Only overwrite when the parse actually yields sizes.
-  const nextQuantities = explicitLines ? sizeSummary(rollupSizes(explicitLines)) : (b.quantities ?? j.quantities)
+  const explicitSummary = explicitLines ? jobLinesSummary(explicitLines, flatQuantityOverride ?? decorationRunPieces({
+    decoration_qty: b.decoration_qty ?? j.decoration_qty,
+    decorations: b.decorations ?? j.decorations,
+  })) : null
+  const nextQuantities = explicitSummary ? explicitSummary.quantities : (b.quantities ?? j.quantities)
   // …and never re-read a grid the flat box CANNOT express. There are two size vocabularies here:
   // writes are validated with SIZE_KEY, which passes the names caps and bags are really ordered in
   // — 'SM' and 'LXL' on a fitted cap, 'OS' on a tote (lib/pdf.mjs says so, and the gate holds a
@@ -4909,12 +5034,14 @@ app.put('/api/jobs/:id', wrap((req, res) => {
         error: `${j.job_number} is sized in ${offGrid.join(', ')}, which the combined quantities box cannot re-read — edit the size grid per garment.`,
         code: 'multi_garment_quantities',
         lines: (cur.length ? cur : [{ garment: j.garment || '', sizes: parse(j.sizes, {}) }])
-          .map((l) => ({ garment: l.garment || l.description || '', sizes: l.sizes })),
+          .map((l) => ({ ...((l.product_id || l.product_snapshot) ? l : {}), garment: l.garment || l.description || '', sizes: l.sizes })),
       })
     }
   }
   const reparsed = !explicitLines && b.quantities !== undefined ? gridFromQuantities(b.quantities) : null
-  let nextSizes = explicitLines ? JSON.stringify(rollupSizes(explicitLines)) : (reparsed || j.sizes || '{}')
+  // Keep the sized rollup on mixed jobs. An explicit flat line must not erase the size breakdown
+  // belonging to the other lines; a flat-only job naturally rolls up to {}.
+  let nextSizes = explicitSummary ? JSON.stringify(explicitSummary.sizes) : (reparsed || j.sizes || '{}')
   // jobs.line_sizes is the per-garment grid the PO, the pick ticket, the work ticket and the print
   // package all read. It is written once at conversion, and PUT never touched it — so a shop that
   // bumped a job from 100 pieces to 150 (the ordinary case: the customer added shirts) got a board,
@@ -4942,11 +5069,13 @@ app.put('/api/jobs/:id', wrap((req, res) => {
       return res.status(409).json({
         error: `${j.job_number} covers ${lines.length} garments — edit the size split per garment on the estimate, not the combined grid.`,
         code: 'multi_garment_quantities',
-        lines: lines.map((l) => ({ garment: l.garment || l.description || '', sizes: l.sizes })),
+        lines: lines.map((l) => ({ ...((l.product_id || l.product_snapshot) ? l : {}), garment: l.garment || l.description || '', sizes: l.sizes })),
       })
     }
   }
-  const nextGarment = b.garment !== undefined ? (str(b.garment).trim() || null) : j.garment
+  const explicitCatalogLine = explicitLines?.find((line) => (line.product_id || line.product_snapshot) && sizeTotal(line.sizes || {}) === 0)
+  const nextGarment = b.garment !== undefined ? (str(b.garment).trim() || null)
+    : explicitCatalogLine ? (explicitCatalogLine.garment || explicitCatalogLine.description || explicitCatalogLine.product_name || explicitCatalogLine.product_snapshot?.name || j.garment) : j.garment
   // …and the style has to reach the line the PURCHASE ORDER reads. jobLines() takes line_sizes
   // first, so on every estimate-converted job this column was written and then ignored: the job
   // form's Garment field is captioned "What the purchase order buys", the shop typed the exact
@@ -4981,10 +5110,10 @@ app.put('/api/jobs/:id', wrap((req, res) => {
   // nothing the caller could act on. str() was written for exactly this and was applied to one
   // field out of seven. An omitted field still means "leave it alone"; a malformed one now falls
   // back to what was already stored rather than taking the route down.
-  tx(() => {
+  const stockResult = tx(() => {
   run('UPDATE jobs SET title=?, decoration=?, decoration_subtype=?, decoration_size=?, decoration_qty=?, decorations=?, garment=?, quantities=?, sizes=?, line_sizes=?, due_date=?, notes=?, assigned_to=?, rush=?, updated_at=?, shipping_address=? WHERE id=?',
     str(b.title, j.title), str(b.decoration, j.decoration), str(b.decoration_subtype, j.decoration_subtype), str(b.decoration_size, j.decoration_size),
-    b.decoration_qty === undefined ? (j.decoration_qty || 0) : decorationPieces(b.decoration_qty),
+    b.decoration_qty === undefined ? (flatQuantityOverride ?? (j.decoration_qty || 0)) : decorationPieces(b.decoration_qty),
     // Omitted means leave it alone, like every other column here — sending '' is how the form
     // removes the extra decorations once the shop deletes them all.
     b.decorations === undefined ? (j.decorations || '') : decorationExtras(b.decorations),
@@ -5004,9 +5133,11 @@ app.put('/api/jobs/:id', wrap((req, res) => {
   if (explicitLines && nextLines !== j.line_sizes) {
     logActivity('job', `${j.job_number} size split changed — ${nextQuantities || 'no sizes'}`, { contact_id: j.contact_id, job_id: id })
   }
+  return syncJobStock(id, { complete: j.stage === 'complete', actor: req.member?.name || 'staff' })
   })
   if (artChanged) artProductionChanged(id)
-  res.json(get('SELECT * FROM jobs WHERE id = ?', id))
+  const fresh = get('SELECT * FROM jobs WHERE id = ?', id)
+  res.json({ ...fresh, lines: productLinesForJob(fresh), pricing: jobPricing(fresh), stock_warnings: stockResult.warnings })
 }))
 
 app.patch('/api/jobs/:id/stage', wrap((req, res) => {
@@ -5027,8 +5158,11 @@ app.patch('/api/jobs/:id/stage', wrap((req, res) => {
   }
   try { guardWorkflowStage(id,stage) } catch(e) { return res.status(e.status||409).json({error:e.message}) }
   const status = stage === 'complete' ? 'complete' : 'active'
-  run('UPDATE jobs SET stage=?, sort_order=?, status=?, updated_at=? WHERE id=?', stage, order, status, now(), id)
-  stampShipDate(j, stage)
+  const stockResult = tx(() => {
+    run('UPDATE jobs SET stage=?, sort_order=?, status=?, updated_at=? WHERE id=?', stage, order, status, now(), id)
+    stampShipDate(j, stage)
+    return syncJobStock(id, { complete: stage === 'complete', actor: req.member?.name || 'board' })
+  })
   if (stage !== j.stage) {
     const label = STAGES.find((s) => s.key === stage).label
     // Every transition is recorded so the job's timeline is complete. Tagged `board`, not `scan`:
@@ -5038,7 +5172,8 @@ app.patch('/api/jobs/:id/stage', wrap((req, res) => {
     fireAuto('job.stage', { job: get('SELECT * FROM jobs WHERE id = ?', id), contact: get('SELECT * FROM contacts WHERE id = ?', j.contact_id) })
   }
   rtBroadcast('board', { job_id: id, stage, from: j.stage, actor: 'you' })
-  res.json(get('SELECT * FROM jobs WHERE id = ?', id))
+  const fresh = get('SELECT * FROM jobs WHERE id = ?', id)
+  res.json({ ...fresh, lines: productLinesForJob(fresh), pricing: jobPricing(fresh), stock_warnings: stockResult.warnings })
 }))
 
 
@@ -5058,7 +5193,7 @@ const scanJobPayload = (j) => {
     workflow: productionWorkflow(j.id),
     stages: STAGES, due_date: j.due_date, rush: !!j.rush, decoration: j.decoration || '',
     contact_name: get('SELECT name FROM contacts WHERE id = ?', j.contact_id)?.name || '',
-    pieces: sizeTotal(parse(j.sizes, {})),
+    pieces: jobPieces(j),
     minutes_in_production: laborActualMinutes(j.id).minutes,
     minutes_open: laborActualMinutes(j.id).open,
     scans: all('SELECT to_stage, actor, source, created_at FROM job_scans WHERE job_id = ? ORDER BY id DESC LIMIT 6', j.id),
@@ -5101,9 +5236,14 @@ app.post('/api/scan', wrap((req, res) => {
   const stage = String(b.to_stage || '')
   if (!STAGE_KEYS.includes(stage)) return res.status(400).json({ error: `Unknown stage: ${stage}` })
   try { guardWorkflowStage(j.id,stage) } catch(e) { return res.status(e.status||409).json({error:e.message}) }
+  const stockResult = { movements: [], warnings: [] }
   if (stage !== j.stage) {
-    run('UPDATE jobs SET stage=?, status=?, updated_at=? WHERE id=?', stage, stage === 'complete' ? 'complete' : 'active', now(), j.id)
-    stampShipDate(j, stage)
+    const result = tx(() => {
+      run('UPDATE jobs SET stage=?, status=?, updated_at=? WHERE id=?', stage, stage === 'complete' ? 'complete' : 'active', now(), j.id)
+      stampShipDate(j, stage)
+      return syncJobStock(j.id, { complete: stage === 'complete', actor: req.member?.name || 'floor' })
+    })
+    stockResult.movements = result.movements; stockResult.warnings = result.warnings
     run("INSERT INTO job_scans (job_id, from_stage, to_stage, actor, note, source, created_at) VALUES (?,?,?,?,?,'scan',?)",
       j.id, j.stage, stage, req.member?.name || 'floor', String(b.note || '').slice(0, 300), now())
     const label = STAGES.find((s) => s.key === stage).label
@@ -5111,7 +5251,7 @@ app.post('/api/scan', wrap((req, res) => {
     fireAuto('job.stage', { job: get('SELECT * FROM jobs WHERE id = ?', j.id), contact: get('SELECT * FROM contacts WHERE id = ?', j.contact_id) })
     rtBroadcast('board', { job_id: j.id, stage, from: j.stage, actor: 'scan' })
   }
-  res.json(scanJobPayload(get('SELECT * FROM jobs WHERE id = ?', j.id)))
+  res.json({ ...scanJobPayload(get('SELECT * FROM jobs WHERE id = ?', j.id)), stock_warnings: stockResult.warnings })
 }))
 
 /**
@@ -5482,17 +5622,21 @@ app.post('/api/art/:id/send', outboundLimit, wrap((req, res) => {
   // the button the screen offers. Its four siblings have called this guard all along.
   const s = getSettings()
   if (requireCustomerEmail(c, res, 'proof', s)) return
-  tx(()=>{
+  const stockResult = tx(() => {
     run(`UPDATE art_versions SET status='sent', sent_at=? WHERE id=?`, now(), a.id)
     run('UPDATE jobs SET art_approved_at=NULL,updated_at=? WHERE id=?',now(),j.id)
     touchProofWorkflow(j.id,req.member?.name,`Proof v${a.version} sent for approval`)
+    run(`UPDATE jobs SET stage='art_approval', updated_at=? WHERE id=? AND stage IN ('new','prepress') AND NOT EXISTS(SELECT 1 FROM production_tasks WHERE job_id=jobs.id)`, now(), j.id)
+    // Sending a replacement proof can also reopen a legacy completed allocation. Read the stage
+    // after the conditional write: a proof sent while Complete must not release that allocation.
+    const released = get('SELECT stage FROM jobs WHERE id=?', j.id)
+    return syncJobStock(j.id, { complete: released.stage === 'complete', actor: req.member?.name || 'proof' })
   })
-  run(`UPDATE jobs SET stage='art_approval', updated_at=? WHERE id=? AND stage IN ('new','prepress') AND NOT EXISTS(SELECT 1 FROM production_tasks WHERE job_id=jobs.id)`, now(), j.id)
   queueEmail({ contact: c, kind: 'art', subject: `Proof v${a.version} for ${j.title} — approval needed`,
     template: s.email_template_art, vars: { contact_name: c?.name || '', version: a.version, job_title: j.title, link: publicOrigin(req) + shareUrl('art', a.id) }, deliver: emailMode(s) })
   logActivity('art', emailMode(s) ? `Proof v${a.version} sent to ${c?.email || 'customer'}` : `Proof v${a.version} marked sent — email off, approval link to hand over`, { contact_id: j.contact_id, job_id: j.id })
   fireAuto('art.sent', { job: get('SELECT * FROM jobs WHERE id = ?', j.id), contact: c, version: a.version })
-  res.json({ ok: true, share_url: shareUrl('art', a.id), email_live: notifyStatus(s).shop_email, send_email: s.send_email || 'email', delivered: emailMode(s) && !!c?.email, art: get('SELECT * FROM art_versions WHERE id = ?', a.id) })
+  res.json({ ok: true, share_url: shareUrl('art', a.id), email_live: notifyStatus(s).shop_email, send_email: s.send_email || 'email', delivered: emailMode(s) && !!c?.email, art: get('SELECT * FROM art_versions WHERE id = ?', a.id), stock_warnings: stockResult.warnings })
 }))
 
 /**
@@ -5554,12 +5698,13 @@ app.post('/api/art/:id/decide', wrap((req, res) => {
   if(requireCurrentProof(a,res))return
   if(!['approved','rejected'].includes(req.body?.decision))return res.status(400).json({error:'Choose approved or rejected.',code:'invalid_decision'})
   const approved = req.body?.decision === 'approved'
-  decideArt(a, approved, str(req.body?.notes, ''), str(req.body?.by, 'staff'))
-  res.json({ ok: true })
+  const stockResult = decideArt(a, approved, str(req.body?.notes, ''), str(req.body?.by, 'staff'))
+  res.json({ ok: true, stock_warnings: stockResult.warnings })
 }))
 
 function decideArt(a, approved, notes, by) {
   const dispatch=[]
+  let stockResult = { movements: [], warnings: [] }
   tx(()=>{
   // An estimate-attached mockup (lite: no job board) records the decision and stops — there is no
   // job to release to prepress and no turnaround clock to move. Everything below this point assumes
@@ -5594,6 +5739,10 @@ function decideArt(a, approved, notes, by) {
   // job was on NO board, out of Capacity, off Today and booking zero press time, while its own
   // page said Prepress. Nothing could put it back — every screen that moves a job reads the board.
   run(`UPDATE jobs SET stage=CASE WHEN EXISTS(SELECT 1 FROM production_tasks WHERE job_id=jobs.id) THEN stage ELSE 'prepress' END, status='active', art_approved_at=?, updated_at=? WHERE id=?`, now(), now(), j.id)
+  // Proof approval can reopen a completed job when it has no production tasks. Return that
+  // job's active allocation in the same transaction; a job that remains complete keeps it.
+  const released = get('SELECT stage FROM jobs WHERE id=?', j.id)
+  stockResult = syncJobStock(j.id, { complete: released.stage === 'complete', actor: by })
   logActivity('art', `Proof v${a.version} APPROVED by ${by} — released to prepress`, { contact_id: j.contact_id, job_id: j.id })
   dispatch.push(['art.approved', { job: get('SELECT * FROM jobs WHERE id = ?', j.id), contact: get('SELECT * FROM contacts WHERE id = ?', j.contact_id), version: a.version }])
 
@@ -5614,6 +5763,7 @@ function decideArt(a, approved, notes, by) {
   })
   for(const [trigger,context] of dispatch)fireAuto(trigger,context)
   rtBroadcast('production',{})
+  return stockResult
 }
 
 /* ================= FOLLOW-UPS ================= */
@@ -6415,7 +6565,7 @@ app.get('/api/roi/:jobId', requireRole('manager'), wrap((req, res) => {
 
 /* ================= GARMENTS / SUPPLIERS ================= */
 
-app.get('/api/garments', wrap((_req, res) => res.json({ garments: listGarments(), suppliers: supplierStatus(getSettings()) })))
+app.get('/api/garments', wrap((_req, res) => res.json({ garments: productViews(listGarments()), suppliers: supplierStatus(getSettings()) })))
 
 app.get('/api/suppliers/lookup', async (req, res) => {
   try { res.json(await lookupLive(String(req.query.style || ''), getSettings())) }
@@ -6423,7 +6573,7 @@ app.get('/api/suppliers/lookup', async (req, res) => {
 })
 
 app.get('/api/suppliers/status', wrap((_req, res) => res.json(supplierStatus(getSettings()))))
-registerStockRoutes(app, { wrap, requireRole }) // live stock per size on a quote line; the shop's own blank catalog
+registerStockRoutes(app, { wrap, requireRole, mediaUpload: catalogUpload, inspectImage: inspectMockupFile, dropUpload }) // live distributor stock and the shop's own product catalog
 
 /**
  * Prove a distributor connection the only way that counts — resolve a real style and come back
@@ -7015,9 +7165,9 @@ app.post('/api/matrices/import', uploadMem.single('file'), reTenant, requireRole
 /* ================= PRODUCTS / CATALOG ================= */
 
 app.get('/api/products', wrap((_req, res) => {
-  const garments = listGarments()
+  const garments = productViews(listGarments())
   const byBrand = {}
-  for (const g of garments) (byBrand[g.brand] ||= []).push(g)
+  for (const g of garments) (byBrand[g.brand || 'Unbranded / other'] ||= []).push(g)
   // `removable`: only blanks the shop added — a built-in row comes back at the next start.
   res.json({ garments, byBrand, count: garments.length, suppliers: supplierStatus(getSettings()), removable: Object.fromEntries(garments.filter((g) => !isStockCatalogSku(g.sku)).map((g) => [g.id, true])) })
 }))
@@ -7073,7 +7223,7 @@ app.post('/api/jobs/:id/po/submit', requireRole('manager'), wrap(async (req, res
   const po = purchaseOrderReview(j, jobLines(j), s)
   po.po_number = `PSC-${j.job_number}`
   if (req.body?.dry_run) return res.json({ ok: true, dry_run: true, po })
-  if (!po.lines.length) return res.status(400).json({ error: 'This job has no sized quantities to order.', po })
+  if (!po.lines.length) return res.status(400).json({ error: 'This job has no orderable quantities.', po })
 
   // Idempotency. The PO number is deterministic (PSC-<job>), and submitting places a REAL,
   // chargeable order at the distributor. Without this, a double-click, a nervous re-click after a
@@ -7677,12 +7827,13 @@ app.post('/api/import/orders', uploadMem.single('file'), reTenant, requireRole('
 
     // The job row is what Reorder Radar reads cadence from — created_at MUST be the
     // historical order date, or every imported customer looks like they ordered today.
-    run(`INSERT INTO jobs (contact_id, estimate_id, invoice_id, job_number, title, status, stage, decoration, sizes, line_sizes, quantities, due_date, notes, imported_at, created_at, updated_at)
+    const importedJobId = Number(run(`INSERT INTO jobs (contact_id, estimate_id, invoice_id, job_number, title, status, stage, decoration, sizes, line_sizes, quantities, due_date, notes, imported_at, created_at, updated_at)
          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       c.id, estId, invId, nextJobNumber(), o.title || o.garment || o.order_number || 'Imported order',
       'complete', 'complete', o.decoration || 'Screen Print', JSON.stringify(allSizes), JSON.stringify(garmentLines(items)),
       sizeSummary(allSizes) || (pieces > 0 ? `${pieces} pcs` : null),
-      o.due_date || null, o.notes ? `${notes}\n${o.notes}` : notes, stamp, when, when)
+      o.due_date || null, o.notes ? `${notes}\n${o.notes}` : notes, stamp, when, when).lastInsertRowid)
+    syncJobStock(importedJobId, { complete: true, actor: 'import' })
   }
   // A batch that fails must be reported by the importer, not thrown at the generic error handler.
   // That handler is written for single-statement routes and answers "so nothing was saved", which
@@ -8061,8 +8212,11 @@ app.post('/api/v1/jobs/:id/stage', wrap((req, res) => {
   if (!STAGE_KEYS.includes(stage)) return res.status(400).json({ error: `stage must be one of: ${STAGE_KEYS.join(', ')}` })
   const from = j.stage
   try { guardWorkflowStage(j.id,stage) } catch(e) { return res.status(e.status||409).json({error:e.message}) }
-  run("UPDATE jobs SET stage = ?, status = ?, updated_at = ? WHERE id = ?", stage, stage === 'complete' ? 'complete' : 'active', now(), j.id)
-  stampShipDate(j, stage)
+  tx(() => {
+    run("UPDATE jobs SET stage = ?, status = ?, updated_at = ? WHERE id = ?", stage, stage === 'complete' ? 'complete' : 'active', now(), j.id)
+    stampShipDate(j, stage)
+    syncJobStock(j.id, { complete: stage === 'complete', actor: 'api' })
+  })
   const fresh = get('SELECT * FROM jobs WHERE id = ?', j.id)
   if (from !== stage) {
     logActivity('stage', `${j.job_number} moved to ${STAGES.find((s) => s.key === stage)?.label || stage} via API`, { contact_id: j.contact_id, job_id: j.id })
@@ -10821,14 +10975,15 @@ app.get('/p/ticket/:id', pPage((req, res) => {
       return { garment: desc.split('—')[0].trim(), placements: placements.length ? placements : [afterDash || 'Print'] }
     })
   const sizes = Object.entries(grid).filter(([, n]) => Number(n) > 0)
-  const total = sizes.reduce((t, [, n]) => t + Number(n), 0)
   // The ticket used to name both garments in the Imprint block and then print ONE merged size
   // table below it — the same page contradicting itself. Render a table per garment instead.
   const tkLines = jobLines(j)
+  const total = jobPieces({ ...j, line_sizes: JSON.stringify(tkLines) })
   const sizeTables = tkLines
-    .map((l) => ({ garment: l.description || l.garment || '', cells: Object.entries(l.sizes || {}).filter(([, n]) => Number(n) > 0) }))
-    .filter((b) => b.cells.length)
-  const grandTotal = sizeTables.reduce((t, b) => t + b.cells.reduce((s, [, n]) => s + Number(n), 0), 0)
+    .map((l) => ({ garment: l.description || l.garment || l.product_name || '', cells: Object.entries(l.sizes || {}).filter(([, n]) => Number(n) > 0), flatQty: sizeTotal(l.sizes || {}) > 0 ? 0 : lineQty(l) }))
+    .filter((b) => b.cells.length || b.flatQty > 0)
+  // This is the job/run total, not a sum of decoration rows or a second copy of a mixed grid.
+  const grandTotal = total
   // Every decoration the job carries, with its own piece count. The ticket used to name only the
   // job-wide decoration, so a job that prints 300 fronts and 60 left chests ran the left chest 300
   // times. `qty` of 0 means the whole run, which is what a one-decoration job has always meant.
@@ -10874,11 +11029,12 @@ app.get('/p/ticket/:id', pPage((req, res) => {
       <table class="tk-sz"><tr><th>Decoration</th><th>Subtype</th><th>Size</th><th class="t">Pieces</th></tr>
         ${decoRows.map((d) => `<tr><td>${esc(d.decoration || '—')}</td><td>${esc(d.subtype || '—')}</td><td>${esc(d.size || '—')}</td><td class="t">${d.qty || total || '—'}</td></tr>`).join('')}
       </table>` : ''}
-      <h2>Size Breakdown</h2>
+      <h2>Quantity / Size Breakdown</h2>
       ${sizeTables.length
         ? sizeTables.map((b) => `${sizeTables.length > 1 ? `<div class="tk-gname">${esc(b.garment || '—')}</div>` : ''}
-        <table class="tk-sz"><tr>${b.cells.map(([sz]) => `<th>${esc(sz)}</th>`).join('')}<th class="t">TOTAL</th></tr>
-          <tr>${b.cells.map(([, n]) => `<td>${esc(n)}</td>`).join('')}<td class="t">${b.cells.reduce((s, [, n]) => s + Number(n), 0)}</td></tr></table>`).join('')
+        ${b.cells.length ? `<table class="tk-sz"><tr>${b.cells.map(([sz]) => `<th>${esc(sz)}</th>`).join('')}<th class="t">TOTAL</th></tr>
+          <tr>${b.cells.map(([, n]) => `<td>${esc(n)}</td>`).join('')}<td class="t">${b.cells.reduce((s, [, n]) => s + Number(n), 0)}</td></tr></table>`
+          : `<table class="tk-sz"><tr><th>Quantity</th><th class="t">TOTAL</th></tr><tr><td>No size breakdown recorded</td><td class="t">${esc(b.flatQty)}</td></tr></table>`}`).join('')
           + (sizeTables.length > 1 ? `<div class="tk-gtotal">All garments — ${grandTotal} pieces</div>` : '')
         : `<table class="tk-sz"><tr>${sizes.map(([sz]) => `<th>${esc(sz)}</th>`).join('')}<th class="t">TOTAL</th></tr>
         <tr>${sizes.map(([, n]) => `<td>${esc(n)}</td>`).join('')}<td class="t">${total}</td></tr></table>`}
@@ -11011,6 +11167,7 @@ app.get('/uploads/:file', (req, res) => {
   const ownedHere = () => {
     try {
       if (get('SELECT 1 AS x FROM art_versions WHERE filename = ? LIMIT 1', f)) return true
+      if (get('SELECT 1 AS x FROM product_media WHERE filename = ? LIMIT 1', f)) return true
       return String(getSettings()?.shop_logo || '') === f
     } catch { return false }
   }
@@ -11152,16 +11309,17 @@ app.use((req, res, next) => (SHADOWED_BY_A_ROUTE.test(req.path) ? res.status(404
  * previous release. A view that merely looked old, with no way for the person looking at it to tell
  * a stale module from a change nobody made.
  *
- * Unlike the shell stamp this one is per file, so editing one view invalidates one view and the
- * other sixty stay cached. No build hashing and no second copy of the tree: the bytes are
- * content-addressed at request time and never rewritten on disk. Only the bare-path form is
- * touched — importer-relative './x.js' and '../shared/y.js' resolve through the URL that imported
- * them, and rewriting a string literal that merely mentions a path would be a way to break code
- * that has nothing to do with caching.
+ * Unlike the shell stamp this one is per module graph, so editing one view invalidates that view
+ * and its cached parents while unrelated views stay cached. No build hashing and no second copy
+ * of the tree: the bytes are content-addressed at request time and never rewritten on disk. Only
+ * the bare-path form is touched — importer-relative './x.js' and '../shared/y.js' resolve through
+ * the URL that imported them, and rewriting a string literal that merely mentions a path would be
+ * a way to break code that has nothing to do with caching.
  */
 const MODULE_QUERY = /(["'`])((?:\.{1,2}\/|\/)[A-Za-z0-9._/-]+\.(?:js|mjs|css))\1/g
 const moduleStamps = new Map()
-/** The files index.html stamps with ?v=__ASSET_V__ — the only ones the shell stamp can vouch for. */
+/** The files index.html stamps with ?v=__ASSET_V__ — the only ones the shell stamp can vouch for.
+ * Module stamps also cover local dependencies, so a cached parent cannot pin an old child URL. */
 let shellStamped = new Set(), shellStampedAt = 0
 const shellStampedFiles = () => {
   const t = Date.now()
@@ -11183,11 +11341,32 @@ const moduleStamp = (rel) => {
   const t = Date.now()
   const hit = moduleStamps.get(rel)
   if (hit && t - hit.at < 1000) return hit.v
-  let v
-  try { v = crypto.createHash('sha1').update(readFileSync(join(PUBLIC, rel))).digest('hex').slice(0, 10) }
-  catch { v = '1' }
-  moduleStamps.set(rel, { v, at: t })
-  return v
+  const visiting = new Set()
+  const hashModule = (name) => {
+    // A parent must change when a child changes too. Otherwise an immutable cached parent
+    // keeps importing the old child URL forever, even though the child has a new stamp.
+    if (visiting.has(name)) return `cycle:${name}`
+    const cached = moduleStamps.get(name)
+    if (cached && t - cached.at < 1000) return cached.v
+    visiting.add(name)
+    const h = crypto.createHash('sha1').update(name)
+    let body
+    try { body = readFileSync(join(PUBLIC, name)) } catch { body = Buffer.from('missing') }
+    h.update(body)
+    const source = body.toString('utf8')
+    // Use a fresh RegExp so the global expression used by stampModuleUrls cannot carry
+    // lastIndex into this traversal. Cycles are represented explicitly rather than recursing
+    // forever; current modules are acyclic, but a future import cycle must not break boot.
+    for (const match of source.matchAll(new RegExp(MODULE_QUERY.source, 'g'))) {
+      const dependency = modulePath(match[2], name)
+      if (dependency) { h.update(dependency); h.update(hashModule(dependency)) }
+    }
+    visiting.delete(name)
+    const v = h.digest('hex').slice(0, 10)
+    moduleStamps.set(name, { v, at: t })
+    return v
+  }
+  return hashModule(rel)
 }
 const stampModuleUrls = (body, fromRel) => body.replace(MODULE_QUERY, (m, q, spec) => {
   if (spec.includes('?')) return m
@@ -11199,8 +11378,8 @@ const stampModuleUrls = (body, fromRel) => body.replace(MODULE_QUERY, (m, q, spe
  * Ship JS and CSS with their imports stamped. Text in, text out, at the same URL.
  *
  * Every module that is served here gets its own `from './x.js?v=<hash>'` rewritten to the hash of
- * what it actually is, so a browser can keep sixty of them cached without ever being able to run a
- * stale one. `.pop` is the path express would have resolved, so nothing can be smuggled in that
+ * its bytes and local dependency graph, so a browser can keep unrelated modules cached without
+ * ever being able to run a stale parent/child pair. `.pop` is the path express would have resolved, so nothing can be smuggled in that
  * express.static would have refused: the shadow-spelling guard above has already run, the uploads
  * tree is served by its own handler, and only /js and /css are considered at all.
  */
@@ -11219,17 +11398,17 @@ app.use((req, res, next) => {
    * way, and the imports are resolved against it on the way out.
    *
    * Cacheability is a separate question, and that one does depend on the stamp: only a URL naming
-   * this file's own hash can be kept for a year, because only that URL promises these exact bytes
-   * for good. Anything else revalidates — including the shell stamp, which is fine: app.js is
+   * this module graph's hash can be kept for a year, because only that URL promises these exact
+   * bytes and imports for good. Anything else revalidates — including the shell stamp, which is fine: app.js is
    * small, and the modules it names are the ones that actually gain from the year-long cache.
    */
   const rel = req.path.slice(1)
-  /* Two stamps can legitimately name these bytes: the module's own hash, and the shell stamp for
+  /* Two stamps can legitimately name these bytes: the module graph hash, and the shell stamp for
    * the handful of files index.html itself stamps (app.css, app.js and the other stylesheets). The
-   * second is the contract this server has always had — the shell's stamp changes whenever any of
-   * those files changes, so a URL carrying it names exact bytes too. A view module is never in
-   * that set: it is imported with its own hash, and honouring the shell stamp for it would let a
-   * stale view ride a current shell. */
+   * second is the contract this server has always had — the shell's stamp changes whenever those
+   * files or their reachable modules change, so a URL carrying it names exact bytes too. A view
+   * module is never in that set: it is imported with its graph hash, and honouring the shell stamp
+   * for it would let a stale view ride a current shell. */
   const exact = req.query.v === moduleStamp(rel) || (req.query.v === assetVersion() && shellStampedFiles().has(rel))
   const out = Buffer.from(stampModuleUrls(body.toString('utf8'), req.path.slice(1)))
   res.setHeader('Content-Type', req.path.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8')
@@ -11288,7 +11467,14 @@ const assetVersion = () => {
     const shell = readFileSync(join(PUBLIC, 'index.html'), 'utf8')
     const files = [...new Set([...shell.matchAll(/["']\/([^"'?]+)\?v=__ASSET_V__/g)].map((m) => m[1]))].sort()
     const h = crypto.createHash('sha1')
-    for (const f of files) { h.update(f); try { h.update(readFileSync(join(PUBLIC, f))) } catch { h.update('missing') } }
+    for (const f of files) {
+      h.update(f)
+      try { h.update(readFileSync(join(PUBLIC, f))) } catch { h.update('missing') }
+      // The shell stamp must cover the reachable module graph as well as the literal shell
+      // files. Otherwise a cached immutable app.js can keep naming an old view after that
+      // view changes. moduleStamp() includes each module's local dependencies recursively.
+      if (/\.(?:js|mjs|css)$/.test(f)) h.update(moduleStamp(f))
+    }
     ASSET_VERSION = h.digest('hex').slice(0, 12)
   } catch { ASSET_VERSION = '1' }
   ASSET_VERSION_AT = t
@@ -11373,11 +11559,11 @@ const sourceFooterHtml = () =>
 // The class carries no styling on these pages, so give the anchor its own.
 const SOURCE_FOOT_CSS = '.source-link{color:inherit;text-decoration:none;border-bottom:1px dotted currentColor}'
 
-let SHELL_HTML = null
 const shellHtml = () => {
-  if (SHELL_HTML) return SHELL_HTML
+  // Do not memoize the stamped result: assetVersion() is intentionally refreshed while the
+  // process stays up, and a cached shell would keep sending browsers the old module graph.
   const raw = readFileSync(join(PUBLIC, 'index.html'), 'utf8')
-  SHELL_HTML = raw
+  return raw
     .replaceAll('__ASSET_V__', assetVersion())
     .replaceAll('__EDITION__', EDITION)
     .replaceAll('__HOST_BADGE__', hostBadgeHtml())
@@ -11387,7 +11573,6 @@ const shellHtml = () => {
     .replaceAll('__THEME_FORCE__', EDITION === 'lite' ? 'light' : '')
     .replaceAll('__EDITION_CSS__', editionCss())
     .replaceAll('__FAVICON__', faviconFor(BRAND_ACCENT || '#10d39a', (BRAND_NAME[0] || 'P').toUpperCase()))
-  return SHELL_HTML
 }
 // The login/signup page (auth.html) is served on its own, so it gets the same brand + a light/blue
 // skin in lite. Pro leaves __AUTH_SKIN__ empty, so it renders exactly as before.

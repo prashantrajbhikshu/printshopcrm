@@ -1,5 +1,5 @@
 /** Explicit scope for the screenprinting model; never infer a method from artwork or task titles. */
-import { sizeTotal } from './pricing.js'
+import { lineQty, productionLine, sizeTotal } from './pricing.js'
 
 export const isScreenPrintMethod = value => typeof value === 'string' && /^screen[\s-]*print(?:ing)?$/i.test(value.trim())
 const parsed = (value, fallback) => { if (typeof value !== 'string') return value ?? fallback; try { return JSON.parse(value) } catch { return null } }
@@ -11,9 +11,12 @@ function lineMethod(line) {
   return { supported: labels.length > 0 && labels.every(isScreenPrintMethod), label: labels.join(' / ') || 'Unspecified decoration' }
 }
 
-/** Only sized garment lines carry production work; fees and discounts do not add a machine. */
+/** Product lines carry production work whether sized or flat; fees and discounts do not add a machine. */
+const hasProductionQty = line => productionLine(line) && lineQty(line) > 0 && (
+  sizeTotal(line?.sizes) > 0 || line?.product_id || line?.product_snapshot || named(line?.decoration) || named(line?.matrix?.decoration) || named(line?.matrix?.name)
+)
 export function unsupportedScreenPrintMethods(items) {
-  return [...new Set((Array.isArray(items) ? items : []).filter(line => sizeTotal(line?.sizes) > 0)
+  return [...new Set((Array.isArray(items) ? items : []).filter(hasProductionQty)
     .map(lineMethod).filter(method => !method.supported).map(method => method.label))]
 }
 
@@ -46,10 +49,10 @@ export function screenPrintJobScope(job = {}) {
   const items = parsed(job.est_items ?? job.items, [])
   const lines = parsed(job.line_sizes, [])
   if (!Array.isArray(items) || !Array.isArray(lines)) return unresolved('method_unknown', 'Review the saved garment-line method information.')
-  const sized = items.filter(line => sizeTotal(line?.sizes) > 0)
+  const production = items.filter(hasProductionQty)
   // line_sizes historically omits methods. Only its explicit method evidence can add a conflict.
-  const explicitLines = lines.filter(line => sizeTotal(line?.sizes) > 0 && (named(line?.decoration) || named(line?.matrix?.decoration) || named(line?.matrix?.name)))
-  const methods = [...sized, ...explicitLines].map(lineMethod)
+  const explicitLines = lines.filter(line => hasProductionQty(line) && (named(line?.decoration) || named(line?.matrix?.decoration) || named(line?.matrix?.name)))
+  const methods = [...production, ...explicitLines].map(lineMethod)
   const jobMethod = named(job.decoration)
   if (jobMethod) methods.push({ supported: isScreenPrintMethod(jobMethod), label: jobMethod })
   if (!methods.length) return unresolved('method_unknown', 'Choose an explicit screenprinting method, or schedule this work manually.')
