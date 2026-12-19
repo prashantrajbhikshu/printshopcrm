@@ -130,6 +130,17 @@ test('direct flat catalog jobs survive create, quantity-only edit, reopen and st
     assert.equal(r.json.quantities, '400 pieces')
     assert.equal(r.json.lines[0].qty, 400)
     assert.equal(r.json.decoration_qty, 250)
+    r = await call(`/api/jobs/${decorationJobId}`, { decoration_qty: 0,
+      decorations: JSON.stringify([{ decoration: 'Embroidery', subtype: 'Left chest', qty: 400 }]) }, 'PUT')
+    assert.equal(r.status, 200, r.text)
+    assert.equal(r.json.decoration_qty, 0, 'zero retains the legacy whole-run marker on update')
+    assert.equal(r.json.quantities, '400 pieces')
+    r = await call('/api/jobs', { contact_id: contact.id, title: 'Legacy zero decoration', decoration: 'Screen Print', decoration_qty: 0,
+      decorations: JSON.stringify([{ decoration: 'Embroidery', subtype: 'Left chest', qty: 60 }]),
+      line_sizes: [{ product_id: product.id, description: 'Flat F1 Catalog tee', sizes: {}, qty: 60, unit_price: 0, decoration_price: 1 }] })
+    assert.equal(r.status, 200, r.text)
+    assert.equal(r.json.decoration_qty, 60, 'zero retains the legacy create fallback')
+    assert.equal(r.json.quantities, '60 pieces')
 
     // A catalog change must not rewrite the saved snapshot during an ordinary edit.
     await call(`/api/garments/${product.id}`, { selling_price: 99, cost: 88 }, 'PUT')

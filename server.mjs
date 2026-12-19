@@ -4907,6 +4907,7 @@ app.post('/api/jobs', wrap((req, res) => {
         initialFlatQty = runQty
         // The run is the LARGEST decoration quantity, but column one describes only the FIRST
         // decoration. Do not rewrite 300 front prints to 500 merely because 500 left chests were added.
+        // Zero keeps its legacy whole-run fallback; only a positive primary needs preserving.
         initialFirstDecorationQty = b.decoration_qty !== undefined ? decorationPieces(b.decoration_qty) : null
       }
     }
@@ -4932,7 +4933,7 @@ app.post('/api/jobs', wrap((req, res) => {
   const created = tx(() => {
     const jobId = Number(run('INSERT INTO jobs (contact_id, estimate_id, invoice_id, job_number, title, status, stage, decoration, decoration_subtype, decoration_size, decoration_qty, decorations, garment, quantities, sizes, line_sizes, due_date, notes, assigned_to, rush, created_at, updated_at, shipping_address) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
       contactId, links.estimate_id, links.invoice_id, num, str(b.title) || 'Untitled job', statusForStage(stage),
-      stage, str(b.decoration) || 'Screen Print', str(b.decoration_subtype), str(b.decoration_size), initialFirstDecorationQty ?? initialFlatQty ?? decorationPieces(b.decoration_qty), decorationExtras(b.decorations), initialGarment, initialQuantities,
+      stage, str(b.decoration) || 'Screen Print', str(b.decoration_subtype), str(b.decoration_size), initialFirstDecorationQty > 0 ? initialFirstDecorationQty : (initialFlatQty ?? decorationPieces(b.decoration_qty)), decorationExtras(b.decorations), initialGarment, initialQuantities,
       initialGrid, JSON.stringify(initialLines), String(b.due_date || '').trim() || null, str(b.notes), str(b.assigned_to), b.rush ? 1 : 0, now(), now(), Object.hasOwn(b,'shipping_address') ? addresses.shipping_address : null).lastInsertRowid)
     stampShipDate({ id: jobId, ship_date: null }, stage)
     const stock = syncJobStock(jobId, { complete: stage === 'complete', actor: req.member?.name || 'staff' })
@@ -5123,7 +5124,7 @@ app.put('/api/jobs/:id', wrap((req, res) => {
   const stockResult = tx(() => {
   run('UPDATE jobs SET title=?, decoration=?, decoration_subtype=?, decoration_size=?, decoration_qty=?, decorations=?, garment=?, quantities=?, sizes=?, line_sizes=?, due_date=?, notes=?, assigned_to=?, rush=?, updated_at=?, shipping_address=? WHERE id=?',
     str(b.title, j.title), str(b.decoration, j.decoration), str(b.decoration_subtype, j.decoration_subtype), str(b.decoration_size, j.decoration_size),
-    firstDecorationQty ?? flatQuantityOverride ?? (j.decoration_qty || 0),
+    firstDecorationQty > 0 ? firstDecorationQty : (b.decoration_qty === undefined ? (flatQuantityOverride ?? (j.decoration_qty || 0)) : decorationPieces(b.decoration_qty)),
     // Omitted means leave it alone, like every other column here — sending '' is how the form
     // removes the extra decorations once the shop deletes them all.
     b.decorations === undefined ? (j.decorations || '') : decorationExtras(b.decorations),
