@@ -1,5 +1,5 @@
-import { api, store, session, $, $$, el, esc, icon, money, fmtDate, relTime, pill, setPage, empty, toast, undoable, go, on, modal, closeModal, confirmModal, promptModal, formData, dueClass, dueLabel, daysOut, initials, onceClick, routeToken, routeIsCurrent, shopSymbol, quickDates } from '../core.js'
-import { SIZES, sizeSummary, sizeKeys, sizeTotal } from '../shared/pricing.js'
+import { api, store, session, $, $$, el, esc, icon, money, fmtDate, relTime, pill, setPage, empty, toast, toastStockResult, stockResultNotice, undoable, go, on, modal, closeModal, confirmModal, promptModal, formData, dueClass, dueLabel, daysOut, initials, onceClick, routeToken, routeIsCurrent, shopSymbol, quickDates } from '../core.js'
+import { SIZES, sizeSummary, sizeKeys, sizeTotal, lineAmount, lineQty, jobPieces } from '../shared/pricing.js'
 import { contactForm } from './contacts.js'
 import { mountArtProduction } from '../art-production.js'
 
@@ -438,16 +438,21 @@ function wireDnd() {
     // or an emailed link was clicked inside those six seconds — the board said "Moved to
     // Production" and the job was back in Prepress on the next load. Undo issues the reverse move
     // instead, so the server always holds what the operator last saw.
-    api.patch(`/api/jobs/${s.id}/stage`, { stage })
-      .then(() => { if (stage === 'complete') boardView() })
-      .catch((err) => { toast(err.message, true); boardView() })
-    undoable(`Moved to ${col.querySelector('.nm').textContent}`, {
+    let pending
+    const showWarnings = (result) => {
+      const notice = stockResultNotice(result)
+      if (notice.isError) pending.notify(notice.text, true)
+    }
+    pending = undoable(`Moved to ${col.querySelector('.nm').textContent}`, {
       undo: async () => {
         const live = fromCol.isConnected && s.card.isConnected
         if (live) { fromCol.querySelector('.col-b').appendChild(s.card); recount() }
-        try { await api.patch(`/api/jobs/${s.id}/stage`, { stage: fromStage }); if (!live) boardView() } catch (err) { toast(err.message, true); boardView() }
+        try { const result = await api.patch(`/api/jobs/${s.id}/stage`, { stage: fromStage }); showWarnings(result); if (!live) boardView() } catch (err) { toast(err.message, true); boardView() }
       },
     })
+    api.patch(`/api/jobs/${s.id}/stage`, { stage })
+      .then((result) => { showWarnings(result); if (stage === 'complete') boardView() })
+      .catch((err) => { toast(err.message, true); boardView() })
   })
 }
 
@@ -567,10 +572,35 @@ export async function jobForm(job, after, opts) {
   const moreSizes = SIZES.filter((sz) => !everyday.includes(sz))
   const grid = Object.fromEntries(Object.entries(storedGrid).map(([k, v]) => [k, Number(v) || 0]))
   const sizeGrid = [...everyday, ...carried.filter((k) => !everyday.includes(k))]
-  // The garment is what the purchase order buys. A job typed onto the board had no field for it
-  // anywhere in the product, so its PO came back with no SKU and no cost and could never be
-  // submitted. The datalist is the shop's own catalogue, and the style number has to stay ahead
-  // of the first em-dash because that is what costFor() reads. (Fetched above, with the rest.)
+  const existingJobLines = (() => {
+    if (Array.isArray(job?.lines) && job.lines.length) return job.lines
+    try { const parsed = JSON.parse(String(job?.line_sizes || '[]')); if (Array.isArray(parsed) && parsed.length) return parsed } catch {}
+    return job?.garment || Object.keys(storedGrid).length ? [{ description: job?.garment || '', garment: job?.garment || '', sizes: storedGrid }] : []
+  })()
+  const initialProductLine = existingJobLines.find((l) => l.product_id || l.product_snapshot) || existingJobLines[0] || {}
+  // New jobs use one catalog choice and a flat total quantity. A job already saved in that shape
+  // keeps the same simple editor; older sized jobs retain their size grid and garment field.
+  const flatCatalogJob = !!job && !!initialProductLine.product_id && sizeTotal(initialProductLine.sizes || storedGrid) === 0 && lineQty(initialProductLine) > 0
+  const catalogOnly = !job || flatCatalogJob
+  const initialProduct = garments.find((g) => Number(g.id) === Number(initialProductLine.product_id)) || null
+  const initialProductName = (g) => [g?.brand, g?.style, g?.name].filter(Boolean).join(' ')
+  const catalogImages = (g) => (g?.images || []).map((m) => ({ filename: m.filename, original_name: m.original_name, url: m.url || `/uploads/${encodeURIComponent(m.filename)}` }))
+  const catalogSnapshot = (g) => ({ ...g, brand: g.brand || '', style: g.style || '', product_images: catalogImages(g) })
+  const productFields = `<div class="field" id="job-product-field"><label for="job-product">${catalogOnly ? 'Catalog product *' : 'Catalog product / blank'}</label>
+    <select class="input" id="job-product" ${catalogOnly ? 'aria-required="true"' : ''} ${existingJobLines.length > 1 ? 'disabled title="Use the size split editor for multiple products"' : ''}><option value="">Choose a product…</option>${initialProductLine.product_id && !initialProduct ? `<option value="${initialProductLine.product_id}" selected>${esc(initialProductLine.product_snapshot?.name || initialProductLine.product_name || initialProductLine.description || 'Saved catalog product')} — saved snapshot</option>` : ''}${garments.map((g) => `<option value="${g.id}" ${Number(initialProductLine.product_id) === Number(g.id) ? 'selected' : ''}>${esc(initialProductName(g))}${g.selling_price == null ? ' — selling price not set' : ` — ${money(g.selling_price)}`}</option>`).join('')}</select>
+    <span class="dim" style="font-size:12px">${existingJobLines.length > 1 ? 'Multiple garment lines are edited in Size split; their saved product snapshots are preserved.' : catalogOnly ? 'One catalog product; the decoration quantity is the total piece count.' : 'Selecting a product fills its garment price. Decoration is priced separately below.'}</span>
+    <button class="btn ghost sm" id="job-product-apply" type="button" style="margin-top:6px;${initialProductLine.product_id ? '' : 'display:none'}">Use catalog price</button>
+    <div id="job-product-info" style="margin-top:7px">${initialProductLine.product_id ? `<div class="row" style="gap:8px;align-items:center">${(initialProductLine.product_snapshot?.mockup_picture || initialProductLine.mockup_picture) ? `<img src="/uploads/${encodeURIComponent(initialProductLine.product_snapshot?.mockup_picture || initialProductLine.mockup_picture)}" alt="Product mockup" style="width:48px;height:48px;object-fit:contain">` : ''}<span class="dim" style="font-size:12px">Saved product: <strong>${esc(initialProductLine.product_snapshot?.name || initialProductLine.product_name || '')}</strong>${initialProduct ? ` · on hand ${Number(initialProduct.stock) || 0}` : ''}</span></div>` : ''}</div>
+  </div>
+  <div class="grid2" id="job-product-pricing" style="${initialProductLine.product_id ? '' : 'display:none'}">
+    <div class="field"><label for="job-product-price">Product selling price / piece</label><input class="input" id="job-product-price" type="number" min="0" step="0.01" value="${esc(initialProductLine.product_id ? (initialProductLine.decoration_pricing?.garment_price ?? initialProductLine.unit_price ?? initialProduct?.selling_price ?? 0) : '')}"></div>
+    <div class="field"><label for="job-decoration-price">Decoration / piece</label><input class="input" id="job-decoration-price" type="number" min="0" step="0.01" value="${esc(initialProductLine.decoration_price ?? 0)}" ${initialProductLine.decoration_pricing ? 'disabled title="Edit decoration locations on the estimate"' : ''}></div>
+  </div>
+  <div class="field" id="job-decoration-flat-field" style="${initialProductLine.product_id && !initialProductLine.decoration_pricing ? '' : 'display:none'}"><label for="job-decoration-flat">Flat decoration / setup charge</label><input class="input" id="job-decoration-flat" type="number" min="0" step="0.01" value="${esc(initialProductLine.decoration_flat ?? 0)}"></div>
+  <div class="dim" id="job-pricing-preview" style="font-size:12px;margin:-5px 0 12px"></div>`
+
+  // Legacy sized jobs keep their original garment and catalog controls. New and flat-catalog jobs
+  // render productFields once, in the main flow, without a second garment input or a size grid.
   modal({
     title: job ? `Edit ${job.job_number}` : 'New job',
     body: `<div class="field"><label for="job-customer">Customer *</label>
@@ -610,6 +640,7 @@ export async function jobForm(job, after, opts) {
         </div>
         <input type="hidden" name="decorations" id="job-decos-json" value="${esc(extraDecorations([lines[0], ...extraLines]))}">
       </div>
+      ${catalogOnly ? productFields : ''}
       <div class="grid2">
         <div class="field"><label for="job-due">Due date</label><input class="input" id="job-due" name="due_date" type="date" value="${esc(job?.due_date || draft?.due_date || '')}">${quickDates('job-due', job?.due_date || draft?.due_date || '')}</div>
         <div class="field"><label for="job-assigned">Assigned to</label>${namesOnOffer
@@ -626,7 +657,7 @@ export async function jobForm(job, after, opts) {
       <details class="job-more" id="job-more">
         <summary class="fold-sum job-more-sum">Options<span class="job-more-what" id="job-more-what"></span></summary>
         <div class="job-more-body">
-          <div class="field">
+          ${catalogOnly ? '' : `<div class="field">
             <span class="lbl">Sizes <span class="dim" style="font-weight:400;text-transform:none;letter-spacing:0">— how many of each</span></span>
             <div class="job-sizes" id="job-sizes" role="group" aria-label="Pieces per size">
               ${sizeGrid.map((sz) => `<label class="job-size" title="${esc(sz)}">
@@ -640,7 +671,8 @@ export async function jobForm(job, after, opts) {
           <div class="field"><label for="job-garment">Garment</label>
             <input class="input" id="job-garment" name="garment" list="garment-styles" value="${esc(job?.garment || draft?.garment || '')}"
                    placeholder="Gildan 5000 Heavy Cotton Tee — Black">
-            <datalist id="garment-styles">${garments.map((g) => `<option value="${esc([g.brand, g.style, g.name].filter(Boolean).join(' '))}">`).join('')}</datalist></div>
+            <datalist id="garment-styles">${garments.map((g) => `<option value="${esc([g.brand, g.style, g.name].filter(Boolean).join(' '))}">`).join('')}</datalist></div>`}
+          ${catalogOnly ? '' : productFields}
           <div class="field" style="margin-bottom:0"><label for="job-shipping-address">Shipping address</label><textarea class="input" id="job-shipping-address" name="shipping_address" rows="4" maxlength="600">${esc(job?.shipping_address || '')}</textarea></div>
         </div>
       </details>`,
@@ -662,6 +694,14 @@ export async function jobForm(job, after, opts) {
           .filter(([, n]) => n > 0))
       const sizesTotal = () => sizeTotal(sizesRead())
       const sizeText = () => sizeSummary(sizesRead())
+      // Several decorations can apply to the same shirts. Their piece count is the largest line,
+      // never the sum; this is also the flat qty saved for a catalog-only job.
+      const pieceCount = () => {
+        if (!catalogOnly) return sizesTotal()
+        const quantities = [$('#job-deco-qty', bg), ...$$('[data-deco-qty]', bg)]
+          .map((input) => Math.round(Number(input?.value) || 0)).filter((n) => n > 0)
+        return quantities.length ? Math.max(...quantities) : 0
+      }
       const more = $('#job-more', bg)
       const paintSizes = () => {
         const t = $('#job-sizes-total', bg)
@@ -712,6 +752,60 @@ export async function jobForm(job, after, opts) {
         paintSizes()
         syncMore()
       }
+      /* Catalog product pricing on a direct order-board job. The payload is the same additive
+       * line shape used by estimate conversion; the server remains authoritative for snapshots. */
+      const productSelect = $('#job-product', bg), productPrice = $('#job-product-price', bg)
+      const decorationPrice = $('#job-decoration-price', bg), decorationFlat = $('#job-decoration-flat', bg)
+      const productInfo = $('#job-product-info', bg), productPricing = $('#job-product-pricing', bg)
+      const productApply = $('#job-product-apply', bg), pricingPreview = $('#job-pricing-preview', bg)
+      let productPriceManual = initialProductLine.price_source === 'manual' || initialProductLine.decoration_pricing?.customer_supplied === true || (!initialProductLine.product_id && Number(initialProductLine.unit_price) > 0)
+      const productCustomerSupplied = initialProductLine.decoration_pricing?.customer_supplied === true
+      let productApplyRequested = false
+      const chosenProduct = () => garments.find((g) => Number(g.id) === Number(productSelect?.value)) || null
+      const savedProductSelected = () => !chosenProduct() && !!initialProductLine.product_snapshot && Number(productSelect?.value) === Number(initialProductLine.product_id)
+      const productLineBase = () => ({ ...initialProductLine })
+      const paintProduct = () => {
+        const g = chosenProduct(), saved = savedProductSelected(), has = !!g || saved
+        const view = g || (saved ? { ...initialProductLine.product_snapshot, selling_price: initialProductLine.product_price ?? initialProductLine.product_snapshot.selling_price } : null)
+        if (productPricing) productPricing.style.display = has ? '' : 'none'
+        const flatField = $('#job-decoration-flat-field', bg); if (flatField) flatField.style.display = has && !initialProductLine.decoration_pricing ? '' : 'none'
+        if (productApply) { productApply.style.display = g ? '' : 'none'; productApply.disabled = !!g && productCustomerSupplied }
+        if (productPrice) { productPrice.disabled = has && productCustomerSupplied; productPrice.title = productCustomerSupplied ? 'Customer-supplied garments keep a zero garment charge. Edit that choice on the estimate.' : '' }
+        if (productInfo) productInfo.innerHTML = has ? `<div class="row" style="gap:8px;align-items:center">${view?.mockup_picture_url || view?.mockup_picture ? `<img src="${esc(view.mockup_picture_url || `/uploads/${encodeURIComponent(view.mockup_picture)}`)}" alt="Product mockup" style="width:48px;height:48px;object-fit:contain">` : ''}<span class="dim" style="font-size:12px"><strong>${esc(initialProductName(view))}</strong> · ${g ? `on hand ${Number(g.stock) || 0}${g.selling_price == null ? ' · selling price not set' : ` · catalog ${money(g.selling_price)}/pc`}` : 'saved snapshot; catalog row unavailable'}</span></div>` : ''
+        if (!pricingPreview) return
+        if (!has) { pricingPreview.textContent = ''; return }
+        const line = { ...productLineBase(), ...(g ? { product_id: g.id, product_snapshot: catalogSnapshot(g), product_images: catalogImages(g), product_vendor_id: g.preferred_vendor?.id ?? null, product_vendor_name: g.preferred_vendor?.vendor_name || null, product_vendor_sku: g.preferred_vendor?.vendor_sku || null } : {}), sizes: sizesRead(), ...(catalogOnly ? { qty: pieceCount() } : {}), unit_price: Number(productPrice?.value) || 0,
+          decoration_price: Number(decorationPrice?.value) || 0, decoration_flat: Number(decorationFlat?.value) || 0,
+          ...(initialProductLine.decoration_pricing ? { decoration_pricing: { ...initialProductLine.decoration_pricing, garment_price: Number(productPrice?.value) || 0 } } : {}) }
+        let amount = 0; try { amount = lineAmount(line, {}) } catch { amount = 0 }
+        pricingPreview.textContent = `${pieceCount()} pcs · product ${money(Number(productPrice?.value) || 0)}/pc${initialProductLine.decoration_pricing ? ' + saved decoration locations' : ` + decoration ${money(Number(decorationPrice?.value) || 0)}/pc${Number(decorationFlat?.value) ? ` + ${money(Number(decorationFlat.value))} flat` : ''}`} · estimated ${money(amount)} before tax`
+      }
+      productSelect?.addEventListener('change', () => {
+        productApplyRequested = false
+        const g = chosenProduct(), previous = garments.find((x) => Number(x.id) === Number(initialProductLine.product_id))
+        if (g) {
+          const garmentInput = $('#job-garment', bg)
+          if (garmentInput && (!garmentInput.value.trim() || garmentInput.value === initialProductName(previous))) garmentInput.value = initialProductName(g)
+          if (!productCustomerSupplied && (!productPriceManual || !productPrice?.value)) { productPrice.value = g.selling_price ?? 0; productPriceManual = false }
+        }
+        paintProduct()
+      })
+      productPrice?.addEventListener('input', () => { productPriceManual = true; productApplyRequested = false; paintProduct() })
+      decorationPrice?.addEventListener('input', paintProduct)
+      decorationFlat?.addEventListener('input', paintProduct)
+      productApply?.addEventListener('click', () => {
+        const g = chosenProduct(); if (!g) return
+        if (productCustomerSupplied) return toast('Customer-supplied garments keep a zero garment charge. Change that choice on the estimate first.', true)
+        if (g.selling_price == null) return toast('Set this product’s selling price in Products first, or enter a manual rate.', true)
+        productPriceManual = false; productApplyRequested = true; productPrice.value = g.selling_price
+        paintProduct(); toast(`Catalog product price ${g.selling_price == null ? 'is not set' : money(g.selling_price)} applied`)
+      })
+      $('#job-garment', bg)?.addEventListener('input', (e) => {
+        const g = chosenProduct()
+        if (g && e.target.value.trim() !== initialProductName(g)) { productSelect.value = ''; paintProduct() }
+      })
+      paintProduct()
+
       const pick = $('#job-assigned', bg), addNew = $('#job-assigned-new', bg)
       if (pick && addNew) {
         const sync = () => {
@@ -762,6 +856,7 @@ export async function jobForm(job, after, opts) {
           qty: $('[data-deco-qty]', row)?.value || '',
         }))
         jsonField.value = extraDecorations([first, ...extras])
+        if (catalogOnly) paintProduct()
       }
       const wireRow = (row) => {
         const m = $('[data-deco-method]', row), s = $('[data-deco-sub]', row), z = $('[data-deco-size]', row)
@@ -940,13 +1035,38 @@ export async function jobForm(job, after, opts) {
           decoration: d.decoration, decoration_subtype: d.decoration_subtype, decoration_qty: d.decoration_qty,
           decorations: d.decorations,
         }).map((l) => Number(l.qty) || 0).filter((n) => n > 0)
+        if (catalogOnly && pieceCount() <= 0) return toast('Enter a quantity for this catalog product before saving.', true)
+        if (catalogOnly && !chosenProduct() && !savedProductSelected()) return toast('Choose a catalog product before saving.', true)
         if (sizeTxt) d.quantities = sizeTxt
+        else if (catalogOnly) d.quantities = `${pieceCount()} pieces`
         else if (lineQtys.length) d.quantities = `${Math.max(...lineQtys)} pieces`
         else if (job) delete d.quantities
+        if (productSelect && !productSelect.disabled && existingJobLines.length <= 1) {
+          const g = chosenProduct(), sizes = catalogOnly ? {} : sizesRead(), flatQty = catalogOnly ? pieceCount() : 0
+          if (!catalogOnly && g && !sizeTotal(sizes)) return toast('Enter the size quantities for this product before saving.', true)
+          if (g || initialProductLine.product_id) {
+            const description = catalogOnly ? (g ? initialProductName(g) : (initialProductLine.description || initialProductLine.garment || '')) : (d.garment || (g ? initialProductName(g) : ''))
+            const line = { ...productLineBase(), sizes, ...(catalogOnly ? { qty: flatQty } : {}), description, garment: description }
+            if (catalogOnly) { line.sizes = {}; line.qty = flatQty; delete line.quantity }
+            if (g) {
+              d.garment = line.garment
+              Object.assign(line, { product_id: g.id, product_snapshot: catalogSnapshot(g), product_sku: g.sku, product_name: g.name, product_cost: g.cost,
+                product_vendor_id: g.preferred_vendor?.id ?? null, product_vendor_name: g.preferred_vendor?.vendor_name || null, product_vendor_sku: g.preferred_vendor?.vendor_sku || null, product_images: catalogImages(g),
+                product_price: g.selling_price, mockup_picture: g.mockup_picture, unit_price: Number(productPrice?.value) || 0,
+                price_source: productPriceManual ? 'manual' : 'product', decoration_price: Number(decorationPrice?.value) || 0, decoration_flat: Number(decorationFlat?.value) || 0,
+                ...(productApplyRequested ? { apply_product_price: true } : {}) })
+              if (initialProductLine.decoration_pricing) line.decoration_pricing = { ...initialProductLine.decoration_pricing, garment_price: Number(productPrice?.value) || 0 }
+            } else if (!savedProductSelected()) {
+              for (const key of ['product_id','product_line_key','product_snapshot','product_sku','product_name','product_cost','product_price','product_vendor_id','product_vendor_name','product_vendor_sku','product_images','mockup_picture','price_source','product_price_missing','apply_product_price','refresh_product_price']) delete line[key]
+              if (line.decoration_pricing && !line.decoration_pricing.locations?.length) { line.unit_price = Number(line.decoration_pricing.garment_price) || 0; delete line.decoration_pricing }
+            }
+            d.line_sizes = [line]
+          }
+        }
         try {
           const saved = job ? await api.put(`/api/jobs/${job.id}`, d) : await api.post('/api/jobs', d)
           closeModal()
-          toast(job ? 'Job saved' : `Job ${saved.job_number} created`)
+          toastStockResult(saved, job ? 'Job saved' : `Job ${saved.job_number} created`)
           after?.(saved)
         } catch (e) {
           // "24 S / 60 M" cannot be re-split across two styles, and guessing would put the wrong
@@ -969,6 +1089,12 @@ export async function jobForm(job, after, opts) {
  * (invoiced), the invoice edits nothing but a due date, and voiding refuses to walk over recorded
  * cash. This edits what actually gets printed and bought.
  */
+export function sizeSplitLine(line, style, sizes) {
+  // Only style text and the grid change in the split editor. Keeping the rest of the saved line is
+  // what preserves catalog snapshots, distributor SKUs, decoration rates and stock line identity.
+  return { ...line, description: style, garment: style, sizes }
+}
+
 function splitForm(job, lines, rest, after) {
   // Every size any garment on the job uses, so a shop can move pieces BETWEEN sizes, plus the
   // standard run of sizes so it can add one that was not quoted.
@@ -1000,13 +1126,9 @@ function splitForm(job, lines, rest, after) {
     onMount: (bg) => {
       const read = () => lines.map((l, i) => {
         const style = $(`[data-garment="${i}"]`, bg)?.value?.trim() || l.garment || l.description || ''
-        return {
-          description: style,
-          garment: style,
-          sizes: Object.fromEntries($$(`[data-line="${i}"]`, bg)
-            .map((inp) => [inp.dataset.size, Math.trunc(Number(inp.value) || 0)])
-            .filter(([, n]) => n > 0)),
-        }
+        return sizeSplitLine(l, style, Object.fromEntries($$(`[data-line="${i}"]`, bg)
+          .map((inp) => [inp.dataset.size, Math.trunc(Number(inp.value) || 0)])
+          .filter(([, n]) => n > 0)))
       })
       const total = () => read().reduce((t, l) => t + Object.values(l.sizes).reduce((a, n) => a + n, 0), 0)
       const paint = () => { $('#split-total', bg).textContent = `${total()} pieces across ${lines.length} garments` }
@@ -1021,7 +1143,7 @@ function splitForm(job, lines, rest, after) {
           const { quantities, ...keep } = rest || {}
           const saved = await api.put(`/api/jobs/${job.id}`, { ...keep, line_sizes })
           closeModal()
-          toast('Size split saved')
+          toastStockResult(saved, 'Size split saved')
           after?.(saved)
         } catch (e) { toast(e.message, true) }
       }
@@ -1074,7 +1196,12 @@ export async function jobDetailView(id) {
   const STAGES = [['new', 'New'], ['art_approval', 'Art Approval'], ['prepress', 'Prepress'], ['production', 'Production'], ['qc', 'QC'], ['shipping', 'Shipping'], ['complete', 'Complete']]
   const grid = (() => { try { return JSON.parse(j.sizes || '{}') } catch { return {} } })()
   const sizes = sizeKeys(grid).map((s) => [s, grid[s]])
-  const total = sizes.reduce((s, [, n]) => s + n, 0)
+  const gridTotal = sizes.reduce((s, [, n]) => s + Number(n || 0), 0)
+  // A flat catalog job has no grid to total. Use the same decoration/line rule as the board and
+  // capacity rather than displaying zero or adding several decorations together.
+  const total = jobPieces({ ...j, sizes: grid, line_sizes: j.line_sizes || JSON.stringify(j.lines || []) })
+  const flatLines = (Array.isArray(j.lines) ? j.lines : []).filter((line) => line && sizeTotal(line.sizes || {}) === 0 && lineQty(line) > 0)
+  const noSizeBreakdown = total > 0 && sizes.length === 0 && flatLines.length > 0
   /* Quantity, however this job happens to express it.
    *
    * The piece count existed on this page only as the heading of the size breakdown, and that block
@@ -1086,12 +1213,12 @@ export async function jobDetailView(id) {
    * Order matters: the grid is the better answer when it exists, because it is real per-size data
    * rather than a typed string. `quantities` is the fallback, not a second figure. */
   const qtyText = String(j.quantities || '').trim()
-  const quantity = total > 0 ? `${total} pieces` : (qtyText || null)
+  const quantity = total > 0 ? `${total} pieces${gridTotal > 0 && flatLines.length ? ' · some lines have no size breakdown' : ''}` : (qtyText || null)
   // Every decoration on the job, with its subtype and its own piece count. A job that runs 300
   // fronts and 60 left chests has to say so on the one page the shop opens to check it.
   const decoSummary = decorationSummary({
     decoration: j.decoration, decoration_subtype: j.decoration_subtype, decoration_size: j.decoration_size,
-    decoration_qty: j.decoration_qty, decorations: j.decorations, pieces: total,
+    decoration_qty: j.decoration_qty, decorations: j.decorations, pieces: total || gridTotal,
   })
   // Screens/inks recorded on jobs that were separated before that tool was removed. Read-only:
   // the data still feeds capacity and costing, so it stays visible rather than silently vanishing.
@@ -1215,10 +1342,12 @@ export async function jobDetailView(id) {
             </tr>`).join('')}</tbody>
           </table>
         </div>` : ''}
+        ${noSizeBreakdown ? `<div class="dim" style="margin-top:12px;font-size:12px">No size breakdown was recorded for this catalog quantity; the total is kept as a flat quantity.</div>` : ''}
         ${sizes.length ? `<div style="margin-top:14px;padding-top:14px;border-top:1px solid var(--line)">
-          <div class="dim" style="font-size:10px;text-transform:uppercase;letter-spacing:.6px;margin-bottom:7px">Size breakdown — ${total} pieces</div>
+          <div class="dim" style="font-size:10px;text-transform:uppercase;letter-spacing:.6px;margin-bottom:7px">Size breakdown — ${gridTotal} pieces</div>
           <div class="sizebar">${sizes.map(([s, n]) => `<div class="sizebox"><span>${esc(s)}</span><strong>${n}</strong></div>`).join('')}
-            <div class="sizebox tot"><span>TOTAL</span><strong>${total}</strong></div></div>
+            <div class="sizebox tot"><span>TOTAL</span><strong>${gridTotal}</strong></div></div>
+          ${flatLines.length ? '<div class="dim" style="font-size:12px;margin-top:7px">Some catalog lines have no size breakdown; their quantities are not invented as sizes.</div>' : ''}
         </div>` : ''}
         ${sep ? `<div style="margin-top:14px;padding-top:14px;border-top:1px solid var(--line)">
           <div class="dim" style="font-size:10px;text-transform:uppercase;letter-spacing:.6px;margin-bottom:7px">Screens &amp; inks — ${sep.screens} screen${sep.screens === 1 ? '' : 's'} · ${esc(sep.mode === 'process' ? 'sim process' : 'spot color')}</div>
@@ -1232,6 +1361,15 @@ export async function jobDetailView(id) {
     </div>
 
     <div class="stack">
+      ${j.pricing?.lines?.length ? `<div class="card" id="product-pricing-card"><div class="card-h"><h3>Product pricing</h3><div class="spacer"></div><span class="pill">saved on this job</span></div><div class="card-b">
+        <p class="dim" style="font-size:12px">Product/garment charges and decoration are snapshotted here. Later catalog edits do not change this job.</p>
+        ${j.pricing.lines.map((line) => `<div class="row" style="gap:9px;align-items:center;border-top:1px solid var(--line);padding:8px 0">
+          ${(line.product_snapshot?.mockup_picture || line.mockup_picture) ? `<img src="/uploads/${encodeURIComponent(line.product_snapshot?.mockup_picture || line.mockup_picture)}" alt="Product mockup" style="width:44px;height:44px;object-fit:contain">` : ''}
+          <div style="flex:1"><strong>${esc(line.product_snapshot?.name || line.product_name || line.description || line.garment || 'Product')}</strong><div class="dim" style="font-size:12px">${line.quantity || 0} pcs · product ${money(line.decoration_pricing?.garment_price ?? line.unit_price ?? line.product_price ?? 0)}/pc${line.decoration_pricing ? ' + decoration locations' : ` + decoration ${money(line.decoration_price || 0)}/pc${line.decoration_flat ? ` + ${money(line.decoration_flat)} flat` : ''}`}</div></div>
+          <strong>${money(line.amount)}</strong></div>`).join('')}
+        <div class="row" style="justify-content:space-between;border-top:1px solid var(--line);padding-top:9px"><span>Estimated before tax</span><strong>${money(j.pricing.total)}</strong></div>
+      </div></div>` : ''}
+
       ${j.invoice_number || (j.money_editable && j.contact_id) ? (() => {
         /* Money, as the counter asks it.
          *
@@ -1437,10 +1575,10 @@ export async function jobDetailView(id) {
   if (invBtn) invBtn.onclick = () => modal({
     title: 'Create an invoice',
     body: `<div class="field"><label for="inv-amt">Amount (${esc(shopSymbol())})</label>
-        <input class="input" id="inv-amt" type="number" inputmode="decimal" step="0.01" placeholder="0.00"></div>
+        <input class="input" id="inv-amt" type="number" inputmode="decimal" step="0.01" value="${j.pricing?.total > 0 ? esc(j.pricing.total) : ''}" placeholder="0.00"></div>
       <div class="field"><label for="inv-due">Payment due (optional)</label>
         <input class="input" id="inv-due" type="date">${quickDates('inv-due')}</div>
-      <p class="muted" style="font-size:12.5px">No estimate is created behind it — the invoice stands on its own. Leave the date blank to use the customer's usual terms.</p>`,
+      <p class="muted" style="font-size:12.5px">No estimate is created behind it — the invoice stands on its own.${j.pricing?.total > 0 ? ' The saved product + decoration total is prefilled; you can adjust it.' : ''} Leave the date blank to use the customer's usual terms.</p>`,
     footer: '<button class="btn ghost" data-close>Cancel</button><button class="btn" id="go">Create invoice</button>',
     onMount: (bg) => {
       const go = $('#go', bg)
@@ -1493,7 +1631,7 @@ export async function jobDetailView(id) {
   $('#stage').onchange = (e) => {
     const stage = e.target.value
     const move = async () => {
-      try { await api.patch(`/api/jobs/${id}/stage`, { stage }); toast('Stage updated') }
+      try { const result = await api.patch(`/api/jobs/${id}/stage`, { stage }); toastStockResult(result, 'Stage updated') }
       catch (err) { toast(err.message, true) }
       jobDetailView(id)
     }
@@ -1514,8 +1652,8 @@ export async function jobDetailView(id) {
     completeBtn.disabled = true
     completeBtn.textContent = 'Completing…'
     try {
-      await api.patch(`/api/jobs/${id}/stage`, { stage: 'complete' })
-      toast(`${j.job_number} marked complete`)
+      const result = await api.patch(`/api/jobs/${id}/stage`, { stage: 'complete' })
+      toastStockResult(result, `${j.job_number} marked complete`)
       jobDetailView(id)
     } catch (err) {
       // Never leave a dead "Completing…": say what the guard said and put the button back.
@@ -1529,8 +1667,8 @@ export async function jobDetailView(id) {
     reopen.disabled = true
     reopen.textContent = 'Reopening…'
     try {
-      await api.patch(`/api/jobs/${id}/stage`, { stage: 'production' })
-      toast(`${j.job_number} reopened`)
+      const result = await api.patch(`/api/jobs/${id}/stage`, { stage: 'production' })
+      toastStockResult(result, `${j.job_number} reopened`)
       jobDetailView(id)
     } catch (err) {
       toast(err.message, true)
@@ -1566,7 +1704,7 @@ export async function jobDetailView(id) {
       // Claims delivery only when the server says it delivered. With email off in Settings — or
       // simply not connected — this records that the proof went out and hands over the link.
       const r = await api.post(`/api/art/${t.dataset.send}/send`)
-      toast(r?.delivered ? 'Proof emailed to the customer' : 'Marked sent — nothing emailed. Copy the approval link to send it yourself')
+      toastStockResult(r, r?.delivered ? 'Proof emailed to the customer' : 'Marked sent — nothing emailed. Copy the approval link to send it yourself')
       jobDetailView(id)
     } catch (e) { toast(e.message, true); t.disabled = false }
   })
@@ -1597,7 +1735,7 @@ export async function jobDetailView(id) {
       t.disabled = true
       try {
         const r = await api.post(`/api/art/${artId}/send`)
-        toast(r?.delivered ? 'Proof emailed to the customer' : 'Marked sent — nothing emailed. Copy the approval link to send it yourself')
+        toastStockResult(r, r?.delivered ? 'Proof emailed to the customer' : 'Marked sent — nothing emailed. Copy the approval link to send it yourself')
         jobDetailView(id)
       } catch (err) { restore(); t.disabled = false; toast(err.message, true) }
       return
@@ -1628,8 +1766,8 @@ export async function jobDetailView(id) {
         'Use this when the customer approved on WhatsApp, by phone or by replying to the email. The job releases to prepress, the turnover starts from now, and the approval is logged against you.',
         async () => {
           try {
-            await api.post(`/api/art/${artId}/decide`, { decision: 'approved', by: window.__me?.name || 'recorded by the shop' })
-            toast('Approval recorded')
+            const result = await api.post(`/api/art/${artId}/decide`, { decision: 'approved', by: window.__me?.name || 'recorded by the shop' })
+            toastStockResult(result, 'Approval recorded')
             jobDetailView(id)
           } catch (err) { toast(err.message, true) }
         }, 'Record approval')
@@ -1669,7 +1807,7 @@ async function openPO(id, jobNumber) {
   let po
   try { po = await api.get(`/api/jobs/${id}/po`) } catch (e) { return toast(e.message, true) }
   const rows = (po.lines || []).map((l) => `<tr>
-    <td>${esc(l.sku || l.style || '—')}</td><td>${esc(l.color || '—')}</td><td>${esc(l.size)}</td>
+    <td>${esc(l.sku || l.style || '—')}</td><td>${esc(l.color || '—')}</td><td>${esc(l.size_breakdown === false || l.size == null || l.size === '' ? 'No size breakdown' : l.size)}</td>
     <td class="num">${l.qty}</td><td class="num muted">${l.unit_cost != null ? money(l.unit_cost) : '—'}</td></tr>`).join('')
   const recorded = ['confirmed_manual','confirmed_supplier'].includes(po.placement_state)
   const confirmation = po.purchase_order?.manual_confirmation
@@ -1686,7 +1824,7 @@ async function openPO(id, jobNumber) {
         : esc(po.submission_note)}</p>
       ${po.purchase_order ? '<p class="dim" style="font-size:12px">These are the quantities on the saved PO. Later edits to the job do not change this record.</p>' : ''}
       <table class="tbl"><thead><tr><th>SKU / Style</th><th>Color</th><th>Size</th><th class="num">Qty</th><th class="num">Cost</th></tr></thead>
-        <tbody>${rows || '<tr><td colspan="5" class="dim">No sized lines on this job.</td></tr>'}</tbody></table>
+        <tbody>${rows || '<tr><td colspan="5" class="dim">No orderable lines on this job.</td></tr>'}</tbody></table>
       <div class="row" style="justify-content:space-between;margin-top:12px;font-size:13px">
         <span class="dim">${po.total_units} units${po.color ? ` · ${esc(po.color)}` : ''}</span>
         <strong>${po.est_cost ? money(po.est_cost) + ' est.' : ''}</strong></div>

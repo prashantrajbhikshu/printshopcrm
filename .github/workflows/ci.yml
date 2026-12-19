@@ -171,6 +171,8 @@ jobs:
             /app/THIRD_PARTY_NOTICES.md | cmp THIRD_PARTY_NOTICES.md -
           docker run --rm --network none --entrypoint cat printshopcrm:ci \
             /app/third-party/nodable-entities/LICENSE | cmp third-party/nodable-entities/LICENSE -
+          docker run --rm --network none --entrypoint cat printshopcrm:ci \
+            /app/third-party/saxes/LICENSE | cmp third-party/saxes/LICENSE -
 
       - name: Run container and check health
         run: |

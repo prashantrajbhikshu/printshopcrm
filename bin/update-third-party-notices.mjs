@@ -59,30 +59,53 @@ export function collectNotices(root, { reviewedAt, sourceCommit }) {
         section += `### ${file}\n\n${text}\n\n`
       }
     } else {
-      assert.ok(unchanged && name === '@nodable/entities' && prior.supplemental_license_files?.length === 1,
-        `${path} has no packaged notice; verify a pinned supplemental source before updating`)
-      const supplement = prior.supplemental_license_files[0]
-      assert.equal(supplement, source.license_file)
-      assert.equal(hash(read(supplement)), source.license_sha256, 'Supplemental license changed')
+      let verified = source, supplement, evidencePath = provenancePath
+      if (name === 'saxes') {
+        // saxes@6 publishes generated files but omits its ISC license. Its exact tagged license is
+        // reviewed separately; generated artifacts are recorded as such, not called source matches.
+        evidencePath = 'docs/third-party/saxes-notice-verification.json'
+        verified = json(evidencePath)
+        assert.equal(path, verified.package_path)
+        assert.equal(locked.version, verified.version)
+        assert.equal(locked.integrity, verified.integrity)
+        supplement = verified.license_file
+      } else {
+        assert.ok(unchanged && name === '@nodable/entities' && prior.supplemental_license_files?.length === 1,
+          `${path} has no packaged notice; verify a pinned supplemental source before updating`)
+        supplement = prior.supplemental_license_files[0]
+      }
+      assert.equal(supplement, verified.license_file)
+      assert.equal(hash(read(supplement)), verified.license_sha256, 'Supplemental license changed')
+      assert.equal(gitBlob(read(supplement)), verified.upstream_license_git_blob_sha, 'Supplemental license Git blob changed')
       const installedFiles = (prefix = '') => readdirSync(resolve(root, path, prefix), { withFileTypes: true })
         .flatMap((file) => file.isDirectory() ? installedFiles(`${prefix}${file.name}/`) : [`${prefix}${file.name}`])
-      assert.deepEqual(installedFiles().sort(), source.checked_files.map((file) => file.path).sort())
-      for (const file of source.checked_files) {
-        assert.equal(gitBlob(read(`${path}/${file.path}`)), file.installed_git_blob_sha,
+      assert.deepEqual(installedFiles().sort(), verified.checked_files.map((file) => file.path).sort())
+      for (const file of verified.checked_files) {
+        const actual = gitBlob(read(`${path}/${file.path}`))
+        assert.equal(actual, file.installed_git_blob_sha,
           `${path}/${file.path} differs from the reviewed supplemental provenance`)
+        if (file.matches) assert.equal(actual, file.upstream_git_blob_sha,
+          `${path}/${file.path} differs from its recorded upstream source`)
       }
-      const begin = `<!-- BEGIN NOTICE: ${path} -->\n`
-      const end = `<!-- END NOTICE: ${path} -->`
-      assert.equal(oldNotices.split(begin).length, 2, 'Missing or duplicate supplemental notice section')
-      assert.equal(oldNotices.split(end).length, 2, 'Missing or duplicate supplemental notice section end')
-      const start = oldNotices.indexOf(begin) + begin.length
-      assert.ok(oldNotices.indexOf(end) > start, 'Invalid supplemental section order')
-      section = oldNotices.slice(start, oldNotices.indexOf(end))
-      assert.ok(section.startsWith(`## ${name} ${locked.version}\n`))
-      assert.ok(Buffer.from(section).includes(read(supplement)), 'Supplemental section must retain the complete license')
-      entry.notice_status = prior.notice_status
-      entry.notice_evidence = prior.notice_evidence
-      entry.supplemental_license_files = prior.supplemental_license_files
+      if (name === 'saxes') {
+        section += `### LICENSE (supplemental upstream)\n\n${normalize(read(supplement).toString('utf8'))}\n\n`
+        entry.notice_status = 'The npm archive omits LICENSE. The unchanged ISC and historical notices are supplied from the exact v6.0.0 tag. README matches the tag; generated publish artifacts are not claimed as byte-identical source matches. See saxes-notice-verification.json.'
+        entry.notice_evidence = evidencePath
+        entry.supplemental_license_files = [supplement]
+      } else {
+        const begin = `<!-- BEGIN NOTICE: ${path} -->\n`
+        const end = `<!-- END NOTICE: ${path} -->`
+        assert.equal(oldNotices.split(begin).length, 2, 'Missing or duplicate supplemental notice section')
+        assert.equal(oldNotices.split(end).length, 2, 'Missing or duplicate supplemental notice section end')
+        const start = oldNotices.indexOf(begin) + begin.length
+        assert.ok(oldNotices.indexOf(end) > start, 'Invalid supplemental section order')
+        section = oldNotices.slice(start, oldNotices.indexOf(end))
+        assert.ok(section.startsWith(`## ${name} ${locked.version}\n`))
+        assert.ok(Buffer.from(section).includes(read(supplement)), 'Supplemental section must retain the complete license')
+        entry.notice_status = prior.notice_status
+        entry.notice_evidence = prior.notice_evidence
+        entry.supplemental_license_files = prior.supplemental_license_files
+      }
     }
     entries.push(entry)
     sections.push(`<!-- BEGIN NOTICE: ${path} -->\n${section}<!-- END NOTICE: ${path} -->\n\n`)

@@ -348,7 +348,9 @@ first install, release-directory switch and backup restore across the same candi
 
 Pure Node, no test framework and no shell dependencies — they run identically on Linux, macOS, and
 Windows. CI runs both on Node 22 and current LTS, on Ubuntu and Windows, plus a Docker build that
-boots the container and checks the data volume survives a container replacement.
+boots the container and checks the data volume survives a container replacement. The application
+still runs on Node 22.13+; the development-only `jsdom` 31.3.0 DOM/CSS tests require Node 22.22.2+
+or a supported current LTS. A normal `npm ci` installs that pinned test dependency from the lockfile.
 
 Both must pass before a release. See [CONTRIBUTING.md](CONTRIBUTING.md).
 

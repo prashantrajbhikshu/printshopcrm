@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -31,6 +31,30 @@ test('notice generation is deterministic and does not change its inputs', () => 
   assert.deepEqual(collectNotices(root, options), first)
   assert.deepEqual(readFileSync(join(root, 'THIRD_PARTY_NOTICES.md')), before)
   assert.ok(first.notices.includes('<!-- BEGIN NOTICE: node_modules/@nodable/entities -->'))
+})
+
+test('saxes supplemental text is reproducible without a prior notice or inventory entry', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'psc-saxes-notice-generator-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const write = (path, value) => {
+    mkdirSync(dirname(join(dir, path)), { recursive: true })
+    writeFileSync(join(dir, path), typeof value === 'string' ? value : JSON.stringify(value))
+  }
+  const lock = JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8'))
+  write('package-lock.json', { packages: { '': {}, 'node_modules/saxes': lock.packages['node_modules/saxes'] } })
+  cpSync(join(root, 'node_modules/saxes'), join(dir, 'node_modules/saxes'), { recursive: true })
+  cpSync(join(root, 'third-party/saxes'), join(dir, 'third-party/saxes'), { recursive: true })
+  for (const path of ['docs/third-party/nodable-notice-verification.json', 'docs/third-party/saxes-notice-verification.json'])
+    write(path, readFileSync(join(root, path), 'utf8'))
+  write('docs/third-party/dependency-inventory.json', { source_commit: options.sourceCommit, scope: 'Synthetic first-time supplemental test', entries: [] })
+  write('THIRD_PARTY_NOTICES.md', '')
+
+  const expected = collectNotices(root, options)
+  const actual = collectNotices(dir, options)
+  const section = (text) => text.match(/<!-- BEGIN NOTICE: node_modules\/saxes -->[\s\S]*?<!-- END NOTICE: node_modules\/saxes -->/)[0]
+  assert.equal(section(actual.notices), section(expected.notices))
+  assert.deepEqual(JSON.parse(actual.inventory).entries[0], JSON.parse(expected.inventory).entries.find((entry) => entry.path === 'node_modules/saxes'))
+  assert.deepEqual(collectNotices(dir, options), actual)
 })
 
 test('a dependency without packaged or specifically verified supplemental text stops generation', (t) => {

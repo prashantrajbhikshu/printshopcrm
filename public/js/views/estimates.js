@@ -102,6 +102,8 @@ export async function estimateEditor(id) {
   // Decorations → subtypes → sizes, the sheet the shop maintains in Decorations & pricing. A
   // failure here must not block quoting, so the line picker simply does not appear.
   const decorations = await api.get('/api/decorations/picker').then((r) => r.decorations || []).catch(() => [])
+  const { garments: catalogProducts = [] } = await api.get('/api/products').catch(() => ({ garments: [] }))
+  const productById = new Map(catalogProducts.map((g) => [Number(g.id), g]))
   let est = isNew
     ? { contact_id: +params.get('contact') || 0, items: [blankItem()], notes: '' } // never preselect, avoids quoting the wrong customer
     : await api.get(`/api/estimates/${id}`)
@@ -212,7 +214,12 @@ export async function estimateEditor(id) {
    * calculator", "From a price matrix" and an unlabelled ▦. Offer the same engine by name, on the
    * line, and only while the rate is still empty — a rate somebody typed is never replaced.
    */
-  const needsPrice = (it) => !!it.sizes && lineQty(it) > 0 && !(Number(it.unit_price) > 0) && !it.decoration_pricing && !it.matrix
+  const needsPrice = (it) => !!it.sizes && lineQty(it) > 0 && !(Number(it.unit_price) > 0) && !it.decoration_pricing && !it.matrix && !it.product_id
+  const markManualProductPrice = (it) => {
+    if (!it?.product_id) return
+    it.price_source = 'manual'
+    delete it.apply_product_price; delete it.refresh_product_price
+  }
   const szSum = (it, i) => {
     const extra = lineUpcharge(it, up)
     return `${lineQty(it)} pcs${extra ? ` · <span style="color:var(--amber)">+${money(extra)} size upcharges</span>` : ''}${needsPrice(it) ? ` · <button type="button" class="btn secondary sm" data-autoprice="${i}">Price this line</button>` : ''}`
@@ -243,6 +250,36 @@ export async function estimateEditor(id) {
     } catch (e) { toast(e.message, true); btn.disabled = false; btn.textContent = 'Price this line' }
   }
 
+  const productName = (g) => [g?.brand, g?.style, g?.name].filter(Boolean).join(' ')
+  const productImage = (it) => {
+    const file = it?.product_snapshot?.mockup_picture || it?.mockup_picture
+    return file ? `/uploads/${encodeURIComponent(file)}` : ''
+  }
+  const productPanel = (it, i) => {
+    if (!it.sizes) return ''
+    const selected = productById.get(Number(it.product_id)) || (it.product_snapshot ? { ...it.product_snapshot, stock: null } : null)
+    const image = productImage(it)
+    const qty = lineQty(it)
+    const onHand = selected?.stock == null ? null : Number(selected.stock) || 0
+    return `<div class="product-line-panel" data-product-panel="${i}" style="border-top:1px solid var(--line);padding:9px 0 4px;margin-top:7px">
+      <div class="row" style="gap:7px;align-items:end;flex-wrap:wrap">
+        <label style="flex:1;min-width:220px"><span class="dim" style="font-size:11px">Catalog product / blank</span>
+          <select class="input" data-product="${i}" aria-label="Catalog product, line ${i + 1}"><option value="">Choose a product…</option>${catalogProducts.map((g) => `<option value="${g.id}" ${Number(it.product_id) === Number(g.id) ? 'selected' : ''}>${esc(productName(g))}${g.selling_price == null ? ' — selling price not set' : ` — ${money(g.selling_price)}`}</option>`).join('')}</select>
+        </label>
+        ${it.product_id ? `<button type="button" class="btn ghost sm" data-product-apply="${i}" title="Apply the saved catalog selling price to the product component">Use catalog price</button>` : ''}
+      </div>
+      ${it.product_id ? `<div class="row" style="gap:9px;align-items:center;margin-top:7px;flex-wrap:wrap">
+        ${image ? `<img src="${esc(image)}" alt="Saved product mockup" style="width:52px;height:52px;object-fit:contain;background:var(--bg);border:1px solid var(--line);border-radius:6px">` : ''}
+        <span class="dim" style="font-size:12px">Saved: <strong>${esc(it.product_snapshot?.name || it.product_name || selected?.name || '')}</strong>${it.product_price != null ? ` · product ${money(it.product_price)}/pc` : ' · selling price not set'}${onHand != null ? ` · current on hand ${onHand}${qty > onHand ? ' (short)' : ''}` : ''}</span>
+      </div>` : ''}
+      ${it.product_id && !it.decoration_pricing ? `<div class="grid2" style="margin-top:8px">
+        <label class="dim" style="font-size:12px">Decoration / printing per piece<input class="input" data-decoration-price="${i}" type="number" min="0" step="0.01" value="${esc(it.decoration_price ?? 0)}" aria-label="Decoration price per piece, line ${i + 1}"></label>
+        <label class="dim" style="font-size:12px">Flat decoration / setup charge<input class="input" data-decoration-flat="${i}" type="number" min="0" step="0.01" value="${esc(it.decoration_flat ?? 0)}" aria-label="Flat decoration charge, line ${i + 1}"></label>
+      </div><p class="dim" style="font-size:11.5px;margin:5px 0 0">Rate above is the product component. These decoration charges are added separately; use a fee line for other one-time charges.</p>` : ''}
+      ${it.product_price_missing ? '<p role="status" style="color:var(--amber);font-size:12px">This product has no selling price. Enter a manual product rate or set one in Products.</p>' : ''}
+    </div>`
+  }
+
   const rowHtml = (it, i) => {
     const gridded = !!it.sizes
     const extra = lineUpcharge(it, up)
@@ -270,7 +307,7 @@ export async function estimateEditor(id) {
       <div class="sz-sum">${szSum(it, i)}</div>
       <div class="stock-line" data-stockline hidden></div>
     </div>
-    ${locationPanel(it,i)}` : ''}`
+    ${productPanel(it,i)}${locationPanel(it,i)}` : ''}`
   }
 
   const totals = () => {
@@ -478,7 +515,7 @@ export async function estimateEditor(id) {
       draw()
       return toast('Those prices were edited after the raise, so they were left as they are.', true)
     }
-    for (const c of plan.changes) items[c.index].unit_price = c.from
+    for (const c of plan.changes) { items[c.index].unit_price = c.from; markManualProductPrice(items[c.index]) }
     markEditorDirty(); draw()
     toast('Prices put back')
   }
@@ -487,7 +524,7 @@ export async function estimateEditor(id) {
     if (!s || !(s.walk > 0)) return
     const plan = raiseToSubtotal(items, s.walk, up)
     if (!plan) return toast('Add a unit price to a garment line first, then Apply can scale it.', true)
-    for (const c of plan.changes) items[c.index].unit_price = c.to
+    for (const c of plan.changes) { items[c.index].unit_price = c.to; markManualProductPrice(items[c.index]) }
     lastRaise = plan
     markEditorDirty(); draw()
     const lines = plan.changes.length === 1 ? 'the garment price' : `${plan.changes.length} garment prices`
@@ -569,11 +606,70 @@ export async function estimateEditor(id) {
     const f = t.dataset.f
     if(f==='detail' && items[i].decoration_pricing) items[i].decoration_pricing.notes=t.value
     else items[i][f] = f === 'qty' || f === 'unit_price' ? +t.value : t.value
+    if (f === 'unit_price') markManualProductPrice(items[i])
     refreshLocation(i)
     t.closest('.ir').querySelector('.amt').textContent = displayLineAmount(items[i], up)
     if (f === 'unit_price' && items[i].sizes) { const sum = $(`.sizegrid[data-sg="${i}"] .sz-sum`); if (sum) sum.innerHTML = szSum(items[i], i) }
     if ((f === 'description' || f === 'detail') && items[i].sizes) refreshStockSoon(i)
     totals()
+  }, 'input')
+
+  on($('#rows'), '[data-product]', (_e, t) => {
+    const i = +t.dataset.product, it = items[i], g = productById.get(Number(t.value))
+    if (!g) {
+      for (const key of ['product_id','product_line_key','product_snapshot','product_sku','product_name','product_cost','product_price','product_vendor_id','product_vendor_name','product_vendor_sku','product_images','mockup_picture','price_source','product_price_missing','apply_product_price','refresh_product_price']) delete it[key]
+      if (it.decoration_pricing && !it.decoration_pricing.locations?.length) {
+        it.unit_price = Number(it.decoration_pricing.garment_price) || 0
+        delete it.decoration_pricing
+      }
+      markEditorDirty(); draw(); return
+    }
+    const hadProduct = !!it.product_id
+    delete it.apply_product_price; delete it.refresh_product_price
+    const customerSupplied = it.decoration_pricing?.customer_supplied === true
+    const manual = customerSupplied || it.price_source === 'manual' || (!hadProduct && ((!it.decoration_pricing && Number(it.unit_price) > 0) || (it.decoration_pricing && Number(it.decoration_pricing.garment_price) > 0)))
+    it.product_id = g.id
+    const images = (g.images || []).map((m) => ({ filename: m.filename, original_name: m.original_name, url: m.url || `/uploads/${encodeURIComponent(m.filename)}` }))
+    it.product_snapshot = { id: g.id, sku: g.sku, brand: g.brand || '', style: g.style || '', name: g.name, cost: g.cost, fallback_cost: g.fallback_cost ?? g.cost, cost_source: g.cost_source || 'fallback', preferred_vendor_id: g.preferred_vendor?.id ?? null, preferred_vendor_name: g.preferred_vendor?.vendor_name || null, preferred_vendor_sku: g.preferred_vendor?.vendor_sku || null, selling_price: g.selling_price, mockup_picture: g.mockup_picture, mockup_picture_name: g.mockup_picture_name, product_images: images }
+    it.product_sku = g.sku; it.product_name = g.name; it.product_cost = g.cost; it.product_price = g.selling_price; it.mockup_picture = g.mockup_picture
+    it.product_vendor_id = g.preferred_vendor?.id ?? null; it.product_vendor_name = g.preferred_vendor?.vendor_name || null; it.product_vendor_sku = g.preferred_vendor?.vendor_sku || null; it.product_images = images
+    it.price_source = manual ? 'manual' : 'product'
+    it.product_price_missing = g.selling_price == null && !manual
+    if (!String(it.description || '').trim()) it.description = productName(g)
+    if (it.decoration_pricing) {
+      if (customerSupplied) it.decoration_pricing.garment_price = 0
+      else if (!manual || !(Number(it.decoration_pricing.garment_price) > 0)) it.decoration_pricing.garment_price = g.selling_price ?? 0
+      it.decoration_pricing.garment_only = !it.decoration_pricing.locations?.length
+      try { Object.assign(it, normalizeLocationItem(it)) } catch {}
+    } else {
+      if (!manual) it.unit_price = g.selling_price ?? 0
+      it.decoration_price = Number(it.decoration_price) || 0
+      it.decoration_flat = Number(it.decoration_flat) || 0
+    }
+    markEditorDirty(); draw()
+    toast(manual ? `Product saved; your manual rate was kept. Catalog product price is ${g.selling_price == null ? 'not set' : money(g.selling_price)}.` : g.selling_price == null ? 'Product selected. Set its selling price in Products or enter a manual rate.' : `Product price ${money(g.selling_price)} applied; decoration remains separate.`)
+  }, 'change')
+  on($('#rows'), '[data-product-apply]', (_e, t) => {
+    const i = +t.dataset.productApply, it = items[i], g = productById.get(Number(it.product_id))
+    if (!g) return toast('The saved product snapshot is retained, but that catalog row is no longer available for a new price.', true)
+    if (it.decoration_pricing?.customer_supplied) return toast('Customer-supplied garments keep a zero garment charge. Change that choice before applying a catalog price.', true)
+    if (g.selling_price == null) return toast('Set this product’s selling price in Products first, or enter a manual rate.', true)
+    it.apply_product_price = true; it.price_source = 'product'
+    it.product_snapshot = { ...it.product_snapshot, selling_price: g.selling_price }
+    it.product_price = g.selling_price
+    if (it.decoration_pricing) it.decoration_pricing.garment_price = g.selling_price ?? 0
+    else it.unit_price = g.selling_price ?? 0
+    markEditorDirty(); draw()
+  })
+  on($('#rows'), '[data-decoration-price]', (_e, t) => {
+    const i = +t.dataset.decorationPrice; items[i].decoration_price = Math.max(0, Number(t.value) || 0)
+    const row = $(`.ir[data-i="${i}"]`); if (row) row.querySelector('.amt').textContent = displayLineAmount(items[i], up)
+    markEditorDirty(); totals()
+  }, 'input')
+  on($('#rows'), '[data-decoration-flat]', (_e, t) => {
+    const i = +t.dataset.decorationFlat; items[i].decoration_flat = Math.max(0, Number(t.value) || 0)
+    const row = $(`.ir[data-i="${i}"]`); if (row) row.querySelector('.amt').textContent = displayLineAmount(items[i], up)
+    markEditorDirty(); totals()
   }, 'input')
   on($('#rows'), '[data-stock-refresh]', (e, t) => { e.preventDefault(); const sg = t.closest('.sizegrid'); if (sg) refreshStock(+sg.dataset.sg, { refresh: true }) })
 
@@ -618,12 +714,12 @@ export async function estimateEditor(id) {
     if(!qty) return toast('Enter the garment quantities first.',true)
     modal({title:current?'Edit decoration location':'Add decoration location',body:`
       <div class="field"><label for="location-name">Location</label><input class="input" id="location-name" maxlength="120" value="${esc(current?.location||'')}" placeholder="Left sleeve, front, back…"></div>
-      ${!target.decoration_pricing?`<div class="field"><label for="location-garment">Garment-only selling price / piece</label><input class="input" id="location-garment" type="number" min="0" step="0.01" placeholder="Required — 0 for customer-supplied garments"><p class="dim">Enter only the garment charge. This replaces the current ${money(target.unit_price)} all-in rate; each decoration is added separately. Use decoration-only matrices.</p><label><input type="checkbox" id="location-supplied"> Customer supplied (no garment or size charges)</label></div>`:''}
+        ${!target.decoration_pricing?`<div class="field"><label for="location-garment">Garment-only selling price / piece</label><input class="input" id="location-garment" type="number" min="0" step="0.01" value="${esc(target.product_snapshot?.selling_price ?? target.unit_price ?? '')}" placeholder="Required — 0 for customer-supplied garments"><p class="dim">Enter only the garment charge${target.product_id ? ` (saved product: ${money(target.product_snapshot?.selling_price ?? target.unit_price)})` : ''}. Each decoration is added separately. Use decoration-only matrices.</p><label><input type="checkbox" id="location-supplied"> Customer supplied (no garment or size charges)</label></div>`:''}
       <p class="dim">Next, choose any method's matrix and its stitch count, colors, size or other column. This location applies to all ${qty} pieces on the line. Split garments into separate lines when their decorations differ.</p>`,
       footer:'<button class="btn ghost" data-close>Cancel</button><button class="btn" id="location-next">Choose matrix</button>',
       onMount:bg=>{
         const supplied=$('#location-supplied',bg)
-        if(supplied) supplied.onchange=()=>{const f=$('#location-garment',bg);f.disabled=supplied.checked;f.value=supplied.checked?'0':''}
+        if(supplied) supplied.onchange=()=>{const f=$('#location-garment',bg);f.disabled=supplied.checked;f.value=supplied.checked?'0':'';markManualProductPrice(target)}
         $('#location-next',bg).onclick=()=>{
         const location=$('#location-name',bg).value.trim()
         const baseField=$('#location-garment',bg),base=baseField?Number(baseField.value):target.decoration_pricing.garment_price
@@ -653,10 +749,12 @@ export async function estimateEditor(id) {
   })
   on($('#rows'),'[data-customer-supplied]',(_e,t)=>{
     const i=+t.dataset.customerSupplied,p=items[i].decoration_pricing;p.customer_supplied=t.checked;if(t.checked)p.garment_price=0
+    markManualProductPrice(items[i])
     refreshLocation(i);markEditorDirty();draw()
   },'change')
   on($('#rows'),'[data-garment-price]',(_e,t)=>{
     const i=+t.dataset.garmentPrice;items[i].decoration_pricing.garment_price=t.value===''?NaN:Number(t.value)
+    markManualProductPrice(items[i])
     refreshLocation(i);$(`.ir[data-i="${i}"] .amt`).textContent=displayLineAmount(items[i],up);totals()
   },'input')
 
@@ -676,6 +774,7 @@ export async function estimateEditor(id) {
       onPick: (pick) => {
         if (target) {
           target.unit_price = pick.price
+          markManualProductPrice(target)
           if (!target.description.trim()) target.description = pick.description
           target.detail = pick.detail
           target.matrix = pick.matrix

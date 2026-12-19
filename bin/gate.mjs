@@ -15148,7 +15148,7 @@ section('the estimate editor costs a calculator line the way the calculator did'
     assert.ok(!/sizes/.test(disc[0]), 'sanity: and it carries no size grid, which is what marks a real production line')
   })
 
-  await t('…because the guard costs only lines with a size grid, as lib/roi.mjs does', () => {
+  await t('…because the guard costs decorated flat lines, and ROI also recognizes catalog snapshots', () => {
     const src = readFileSync(join(ROOT, 'public/js/views/estimates.js'), 'utf8')
     const i = src.indexOf('const marginGuard =')
     assert.ok(i > 0, 'marginGuard moved — re-point this rule')
@@ -15161,8 +15161,9 @@ section('the estimate editor costs a calculator line the way the calculator did'
     const roi = readFileSync(join(ROOT, 'lib/roi.mjs'), 'utf8')
     // 1.39: a decorated line with a plain piece count is production too (it used to cost $0), but a
     // line with neither a grid nor a decoration — the Discount line this rule exists for — is not.
-    assert.match(roi, /if \(it\.sizes \|\| flatProduction\)/, 'lib/roi.mjs no longer discriminates on the size grid — the two costing screens have diverged')
-    assert.match(roi, /const flatProduction = !it\.sizes && qty > 0 && !!\(it\.decoration \|\| it\.matrix\?\.name\)/, 'a grid-less line must carry a decoration before lib/roi.mjs costs it')
+    assert.match(roi, /if \(it\.sizes \|\| flatProduction \|\| \(\(it\.product_id \|\| it\.product_snapshot\) && qty > 0\)\)/,
+      'lib/roi.mjs must keep the editor’s decorated-flat rule and its catalog-snapshot production evidence')
+    assert.match(roi, /const flatProduction = !it\.sizes && qty > 0 && !!\(it\.decoration \|\| it\.matrix\?\.name\)/, 'a grid-less non-catalog line must carry a decoration before lib/roi.mjs costs it')
   })
 
   await t('the guard reads the field, and cannot quietly stop reading it', () => {

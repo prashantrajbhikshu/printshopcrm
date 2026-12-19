@@ -255,13 +255,29 @@ test('catalog input is validated before it is stored', () => {
   child(`
     const { garmentInput } = await lib('stock-routes.mjs')
     assert.deepEqual(garmentInput({ brand: ' Carhartt ', style: 'K87', name: '', cost: '14.257', type: 'TEE' }).value, { brand: 'Carhartt', style: 'K87', name: 'Carhartt K87', cost: 14.26, type: 'tee' })
-    assert.equal(garmentInput({ style: 'K87', cost: 1 }).code, 'garment_brand_required')
-    assert.equal(garmentInput({ brand: 'C', cost: 1 }).code, 'garment_style_required')
+    assert.equal(garmentInput({ style: 'K87', cost: 1 }).value.brand, '', 'brand is optional')
+    assert.equal(garmentInput({ brand: 'C', cost: 1 }).value.style, '', 'style is optional')
+    assert.equal(garmentInput({ cost: 1 }).code, 'garment_name_required', 'a wholly unnamed product still needs an identity')
     for (const cost of [-1, 10001, 'abc', null, NaN, {}]) assert.equal(garmentInput({ brand: 'C', style: 'K', cost }).code, 'garment_cost_invalid', String(cost))
-    assert.equal(garmentInput({ brand: 'C', style: 'K', cost: 1, type: 'spaceship' }).value.type, 'other')
+    assert.equal(garmentInput({ brand: 'C', style: 'K', cost: 1, type: 'spaceship' }).value.type, 'spaceship', 'type is free text')
     assert.equal(garmentInput({ brand: 'C', style: 'K', cost: 1, sku: '<x>' }).code, 'garment_sku_invalid')
     assert.deepEqual(garmentInput({ cost: 4 }, { partial: true }).value, { cost: 4 }, 'an edit may change one field')
     assert.equal(garmentInput({ brand: 'Line\\nBreak', style: 'K', cost: 1 }).value.brand, 'Line Break')
+  `)
+})
+
+test('preferred vendor costs resolve for unstyled products without blank-field matches', () => {
+  child(`
+    const s = await lib('suppliers.mjs'); const db = await lib('db.mjs'); const { loadRoiContext } = await lib('roi.mjs')
+    const id = Number(db.run("INSERT INTO garments (sku,brand,style,name,cost,type,supplier,updated_at) VALUES ('SHOP-CUSTOM-BLANK','','','Custom blank',9,'work wear','shop',datetime('now'))").lastInsertRowid)
+    db.run("INSERT INTO product_vendors (garment_id,vendor_name,vendor_sku,cost_price,is_preferred,created_at,updated_at) VALUES (?,'Vendor B','B-1',6.25,1,datetime('now'),datetime('now'))", id)
+    assert.equal(s.costFor('Custom blank').cost, 6.25)
+    assert.equal(s.costFor('Custom blank').name, 'Custom blank')
+    assert.equal(s.costFor('Custom blanks'), null, 'a name does not match inside a longer word')
+    const rows = loadRoiContext().garmentRows
+    assert.equal(rows.find((g) => g.id === id).cost, 6.25)
+    assert.equal(s.costFor('Custom blank', rows).cost, 6.25, 'the bulk ROI snapshot retains preferred cost')
+    assert.equal(s.costFor('Custom blank', [{ id: 999, brand: '', style: '', name: 'Custom blank', cost: 9, type: 'work wear' }]).cost, 9, 'plain preloaded rows remain self-contained')
   `)
 })
 

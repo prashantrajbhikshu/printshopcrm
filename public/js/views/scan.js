@@ -1,4 +1,4 @@
-import { api, $, esc, icon, setPage, on, toast, onOnce, fmtDate, relTime, announce } from '../core.js'
+import { api, $, esc, icon, setPage, on, toast, stockResultNotice, onOnce, fmtDate, relTime, announce } from '../core.js'
 
 /**
  * Floor Mode — scan a work ticket's barcode with the phone camera, see the job, tap once to
@@ -119,6 +119,8 @@ export async function scanView() {
       const d = await api.post('/api/scan', { job_id: jobId, to_stage: stage })
       if (navigator.vibrate) navigator.vibrate([40, 40, 40])
       renderJob(d, `Moved to ${d.stage_label}`)
+      const notice = stockResultNotice(d)
+      if (notice.isError) toast(notice.text, true)
     } catch (err) { toast(err.message, true); btn.disabled = false }
   })
 }

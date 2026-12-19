@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -69,6 +69,40 @@ test('invoice estimate number, honest payment-link delivery, preferred departmen
       const r = await call(path); assert.equal(r.status, 200, path)
       assert.equal(r.headers.get('cache-control'), 'no-cache', `${path} must keep revalidating`)
     }
+
+    // A cached immutable parent must not pin an old child URL. Capture the initial graph, then
+    // edit both a direct view and a shared dependency in this disposable demo install.
+    const initialApp = await (await call(`/js/app.js?v=${stamp}`)).text()
+    const importedStamp = (body, expression) => expression.exec(body)?.[1]
+    const productsExpression = /\.\/views\/products\.js\?v=([^"']+)/
+    const estimatesExpression = /\.\/views\/estimates\.js\?v=([^"']+)/
+    const pricingExpression = /\.\.\/shared\/pricing\.js\?v=([^"']+)/
+    const initialProductsStamp = importedStamp(initialApp, productsExpression)
+    const initialEstimatesStamp = importedStamp(initialApp, estimatesExpression)
+    assert.ok(initialProductsStamp && initialEstimatesStamp, 'the app names its view module stamps')
+    const initialEstimates = await (await call(`/js/views/estimates.js?v=${initialEstimatesStamp}`)).text()
+    const initialPricingStamp = importedStamp(initialEstimates, pricingExpression)
+    assert.ok(initialPricingStamp, 'the estimate view names its shared pricing stamp')
+
+    const productsFile = join(dest, 'public/js/views/products.js')
+    writeFileSync(productsFile, readFileSync(productsFile, 'utf8') + '\n// disposable cache-graph fixture\n')
+    await new Promise((resolve) => setTimeout(resolve, 2200))
+    const changedShell = await (await call('/')).text()
+    const changedStamp = /\/css\/app\.css\?v=([^"']+)/.exec(changedShell)?.[1]
+    const changedApp = await (await call(`/js/app.js?v=${changedStamp}`)).text()
+    assert.ok(changedStamp && changedStamp !== stamp, 'a view edit changes the shell asset version')
+    assert.notEqual(importedStamp(changedApp, productsExpression), initialProductsStamp, 'the app picks up the edited view')
+
+    const pricingFile = join(dest, 'public/js/shared/pricing.js')
+    writeFileSync(pricingFile, readFileSync(pricingFile, 'utf8') + '\n// disposable dependency-cache fixture\n')
+    await new Promise((resolve) => setTimeout(resolve, 2200))
+    const dependencyShell = await (await call('/')).text()
+    const dependencyStamp = /\/css\/app\.css\?v=([^"']+)/.exec(dependencyShell)?.[1]
+    const dependencyApp = await (await call(`/js/app.js?v=${dependencyStamp}`)).text()
+    const changedEstimatesStamp = importedStamp(dependencyApp, estimatesExpression)
+    assert.notEqual(changedEstimatesStamp, initialEstimatesStamp, 'a shared edit invalidates its parent view')
+    const changedEstimates = await (await call(`/js/views/estimates.js?v=${changedEstimatesStamp}`)).text()
+    assert.notEqual(importedStamp(changedEstimates, pricingExpression), initialPricingStamp, 'the parent picks up the edited dependency')
   } finally {
     await server.close()
     rmSync(temp, { recursive: true, force: true })

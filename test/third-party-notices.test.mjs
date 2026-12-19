@@ -81,6 +81,33 @@ test('the missing npm notice is shipped unchanged from its pinned upstream licen
   assert.deepEqual(entry.supplemental_license_files, [supplementPath])
 })
 
+test('the saxes supplemental license and its exact-version evidence remain pinned', () => {
+  const source = json('docs/third-party/saxes-notice-verification.json')
+  const bytes = read(source.license_file)
+  assert.equal(sha256(bytes), source.license_sha256)
+  assert.equal(gitBlob(bytes), source.upstream_license_git_blob_sha)
+  assert.equal(source.upstream_commit, '211fa0ebec9b628affc09219199639887174bfc3')
+  assert.equal(source.upstream_license, `https://github.com/lddubeau/saxes/blob/${source.upstream_commit}/LICENSE`)
+  assert.equal(source.version, '6.0.0')
+  assert.equal(source.all_installed_files_match_single_snapshot, false)
+  assert.equal(source.all_installed_files_traced, false, 'generated publish artifacts are not overclaimed as source matches')
+  const entry = inventory().entries.find((item) => item.name === 'saxes')
+  assert.equal(entry.version, '6.0.0')
+  assert.equal(entry.integrity, source.integrity)
+  assert.deepEqual(entry.license_files, [])
+  assert.deepEqual(entry.supplemental_license_files, [source.license_file])
+  assert.equal(entry.notice_evidence, 'docs/third-party/saxes-notice-verification.json')
+  const base = 'node_modules/saxes'
+  const listFiles = (prefix = '') => readdirSync(new URL(`../${base}/${prefix}`, import.meta.url), { withFileTypes: true })
+    .flatMap((file) => file.isDirectory() ? listFiles(`${prefix}${file.name}/`) : [`${prefix}${file.name}`])
+  assert.deepEqual(listFiles().sort(), source.checked_files.map((file) => file.path).sort())
+  for (const file of source.checked_files) {
+    const actual = gitBlob(read(`${base}/${file.path}`))
+    assert.equal(actual, file.installed_git_blob_sha, file.path)
+    if (file.matches) assert.equal(actual, file.upstream_git_blob_sha, file.path)
+  }
+})
+
 test('all shipped nodable package files retain their recorded upstream source matches', () => {
   const source = provenance()
   const base = 'node_modules/@nodable/entities'

@@ -987,6 +987,9 @@ kbd { background: var(--panel-2); border: 1px solid var(--line-2); border-bottom
 
 .toast { position: fixed; bottom: 22px; right: 22px; background: var(--panel-2); border: 1px solid var(--line-2); border-left: 3px solid var(--accent); border-radius: var(--r-md); padding: var(--sp-5) var(--sp-6); font-size: var(--fs-sm); box-shadow: var(--shadow); z-index: 200; animation: slide .2s; max-width: 380px; }
 .toast.undo { display: flex; align-items: center; gap: var(--sp-5); padding-bottom: var(--sp-6); }
+.toast.undo.has-note { flex-wrap: wrap; }
+.toast-note { flex: 1 0 100%; }
+.toast-note.err { color: var(--red); }
 .toast-undo { background: none; border: 1px solid var(--line-2); color: var(--accent); font-weight: 650; font-size: var(--fs-xs); padding: var(--sp-2) var(--sp-5); border-radius: var(--r-sm); cursor: pointer; white-space: nowrap; }
 .toast-undo:hover { background: var(--accent-glow); border-color: var(--accent); }
 .toast-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; border-radius: 0 0 var(--r-md) var(--r-md); overflow: hidden; }
@@ -2152,6 +2155,63 @@ th[aria-sort] .th-sort-dir { opacity: 1; }
 .cac-row:hover, .cac-row.on, .cac-row:focus-visible { background: var(--panel-2); color: var(--txt); }
 .cac-new { color: var(--accent); font-weight: 600; border-top: 1px solid var(--line-2); }
 .cac-new:hover, .cac-new:focus-visible { background: var(--accent-glow); }
+
+/* ---------- Products: catalog cards and dialogs on narrow screens ---------- */
+.products-page,
+.products-page .card,
+.products-page .card-b,
+.products-page .brandblock,
+.products-page .tbl-wrap,
+.product-form,
+.product-form .grid2,
+.product-form .field,
+.product-form .row,
+.product-form .gf-vendor-row,
+.product-form .gf-gallery-item,
+.product-modal .modal-b { min-width: 0; max-width: 100%; }
+.product-identity-row { display: flex; align-items: flex-start; gap: var(--sp-5); min-width: 0; }
+.product-identity-copy { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.product-thumb { flex: 0 0 44px; min-height: 44px; }
+.products-table .product-actions { width: 64px; }
+.product-lookup-controls .input,
+.product-form .input { min-width: 0; max-width: 100%; }
+.product-form input[type="file"] { width: 100%; }
+.product-modal .modal-h h3 { min-width: 0; overflow-wrap: anywhere; }
+
+@media (max-width: 720px) {
+  /* The generic <=900px table rule leaves tbody at min-width:440px. Stacked cards must clear
+     that floor or the card itself still scrolls sideways after its rows become blocks. */
+  .products-page table.tbl.stack,
+  .product-modal table.tbl.stack,
+  .products-page table.tbl.stack tbody,
+  .product-modal table.tbl.stack tbody {
+    display: block; width: 100%; min-width: 0; max-width: 100%; overflow: visible;
+  }
+  .products-page .tbl-wrap,
+  .product-modal .tbl-wrap { overflow-x: visible; }
+  .products-page table.tbl.stack .product-identity,
+  .products-page table.tbl.stack .product-source { width: 100%; }
+  .products-page table.tbl.stack .product-actions { width: 48%; }
+}
+
+@media (max-width: 600px) {
+  .products-page .card-h { flex-wrap: wrap; gap: var(--sp-3); }
+  .products-page .card-h h3 { flex: 1 1 160px; min-width: 0; overflow-wrap: anywhere; }
+  .products-page .card-h .spacer { display: none; }
+  .products-page .card-h .pill { margin-left: auto; }
+  .products-page .card-h #g-add { flex: 1 0 100%; width: 100%; margin-left: 0; }
+  .product-modal .modal-h { align-items: flex-start; flex-wrap: wrap; }
+  .product-modal .modal-h h3 { flex: 1 1 200px; }
+  .product-modal .modal-f > .btn { flex: 1 1 100px; }
+  .product-modal .modal-f > .spacer { display: none; }
+  .product-form .gf-vendor-row .field { min-width: 0 !important; }
+}
+
+@media (max-width: 480px) {
+  .product-lookup-controls { flex-direction: column; align-items: stretch; }
+  .product-lookup-controls .input,
+  .product-lookup-controls .btn { width: 100%; flex: none; }
+}
 
 /* ============ Job history: one row that survives every width ============
    Eight columns, two of them free text a shop can make arbitrarily long ("Bella+Canvas 8800 —

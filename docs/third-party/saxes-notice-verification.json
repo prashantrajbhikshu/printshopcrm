@@ -1,0 +1,53 @@
+{
+  "package_path": "node_modules/saxes",
+  "installed_package": "saxes 6.0.0",
+  "version": "6.0.0",
+  "integrity": "sha512-xAg7SOnEhrm5zI3puOOKyy1OMcMlIJZYNJY7xLBwSze0UjhPLnWfj2GF2EpT0jmzaJKIWKHLsaSSajf35bcYnA==",
+  "upstream_commit": "211fa0ebec9b628affc09219199639887174bfc3",
+  "upstream_license": "https://github.com/lddubeau/saxes/blob/211fa0ebec9b628affc09219199639887174bfc3/LICENSE",
+  "checked_files": [
+    {
+      "path": "README.md",
+      "installed_git_blob_sha": "f863763153a84a72372c72e06a0fa88232b98622",
+      "upstream_git_blob_sha": "f863763153a84a72372c72e06a0fa88232b98622",
+      "matches": true,
+      "matching_source_commit": "211fa0ebec9b628affc09219199639887174bfc3"
+    },
+    {
+      "path": "package.json",
+      "installed_git_blob_sha": "898072fe76f038e2cd7d83cd9dccd5294e943213",
+      "upstream_git_blob_sha": "380c2241d0a73950f6ad1a60699c724a5f458518",
+      "matches": false,
+      "matching_source_commit": "211fa0ebec9b628affc09219199639887174bfc3",
+      "difference": "The publish transform removes only the source package's private: true line; the remaining package metadata is unchanged."
+    },
+    {
+      "path": "saxes.d.ts",
+      "installed_git_blob_sha": "6ae89bcbd56c655edd0830c4f4aba780e1728de7",
+      "upstream_git_blob_sha": null,
+      "matches": false,
+      "difference": "Generated publish artifact; it is not present in the source tag and is not claimed to be byte-identical to a tagged file."
+    },
+    {
+      "path": "saxes.js",
+      "installed_git_blob_sha": "67ffc7cea136305276ee1fd01b5fc4fc2265c534",
+      "upstream_git_blob_sha": null,
+      "matches": false,
+      "difference": "Generated publish artifact; it is not present in the source tag and is not claimed to be byte-identical to a tagged file."
+    },
+    {
+      "path": "saxes.js.map",
+      "installed_git_blob_sha": "5dde0de498355dda0254ff163110c2c8f94991c5",
+      "upstream_git_blob_sha": null,
+      "matches": false,
+      "difference": "Generated publish artifact; it is not present in the source tag and is not claimed to be byte-identical to a tagged file."
+    }
+  ],
+  "finding": "The npm archive omits LICENSE. The unchanged license is supplied from the exact v6.0.0 tag. README.md is byte-identical to that tag. package.json differs only by the documented publish removal of private: true. The JavaScript, declaration and source-map files are generated publish artifacts absent from the tag; no byte-identical source-match claim is made for them. This is notice provenance, not ownership or legal clearance.",
+  "all_installed_files_match_single_snapshot": false,
+  "all_installed_files_traced": false,
+  "verified_at": "2026-12-19",
+  "license_file": "third-party/saxes/LICENSE",
+  "license_sha256": "0fac2374380621b22e6b50451057721a9c52935b02d16d106a9f04897f061d0e",
+  "upstream_license_git_blob_sha": "187f3ba399862022f4e670b2a3a1dbc6d7e6a800"
+}
