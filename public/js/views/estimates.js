@@ -258,13 +258,14 @@ export async function estimateEditor(id) {
   const productPanel = (it, i) => {
     if (!it.sizes) return ''
     const selected = productById.get(Number(it.product_id)) || (it.product_snapshot ? { ...it.product_snapshot, stock: null } : null)
+    const savedOnly = !!it.product_id && !productById.has(Number(it.product_id))
     const image = productImage(it)
     const qty = lineQty(it)
     const onHand = selected?.stock == null ? null : Number(selected.stock) || 0
     return `<div class="product-line-panel" data-product-panel="${i}" style="border-top:1px solid var(--line);padding:9px 0 4px;margin-top:7px">
       <div class="row" style="gap:7px;align-items:end;flex-wrap:wrap">
         <label style="flex:1;min-width:220px"><span class="dim" style="font-size:11px">Catalog product / blank</span>
-          <select class="input" data-product="${i}" aria-label="Catalog product, line ${i + 1}"><option value="">Choose a product…</option>${catalogProducts.map((g) => `<option value="${g.id}" ${Number(it.product_id) === Number(g.id) ? 'selected' : ''}>${esc(productName(g))}${g.selling_price == null ? ' — selling price not set' : ` — ${money(g.selling_price)}`}</option>`).join('')}</select>
+          <select class="input" data-product="${i}" aria-label="Catalog product, line ${i + 1}"><option value="">Choose a product…</option>${savedOnly ? `<option value="${esc(it.product_id)}" selected>${esc(it.product_snapshot?.name || it.product_name || selected?.name || 'Saved catalog product')} — saved snapshot</option>` : ''}${catalogProducts.map((g) => `<option value="${g.id}" ${Number(it.product_id) === Number(g.id) ? 'selected' : ''}>${esc(productName(g))}${g.selling_price == null ? ' — selling price not set' : ` — ${money(g.selling_price)}`}</option>`).join('')}</select>
         </label>
         ${it.product_id ? `<button type="button" class="btn ghost sm" data-product-apply="${i}" title="Apply the saved catalog selling price to the product component">Use catalog price</button>` : ''}
       </div>

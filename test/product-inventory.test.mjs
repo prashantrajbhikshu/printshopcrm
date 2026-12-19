@@ -129,3 +129,14 @@ test('stock reconciliation is per-size, idempotent, reversible and atomic', () =
   assert.equal(db.get('SELECT stock FROM garments WHERE id=?', atomicProduct.id).stock, 8, 'a later failure rolls back earlier deductions')
   assert.equal(db.get('SELECT COUNT(*) AS n FROM job_stock_allocations WHERE job_id=?', atomicJob).n, 0)
 })
+
+test('stock writes reject fractions and history limits are safe SQLite integers', () => {
+  const g = product({ stock: 10 })
+  assert.throws(() => inventory.changeProductStock(g.id, 1.5), /whole number/)
+  assert.equal(db.get('SELECT stock FROM garments WHERE id=?', g.id).stock, 10, 'a rejected fraction writes nothing')
+  inventory.changeProductStock(g.id, 2)
+  inventory.changeProductStock(g.id, 3)
+  assert.equal(inventory.stockMovementsForProduct(g.id, 0.9).length, 1)
+  assert.equal(inventory.stockMovementsForProduct(g.id, 1.9).length, 1)
+  assert.equal(inventory.stockMovementsForProduct(g.id, '2.9').length, 2)
+})

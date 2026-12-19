@@ -4889,7 +4889,7 @@ app.post('/api/jobs', wrap((req, res) => {
   const stage = STAGE_KEYS.includes(b.stage) ? b.stage : 'new'
   const num = nextJobNumber()
   const grid = gridFromQuantities(str(b.quantities))
-  let initialLines = [], initialFlatQty = null
+  let initialLines = [], initialFlatQty = null, initialFirstDecorationQty = null
   try {
     let candidate = []
     if (b.line_sizes !== undefined) candidate = productJobLinesInput(b.line_sizes)
@@ -4898,10 +4898,17 @@ app.post('/api/jobs', wrap((req, res) => {
       candidate = productJobLinesInput([{ description: str(b.garment), garment: str(b.garment), sizes, qty: b.qty ?? b.quantity ?? decorationRunPieces(b), product_id: b.product_id, product_snapshot: b.product_snapshot, unit_price: b.unit_price, price_source: b.price_source, decoration_price: b.decoration_price, decoration_flat: b.decoration_flat }])
     }
     if (candidate.length === 1 && catalogFlatLine(candidate[0])) {
+      const inputLineQty = lineQty(candidate[0])
       const hasDecorationInput = b.decoration_qty !== undefined || b.decorations !== undefined
-      const runQty = hasDecorationInput ? decorationRunPieces(b) : lineQty(candidate[0])
+      const runQty = hasDecorationInput ? decorationRunPieces(b) : inputLineQty
       if (hasDecorationInput && (!(runQty > 0) || runQty > MAX_PIECES)) throw lineRefusal(`Enter a whole-number quantity from 1 to ${MAX_PIECES} for this catalog product.`, 'bad_line_sizes')
-      if (runQty > 0) { candidate = withFlatRunQuantity(candidate, runQty); initialFlatQty = runQty }
+      if (runQty > 0) {
+        candidate = withFlatRunQuantity(candidate, runQty)
+        initialFlatQty = runQty
+        // The run is the LARGEST decoration quantity, but column one describes only the FIRST
+        // decoration. Do not rewrite 300 front prints to 500 merely because 500 left chests were added.
+        initialFirstDecorationQty = b.decoration_qty !== undefined ? decorationPieces(b.decoration_qty) : null
+      }
     }
     initialLines = pricedJobLines(candidate)
   } catch (e) {
@@ -4925,7 +4932,7 @@ app.post('/api/jobs', wrap((req, res) => {
   const created = tx(() => {
     const jobId = Number(run('INSERT INTO jobs (contact_id, estimate_id, invoice_id, job_number, title, status, stage, decoration, decoration_subtype, decoration_size, decoration_qty, decorations, garment, quantities, sizes, line_sizes, due_date, notes, assigned_to, rush, created_at, updated_at, shipping_address) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
       contactId, links.estimate_id, links.invoice_id, num, str(b.title) || 'Untitled job', statusForStage(stage),
-      stage, str(b.decoration) || 'Screen Print', str(b.decoration_subtype), str(b.decoration_size), initialFlatQty ?? decorationPieces(b.decoration_qty), decorationExtras(b.decorations), initialGarment, initialQuantities,
+      stage, str(b.decoration) || 'Screen Print', str(b.decoration_subtype), str(b.decoration_size), initialFirstDecorationQty ?? initialFlatQty ?? decorationPieces(b.decoration_qty), decorationExtras(b.decorations), initialGarment, initialQuantities,
       initialGrid, JSON.stringify(initialLines), String(b.due_date || '').trim() || null, str(b.notes), str(b.assigned_to), b.rush ? 1 : 0, now(), now(), Object.hasOwn(b,'shipping_address') ? addresses.shipping_address : null).lastInsertRowid)
     stampShipDate({ id: jobId, ship_date: null }, stage)
     const stock = syncJobStock(jobId, { complete: stage === 'complete', actor: req.member?.name || 'staff' })
@@ -4955,7 +4962,7 @@ app.put('/api/jobs/:id', wrap((req, res) => {
   // wants; this accepts it back. Validated hard, because these numbers are what the purchase
   // order spends the shop's money on.
   let explicitLines = null
-  let flatQuantityOverride = null
+  let flatQuantityOverride = null, firstDecorationQty = null
   if (b.line_sizes !== undefined) {
     try { explicitLines = pricedJobLines(productJobLinesInput(b.line_sizes), jobLines(j)) }
     catch (e) {
@@ -4996,6 +5003,9 @@ app.put('/api/jobs/:id', wrap((req, res) => {
       flatQuantityOverride = Math.max(fromText > 0 ? fromText : lineQty(explicitLines[0]), decorationRunPieces({ decoration_qty: 0, decorations: j.decorations }))
     }
     const runQty = flatQuantityOverride ?? decorationRunPieces({ decoration_qty: b.decoration_qty ?? j.decoration_qty, decorations: b.decorations ?? j.decorations })
+    // The combined job quantity is the run total (the largest decoration line), whereas the
+    // legacy decoration_qty column describes only decoration one. Keep those meanings separate.
+    firstDecorationQty = b.decoration_qty !== undefined ? decorationPieces(b.decoration_qty) : null
     if (hasDecorationInput && (!(runQty > 0) || runQty > MAX_PIECES)) return res.status(400).json({ error: `Enter a whole-number quantity from 1 to ${MAX_PIECES} for this catalog product.`, code: 'bad_line_sizes' })
     if (runQty > MAX_PIECES) return res.status(400).json({ error: `Enter a whole-number quantity from 1 to ${MAX_PIECES} for this catalog product.`, code: 'bad_line_sizes' })
     if (runQty > 0) explicitLines = withFlatRunQuantity(explicitLines, runQty)
@@ -5113,7 +5123,7 @@ app.put('/api/jobs/:id', wrap((req, res) => {
   const stockResult = tx(() => {
   run('UPDATE jobs SET title=?, decoration=?, decoration_subtype=?, decoration_size=?, decoration_qty=?, decorations=?, garment=?, quantities=?, sizes=?, line_sizes=?, due_date=?, notes=?, assigned_to=?, rush=?, updated_at=?, shipping_address=? WHERE id=?',
     str(b.title, j.title), str(b.decoration, j.decoration), str(b.decoration_subtype, j.decoration_subtype), str(b.decoration_size, j.decoration_size),
-    b.decoration_qty === undefined ? (flatQuantityOverride ?? (j.decoration_qty || 0)) : decorationPieces(b.decoration_qty),
+    firstDecorationQty ?? flatQuantityOverride ?? (j.decoration_qty || 0),
     // Omitted means leave it alone, like every other column here — sending '' is how the form
     // removes the extra decorations once the shop deletes them all.
     b.decorations === undefined ? (j.decorations || '') : decorationExtras(b.decorations),
@@ -7168,8 +7178,11 @@ app.get('/api/products', wrap((_req, res) => {
   const garments = productViews(listGarments())
   const byBrand = {}
   for (const g of garments) (byBrand[g.brand || 'Unbranded / other'] ||= []).push(g)
-  // `removable`: only blanks the shop added — a built-in row comes back at the next start.
-  res.json({ garments, byBrand, count: garments.length, suppliers: supplierStatus(getSettings()), removable: Object.fromEntries(garments.filter((g) => !isStockCatalogSku(g.sku)).map((g) => [g.id, true])) })
+  // Offer deletion only when the DELETE route can actually succeed: built-ins return at boot and
+  // stock/allocation history is retained for audit. One bulk read avoids a dead-end button per row.
+  const retained = new Set(all(`SELECT garment_id FROM product_stock_movements
+    UNION SELECT garment_id FROM job_stock_allocations`).map((row) => Number(row.garment_id)))
+  res.json({ garments, byBrand, count: garments.length, suppliers: supplierStatus(getSettings()), removable: Object.fromEntries(garments.filter((g) => !isStockCatalogSku(g.sku) && !retained.has(Number(g.id))).map((g) => [g.id, true])) })
 }))
 
 /**

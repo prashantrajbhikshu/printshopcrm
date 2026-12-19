@@ -136,8 +136,19 @@ export async function productsView() {
       bg.querySelector('.modal').classList.add('product-modal')
       const save = $('#gf-save', bg)
       let savedProduct = null
-      const stockAdd = $('#gf-stock-add', bg)
-      stockAdd?.addEventListener('input', () => { const n = Math.max(0, Math.trunc(Number(stockAdd.value) || 0)); $('#gf-stock-preview', bg).textContent = n ? `New total: ${Number(g.stock) + n}` : '' })
+      const stockField = $('#gf-stock-add', bg) || $('#gf-stock', bg)
+      const stockError = 'Stock must be a whole number from 0 to 10,000,000.'
+      const validateStock = () => {
+        if (!stockField) return true
+        const raw = stockField.value.trim()
+        const n = Number(raw)
+        const valid = !raw || (Number.isSafeInteger(n) && n >= 0 && n <= 10000000)
+        stockField.setCustomValidity(valid ? '' : stockError)
+        const preview = $('#gf-stock-preview', bg)
+        if (preview) preview.textContent = !valid ? stockError : (raw && n ? `New total: ${Number(g.stock) + n}` : '')
+        return valid
+      }
+      stockField?.addEventListener('input', validateStock)
 
       // Some desktop/embedded file dialogs return only one file even when `multiple` is present.
       // Keep selections across change events so those users can still build a gallery before saving.
@@ -211,6 +222,7 @@ export async function productsView() {
       for (const b of $$('[data-image-delete]', bg)) b.onclick = () => confirmModal('Delete this gallery image?', 'It will disappear from the active gallery, but older order snapshots retain their saved image link.', () => refreshGallery('DELETE', `/api/garments/${g.id}/pictures/${b.dataset.imageDelete}`, 'Image removed from the gallery.'), 'Delete image')
       save.onclick = async () => {
         if (save.disabled) return
+        if (!validateStock()) { $('#gf-err', bg).textContent = stockError; return }
         // Include the native FileList as well for older callers/tests that set files directly;
         // mergeFiles prevents a change event plus a retry from uploading the same file twice.
         const f = formData(bg), files = mergeFiles(pendingFiles, [...(pictureInput.files || [])])
