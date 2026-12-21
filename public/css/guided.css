@@ -67,6 +67,34 @@
 .linkbtn:hover { text-decoration: underline; }
 .guide-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-5); margin-top: var(--sp-5); }
 .guide-row .spacer { flex: 1; }
+.product-suggest-box { position: relative; }
+.product-suggestions { position: absolute; z-index: 40; top: calc(100% + 4px); left: 0; right: 0; max-height: 280px; overflow: auto; padding: var(--sp-2); background: var(--panel); border: 1px solid var(--line-2); border-radius: var(--r-md); box-shadow: var(--shadow-lg, var(--shadow-sm)); }
+.product-suggestion { display: flex; flex-direction: column; gap: 2px; width: 100%; min-height: var(--tap); padding: var(--sp-3) var(--sp-4); border: 0; border-radius: var(--r-sm); background: transparent; color: var(--txt); text-align: left; cursor: pointer; font: inherit; }
+.product-suggestion:hover, .product-suggestion:focus-visible { background: var(--panel-2); outline: 0; }
+.product-suggestion:focus-visible { box-shadow: var(--ring); }
+.product-suggestion strong { font-size: var(--fs-sm); font-weight: 650; }
+.product-suggestion span { font-size: var(--fs-xs); color: var(--txt-2); }
+.job-products { margin: 0 0 var(--sp-4); }
+.job-products-heading { margin-bottom: 8px; }
+.job-products-heading label { display: block; font-weight: 650; }
+.job-products-heading p { margin: 3px 0 0; font-size: 11.5px; }
+.job-product-row { padding: 10px; margin: 8px 0; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--panel-2); }
+.job-product-top { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: start; }
+.job-product-remove { padding: 6px 4px; font-size: 11px; }
+.job-product-rates { display: grid; grid-template-columns: .7fr 1fr 1fr; gap: 8px; margin-top: 8px; }
+.job-product-rates label { display: grid; gap: 4px; font-size: 10.5px; line-height: 1.2; color: var(--txt-2); }
+.job-product-rates .input { min-width: 0; padding: 7px 8px; font-size: 12px; }
+.job-product-meta { min-height: 0; margin: 5px 0 0; font-size: 10.5px; }
+@media (max-width: 520px) {
+  .job-product-row { padding: 8px; }
+  .job-product-rates { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .job-product-rates label { font-size: 9.5px; }
+}
+.staff-suggestions { position: absolute; z-index: 40; top: calc(100% + 4px); left: 0; right: 0; display: flex; flex-wrap: wrap; gap: 3px; max-height: 150px; overflow: auto; padding: 4px; background: var(--panel); border: 1px solid var(--line-2); border-radius: var(--r-sm); box-shadow: var(--shadow-lg, var(--shadow-sm)); }
+.staff-suggestions[hidden] { display: none; }
+.staff-suggestion { display: inline-flex; align-items: center; min-height: 24px; padding: 2px 7px; border: 1px solid var(--line); border-radius: var(--r-full); background: var(--panel-2); color: var(--txt-2); font: inherit; font-size: 10.5px; line-height: 1.2; cursor: pointer; }
+.staff-suggestion:hover, .staff-suggestion:focus-visible { border-color: var(--accent); color: var(--accent); outline: 0; }
+.staff-suggestion:focus-visible { box-shadow: var(--ring); }
 .guide-total { display: flex; align-items: center; gap: var(--sp-4); font-size: var(--fs-sm); color: var(--txt-2); }
 .guide-total .input { width: 96px; }
 .guide-check { display: flex; align-items: center; gap: var(--sp-4); margin-top: var(--sp-6); font-size: var(--fs-sm); color: var(--txt-2); cursor: pointer; }

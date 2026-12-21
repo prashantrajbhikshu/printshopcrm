@@ -20,7 +20,7 @@ import * as agentProduction from './lib/production.mjs'
 import { operatorConfig, saveOperatorConfig, operatorMessage } from './lib/slack-operator.mjs'
 import { validBrandColor, BRAND_THEMES } from './public/js/shared/branding.js'
 import { registerCostingRoutes } from './lib/costing-routes.mjs'
-import { registerDecorationRoutes, linkedDecoration, offeredDecorations } from './lib/decorations.mjs'
+import { registerDecorationRoutes, linkedDecoration, offeredDecorations, decorationPicker } from './lib/decorations.mjs'
 import { forgetMember } from './lib/member-cleanup.mjs'
 import { registerProductionRoutes } from './lib/production-routes.mjs'
 import { tvSnapshot } from './lib/tv.mjs'
@@ -6517,10 +6517,9 @@ app.post('/api/ai/intake', async (req, res) => {
 })
 
 /**
- * Price an order the guided "Make an estimate" screen built from plain choices — garment, sizes,
- * decoration, print locations — with the same engine every automated path uses (priceIntakeLive).
- * Nothing is written. The screen shows the figure while the shop is still choosing, then creates
- * the estimate through POST /api/estimates with the lines this returned.
+ * Price the guided "Make an estimate" screen's item, total quantity and decoration selection.
+ * The legacy price book remains a fallback, while a saved decoration subtype/size can price from
+ * the shop's sheet. Nothing is written until the estimate is created.
  */
 app.post('/api/quick-price', wrap(async (req, res) => {
   const b = req.body?.order
@@ -6536,6 +6535,7 @@ app.post('/api/quick-price', wrap(async (req, res) => {
   const order = {
     garment: text(b.garment) || 'Garment', garment_color: text(b.garment_color, 40),
     sizes, total_pieces: count(b.total_pieces), decoration: text(b.decoration, 40) || 'Screen Print',
+    subtype: text(b.subtype, 80), decoration_size: text(b.size, 60),
     locations: locations.length ? locations : [{ name: 'Front', colors: 1 }],
     dark_garment: b.dark_garment === true,
     // Embroidery bills by stitch count and DTF by printed area. Neither was read here, so every
@@ -6544,11 +6544,52 @@ app.post('/api/quick-price', wrap(async (req, res) => {
     ...(count(b.stitches) ? { stitches: Math.min(count(b.stitches), 200000) } : {}),
     ...(Number(b.print_area) > 0 ? { print_area: Math.min(Number(b.print_area), 2000) } : {}),
   }
+  // When the guided estimate uses a shop product, use its saved customer selling price for the
+  // garment component. Resolve the ID server-side rather than trusting a browser-supplied amount.
+  let garmentPrice = null
+  if (b.product_id != null && b.product_id !== '') {
+    const productId = Number(b.product_id)
+    if (!Number.isSafeInteger(productId) || productId <= 0) return res.status(400).json({ error: 'Choose a valid catalog product.', code: 'invalid_product' })
+    const product = productViews(listGarments()).find((g) => Number(g.id) === productId)
+    if (!product) return res.status(400).json({ error: 'That catalog product is no longer available. Refresh and choose another.', code: 'product_not_found' })
+    if (product.selling_price == null || !Number.isFinite(Number(product.selling_price))) return res.status(400).json({ error: 'This product has no selling price yet. Set one in Products, or choose a custom item.', code: 'product_price_missing' })
+    garmentPrice = Number(product.selling_price)
+  }
   // A tax-exempt buyer is quoted untaxed here exactly as POST /api/estimates will store it.
   const contactId = Number(req.body?.contact_id)
   const taxRate = Number.isInteger(contactId) && contactId > 0 ? taxRateFor(contactId) : null
-  const priced = await priceIntakeLive(order, getSettings(), { timeoutMs: 4000, taxRate })
+  const priced = await priceIntakeLive(order, getSettings(), { timeoutMs: 4000, taxRate, garmentPrice })
   if (!priced) return res.json({ priced: null, reason: 'no_quantity' })
+  // The newer decoration sheet is the source of truth when a subtype and size are selected. The
+  // legacy price book remains the fallback for shops that have not priced that exact size yet.
+  if (order.subtype && order.decoration_size) {
+    const method = decorationPicker().find((d) => d.name.toLowerCase() === order.decoration.toLowerCase())
+    const subtype = method?.subtypes.find((s) => s.name.toLowerCase() === order.subtype.toLowerCase())
+    const size = subtype?.sizes.find((s) => s.name.toLowerCase() === order.decoration_size.toLowerCase())
+    if (!method || !subtype || !size) return res.status(400).json({ error: 'That decoration, subtype, or size is no longer available. Refresh and choose again.', code: 'decoration_pick_unavailable' })
+    if (size.price == null || !Number.isFinite(Number(size.price)) || Number(size.price) < 0) return res.status(400).json({ error: 'This decoration size has no saved price. Add a price in Decorations & pricing, or choose another size.', code: 'decoration_price_missing' })
+    const main = priced.items.find((i) => i.sizes)
+    if (main) {
+      const garmentPart = garmentPrice == null ? Number(priced.quote.blank.marked_up) : garmentPrice
+      main.unit_price = round2(garmentPart + Number(size.price))
+      main.description = `${order.garment} — ${method.name} · ${subtype.name} · ${size.name}`
+      main.decoration = method.name
+      main.decoration_subtype = subtype.name
+      main.decoration_size = size.name
+      priced.items = [main]
+      if (b.include_setup === true && Number(size.setup) > 0) priced.items.push({ description: `${method.name} setup — ${subtype.name}, ${size.name}`, detail: 'One-time setup', qty: 1, unit_price: Number(size.setup), taxable: false, decoration: method.name, decoration_subtype: subtype.name, decoration_size: size.name })
+      priced.quote.perPiece = main.unit_price
+      priced.quote.imprintPerPiece = Number(size.price)
+      priced.totals = computeTotals(priced.items, priced.taxRate, getUpcharges())
+    }
+  }
+  if (b.include_setup !== true && priced.quote.setup?.label) {
+    const setupLabel = `${priced.quote.setup.label} —`
+    priced.items = priced.items.filter((item) => !String(item.description || '').startsWith(setupLabel))
+  }
+  // A setup fee may have been omitted or the sheet's rate substituted above; totals follow the
+  // selected optional setup choice, not the price engine's untouched draft lines.
+  priced.totals = computeTotals(priced.items, priced.taxRate, getUpcharges())
   res.json({ priced: { pieces: priced.pieces, items: priced.items, totals: priced.totals, tax_rate: priced.taxRate,
     per_piece: priced.quote.perPiece, blank: priced.quote.blank, service: priced.quote.service } })
 }))

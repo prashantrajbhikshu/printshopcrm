@@ -76,6 +76,16 @@ export function sizesFor(decorations, methodName, subtypeName) {
   return (s?.sizes || []).map((r) => r.name)
 }
 
+/** The saved per-piece rate for the selected decoration → subtype → size. */
+export function decorationPriceFor(decorations, methodName, subtypeName, sizeName) {
+  const same = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase()
+  const method = (decorations || []).find((d) => same(d.name, methodName))
+  const subtype = method?.subtypes?.find((s) => same(s.name, subtypeName) && s.active !== false)
+  const size = subtype?.sizes?.find((s) => same(s.name, sizeName))
+  const price = Number(size?.price)
+  return size?.price != null && Number.isFinite(price) && price >= 0 ? price : null
+}
+
 /* ---------- more than one decoration on a job ------------------------------------------------
  *
  * A real job is often "front print + left chest + a back tag", and the job form could record only
@@ -470,16 +480,9 @@ export const recount = () => $$('.col').forEach((c) => {
 /* ---------- job form ---------- */
 
 /**
- * The Assigned-to dropdown's options.
- *
- * jobs.assigned_to is free text and that is not going to change here (the work ticket, the TV
- * wallboard and the automation engine all read the string). But typing a name by hand was the ONLY
- * way to assign a job, so "Marco" and "marco" and "M" were three different people to the board's
- * name filter, and nothing on the screen knew who actually works here.
- *
- * The select offers the shop's real people, and carries any name already on this job as its own
- * selected option — the same shape decoOptions() uses above, for the same reason: a list that
- * silently drops the stored value rewrites it on save.
+ * Legacy serializer for the assignment suggestions. The form now uses a compact autocomplete but
+ * jobs.assigned_to remains a string so work tickets, the TV wallboard and the board's My jobs filter
+ * keep their existing contract. Retained for existing callers/tests that need the canonical list.
  */
 export function assigneeOptions(members, current = '', knownNames = []) {
   const cur = String(current || '').trim()
@@ -503,7 +506,7 @@ export function assigneeOptions(members, current = '', knownNames = []) {
 const JOB_DRAFT_KEY = 'psc-job-draft'
 
 export async function jobForm(job, after, opts) {
-  // Who works here, for the Assigned-to dropdown. Fetched alongside the customers so the form opens
+  // Who works here, for the Assigned-to suggestions. Fetched alongside the customers so the form opens
   // in one round trip; a failure here must not stop a job being created, so it degrades to the
   // typed-name field the form had before.
   //
@@ -519,9 +522,8 @@ export async function jobForm(job, after, opts) {
   ]) // const [{ contacts }, staff, { garments = [] }, { decorations = [] }] = await Promise.all(
   const members = staff?.members || []
   const knownNames = staff?.known || []
-  // The dropdown appears as soon as there is anyone to pick: staff logins, or a name already on the
-  // board. With neither there is exactly one person and no list, so the field stays the free-text
-  // input it has always been rather than a select with a single option in it.
+  // Suggestions combine active staff logins with assignees already used on the board. The field
+  // remains free text as well, so a shop with no logins or a new name can still assign a job.
   const namesOnOffer = members.length > 0 || knownNames.length > 0
   /* Coming back from Customers → New.
    *
@@ -546,61 +548,68 @@ export async function jobForm(job, after, opts) {
   // first decoration in the same place it has always been and the extras underneath it.
   const lines = decorationLines(job || draft || {})
   const extraLines = lines.slice(1)
-  /* The size grid.
-   *
-   * A job with no per-size counts is not a smaller job, it is an unplanned one: jobPieces() reads
-   * jobs.sizes, so with no grid the job books zero press minutes in Capacity, prints a blank size
-   * table on the work ticket and orders no blanks on the purchase order. Until now the only ways
-   * into jobs.sizes were converting an estimate and the per-garment split editor — and the split
-   * editor opens only from a 409 that the (since removed) free-text Quantities box used to
-   * provoke. A job typed straight onto the board therefore had no route to a size breakdown at all.
-   *
-   * The grid lives behind "Options" with the garment and the address, because most walk-ins know
-   * their counts and the rest do not. It posts through the `quantities` text ("24 S / 36 M") that
-   * POST and PUT already parse into a real grid — the same tested path an estimate conversion
-   * uses — so nothing about storage changes.
-   */
+  // Keep the saved size grid available to the edit/save logic, but do not render the legacy grid
+  // or free-text garment field in Edit. Existing product lines can still carry their saved split
+  // through if the catalog pricing controls are used.
   const storedGrid = (() => {
     const raw = job?.sizes
     if (raw && typeof raw === 'object') return raw
     try { const g = JSON.parse(String(raw || '{}')); return g && typeof g === 'object' ? g : {} } catch { return {} }
   })()
-  // The everyday columns, plus any size this job already carries so an edit can never hide a count
-  // it was asked to keep (a 6XL or a tall the shop quoted once).
-  const everyday = ['S', 'M', 'L', 'XL', '2XL', '3XL']
-  const carried = Object.keys(storedGrid).filter((k) => Number(storedGrid[k]) > 0)
-  const moreSizes = SIZES.filter((sz) => !everyday.includes(sz))
-  const grid = Object.fromEntries(Object.entries(storedGrid).map(([k, v]) => [k, Number(v) || 0]))
-  const sizeGrid = [...everyday, ...carried.filter((k) => !everyday.includes(k))]
   const existingJobLines = (() => {
     if (Array.isArray(job?.lines) && job.lines.length) return job.lines
     try { const parsed = JSON.parse(String(job?.line_sizes || '[]')); if (Array.isArray(parsed) && parsed.length) return parsed } catch {}
     return job?.garment || Object.keys(storedGrid).length ? [{ description: job?.garment || '', garment: job?.garment || '', sizes: storedGrid }] : []
   })()
-  const initialProductLine = existingJobLines.find((l) => l.product_id || l.product_snapshot) || existingJobLines[0] || {}
-  // New jobs use one catalog choice and a flat total quantity. A job already saved in that shape
-  // keeps the same simple editor; older sized jobs retain their size grid and garment field.
-  const flatCatalogJob = !!job && !!initialProductLine.product_id && sizeTotal(initialProductLine.sizes || storedGrid) === 0 && lineQty(initialProductLine) > 0
+  const catalogProductLines = existingJobLines.filter((line) => line.product_id || line.product_snapshot)
+  const initialProductLine = catalogProductLines[0] || existingJobLines[0] || {}
+  const initialProductRows = catalogProductLines.length ? catalogProductLines : [{}]
+  const initialJobQuantity = Math.max(Number(job?.pieces) || 0, Number(job?.total_pieces) || 0,
+    ...lines.map((line) => Number(line.qty) || 0), ...existingJobLines.map((line) => lineQty(line)))
+  // New jobs and flat catalog jobs use total quantities. Existing legacy jobs keep their saved data
+  // untouched unless the shop explicitly adds or changes a catalog product line.
+  const flatCatalogJob = !!job && !!(initialProductLine.product_id || initialProductLine.product_snapshot?.id) && sizeTotal(initialProductLine.sizes || storedGrid) === 0 && lineQty(initialProductLine) > 0
   const catalogOnly = !job || flatCatalogJob
-  const initialProduct = garments.find((g) => Number(g.id) === Number(initialProductLine.product_id)) || null
   const initialProductName = (g) => [g?.brand, g?.style, g?.name].filter(Boolean).join(' ')
   const catalogImages = (g) => (g?.images || []).map((m) => ({ filename: m.filename, original_name: m.original_name, url: m.url || `/uploads/${encodeURIComponent(m.filename)}` }))
   const catalogSnapshot = (g) => ({ ...g, brand: g.brand || '', style: g.style || '', product_images: catalogImages(g) })
-  const productFields = `<div class="field" id="job-product-field"><label for="job-product">${catalogOnly ? 'Catalog product *' : 'Catalog product / blank'}</label>
-    <select class="input" id="job-product" ${catalogOnly ? 'aria-required="true"' : ''} ${existingJobLines.length > 1 ? 'disabled title="Use the size split editor for multiple products"' : ''}><option value="">Choose a product…</option>${initialProductLine.product_id && !initialProduct ? `<option value="${initialProductLine.product_id}" selected>${esc(initialProductLine.product_snapshot?.name || initialProductLine.product_name || initialProductLine.description || 'Saved catalog product')} — saved snapshot</option>` : ''}${garments.map((g) => `<option value="${g.id}" ${Number(initialProductLine.product_id) === Number(g.id) ? 'selected' : ''}>${esc(initialProductName(g))}${g.selling_price == null ? ' — selling price not set' : ` — ${money(g.selling_price)}`}</option>`).join('')}</select>
-    <span class="dim" style="font-size:12px">${existingJobLines.length > 1 ? 'Multiple garment lines are edited in Size split; their saved product snapshots are preserved.' : catalogOnly ? 'One catalog product; the decoration quantity is the total piece count.' : 'Selecting a product fills its garment price. Decoration is priced separately below.'}</span>
-    <button class="btn ghost sm" id="job-product-apply" type="button" style="margin-top:6px;${initialProductLine.product_id ? '' : 'display:none'}">Use catalog price</button>
-    <div id="job-product-info" style="margin-top:7px">${initialProductLine.product_id ? `<div class="row" style="gap:8px;align-items:center">${(initialProductLine.product_snapshot?.mockup_picture || initialProductLine.mockup_picture) ? `<img src="/uploads/${encodeURIComponent(initialProductLine.product_snapshot?.mockup_picture || initialProductLine.mockup_picture)}" alt="Product mockup" style="width:48px;height:48px;object-fit:contain">` : ''}<span class="dim" style="font-size:12px">Saved product: <strong>${esc(initialProductLine.product_snapshot?.name || initialProductLine.product_name || '')}</strong>${initialProduct ? ` · on hand ${Number(initialProduct.stock) || 0}` : ''}</span></div>` : ''}</div>
-  </div>
-  <div class="grid2" id="job-product-pricing" style="${initialProductLine.product_id ? '' : 'display:none'}">
-    <div class="field"><label for="job-product-price">Product selling price / piece</label><input class="input" id="job-product-price" type="number" min="0" step="0.01" value="${esc(initialProductLine.product_id ? (initialProductLine.decoration_pricing?.garment_price ?? initialProductLine.unit_price ?? initialProduct?.selling_price ?? 0) : '')}"></div>
-    <div class="field"><label for="job-decoration-price">Decoration / piece</label><input class="input" id="job-decoration-price" type="number" min="0" step="0.01" value="${esc(initialProductLine.decoration_price ?? 0)}" ${initialProductLine.decoration_pricing ? 'disabled title="Edit decoration locations on the estimate"' : ''}></div>
-  </div>
-  <div class="field" id="job-decoration-flat-field" style="${initialProductLine.product_id && !initialProductLine.decoration_pricing ? '' : 'display:none'}"><label for="job-decoration-flat">Flat decoration / setup charge</label><input class="input" id="job-decoration-flat" type="number" min="0" step="0.01" value="${esc(initialProductLine.decoration_flat ?? 0)}"></div>
-  <div class="dim" id="job-pricing-preview" style="font-size:12px;margin:-5px 0 12px"></div>`
+  const currentDecorationRate = () => decorationPriceFor(decorations, job?.decoration || draft?.decoration, job?.decoration_subtype || draft?.decoration_subtype || '', job?.decoration_size || draft?.decoration_size || '')
+  const productPriceValue = (line) => {
+    const product = garments.find((g) => Number(g.id) === Number(line.product_id || line.product_snapshot?.id))
+    if (line.price_source === 'manual') return line.unit_price ?? line.decoration_pricing?.garment_price ?? product?.selling_price ?? 0
+    return product?.selling_price ?? line.product_price ?? line.unit_price ?? ''
+  }
+  const productRowMarkup = (line = {}, index = 0) => {
+    const product = garments.find((g) => Number(g.id) === Number(line.product_id || line.product_snapshot?.id))
+    const savedName = line.product_snapshot?.name || line.product_name || line.description || ''
+    const productName = product ? initialProductName(product) : savedName
+    const q = lineQty(line) || initialJobQuantity
+    const price = line.product_id ? productPriceValue(line) : ''
+    const decorationRate = currentDecorationRate() ?? line.decoration_price ?? 0
+    const suggestionId = `job-product-suggestions-${index}`
+    return `<article class="job-product-row" data-job-product-row data-product-source="${index < catalogProductLines.length ? index : ''}" data-last-product-id="${esc(line.product_id || line.product_snapshot?.id || '')}">
+      <div class="job-product-top"><div class="product-suggest-box">
+        <input type="hidden" data-product-id value="${esc(line.product_id || line.product_snapshot?.id || '')}">
+        <input class="input" type="search" data-product-search autocomplete="off" role="combobox" aria-autocomplete="list" aria-controls="${suggestionId}" aria-expanded="false" value="${esc(productName)}" placeholder="Search products by name, style, or SKU">
+        <div class="product-suggestions" id="${suggestionId}" data-product-suggestions role="listbox" hidden></div>
+      </div><button class="linkbtn job-product-remove" type="button" data-product-remove aria-label="Remove product">Remove</button></div>
+      <div class="job-product-rates">
+        <label>Qty<input class="input" type="number" min="1" max="1000000" step="1" inputmode="numeric" data-product-qty data-manual="${lineQty(line) > 0 && initialJobQuantity > 0 && lineQty(line) !== initialJobQuantity ? '1' : '0'}" value="${q > 0 ? esc(q) : ''}" placeholder="${initialJobQuantity || 'Job qty'}"></label>
+        <label>Selling price / pc<input class="input" type="number" min="0" step="0.01" data-product-price data-manual="${line.price_source === 'manual' ? '1' : '0'}" value="${esc(price)}" placeholder="Catalog price"></label>
+        <label>Decoration / pc<input class="input" type="number" min="0" step="0.01" data-decoration-price data-manual="0" value="${esc(decorationRate)}" placeholder="${currentDecorationRate() ?? '0.00'}"></label>
+      </div>
+      <input type="hidden" data-product-flat value="${esc(line.decoration_flat ?? 0)}">
+      <p class="dim job-product-meta" data-product-meta>${product ? `${esc(product.sku || '')}${product.stock != null ? ` · ${Number(product.stock) || 0} on hand` : ''}` : (line.product_id ? 'Saved product snapshot' : 'Quantity follows the job unless changed. Prices start from the catalog and decoration selected above.')}</p>
+    </article>`
+  }
+  const productFields = `<section class="field job-products" id="job-product-field" aria-label="Catalog products">
+    <div class="job-products-heading"><div><label>Catalog product</label><p class="dim">Optional. Add one or more products; quantity starts at the job quantity, with editable catalog and decoration rates.</p></div></div>
+    <div id="job-product-rows">${initialProductRows.map(productRowMarkup).join('')}</div>
+    <button class="btn ghost sm" id="job-product-add" type="button">＋ Add another product</button>
+  </section>`
 
-  // Legacy sized jobs keep their original garment and catalog controls. New and flat-catalog jobs
-  // render productFields once, in the main flow, without a second garment input or a size grid.
+  // The compact product editor and shipping address share one Options fold in both create and edit.
+  // Saved legacy size and garment data remain hidden and are preserved unless catalog products change.
   modal({
     title: job ? `Edit ${job.job_number}` : 'New job',
     body: `<div class="field"><label for="job-customer">Customer *</label>
@@ -640,39 +649,20 @@ export async function jobForm(job, after, opts) {
         </div>
         <input type="hidden" name="decorations" id="job-decos-json" value="${esc(extraDecorations([lines[0], ...extraLines]))}">
       </div>
-      ${catalogOnly ? productFields : ''}
       <div class="grid2">
         <div class="field"><label for="job-due">Due date</label><input class="input" id="job-due" name="due_date" type="date" value="${esc(job?.due_date || draft?.due_date || '')}">${quickDates('job-due', job?.due_date || draft?.due_date || '')}</div>
-        <div class="field"><label for="job-assigned">Assigned to</label>${namesOnOffer
-          ? `<select class="input" id="job-assigned" name="assigned_to" aria-describedby="job-assigned-hint">${assigneeOptions(members, job?.assigned_to || '', knownNames)}</select>
-             <input class="input" id="job-assigned-new" maxlength="80" placeholder="Their name" hidden style="margin-top:6px" aria-label="New employee name">
-             <span id="job-assigned-hint" class="sr-only">Who on the floor picks this up. They see it highlighted on the board, and “My jobs” shows it alone.${members.length ? '' : ' Add logins in Settings so each person can sign in and see only their own.'}</span>`
-          // A shop that has never assigned anything and has no logins: one person, no list. A select
-          // with a single option is worse than the plain field this has always been.
-          : `<input class="input" id="job-assigned" name="assigned_to" maxlength="80" value="${esc(job?.assigned_to || '')}" placeholder="Press 1 / Marco">
-             <span id="job-assigned-hint" class="sr-only">Nobody has been assigned yet, so this is a free-text name. Add your team in Settings and it becomes a list.</span>`}</div>
+        <div class="field"><label for="job-assigned">Assigned to <span class="dim" style="font-weight:400">(optional)</span></label>
+          <div class="product-suggest-box"><input class="input" id="job-assigned" name="assigned_to" maxlength="80" autocomplete="off" role="combobox" aria-autocomplete="list" aria-controls="job-assigned-suggestions" aria-expanded="false" aria-describedby="job-assigned-hint" value="${esc(job?.assigned_to || draft?.assigned_to || '')}" placeholder="Type an employee name">
+            <div class="staff-suggestions" id="job-assigned-suggestions" role="listbox" hidden></div></div>
+          <span id="job-assigned-hint" class="dim" style="font-size:11px;margin-top:3px">${namesOnOffer ? 'Choose a team name from suggestions. Assigned work is highlighted on their board and in “My jobs”.' : 'Add staff logins in Settings to see team suggestions; a typed name can still be assigned.'}</span>
+        </div>
       </div>
       <div class="field"><label>Notes</label><textarea class="input" name="notes" placeholder="Ink colors, placement, packing…">${esc(job?.notes || '')}</textarea></div>
       <label class="row" style="gap:7px;cursor:pointer;margin-bottom:var(--sp-5)"><input type="checkbox" name="rush" ${job?.rush ? 'checked' : ''}> <span style="font-size:13px">Rush job</span></label>
       <details class="job-more" id="job-more">
-        <summary class="fold-sum job-more-sum">Options<span class="job-more-what" id="job-more-what"></span></summary>
+        <summary class="fold-sum job-more-sum">Options (Our Product / Shipping address)<span class="job-more-what" id="job-more-what"></span></summary>
         <div class="job-more-body">
-          ${catalogOnly ? '' : `<div class="field">
-            <span class="lbl">Sizes <span class="dim" style="font-weight:400;text-transform:none;letter-spacing:0">— how many of each</span></span>
-            <div class="job-sizes" id="job-sizes" role="group" aria-label="Pieces per size">
-              ${sizeGrid.map((sz) => `<label class="job-size" title="${esc(sz)}">
-                <span>${esc(sz)}</span>
-                <input class="input" type="number" min="0" step="1" inputmode="numeric" data-job-size="${esc(sz)}"
-                       value="${grid[sz] > 0 ? grid[sz] : ''}" aria-label="Pieces in size ${esc(sz)}"></label>`).join('')}
-            </div>
-            <div class="job-sizes-foot"><span class="dim" id="job-sizes-total"></span>
-              <button type="button" class="linkbtn" id="job-sizes-more" aria-expanded="false">More sizes</button></div>
-          </div>
-          <div class="field"><label for="job-garment">Garment</label>
-            <input class="input" id="job-garment" name="garment" list="garment-styles" value="${esc(job?.garment || draft?.garment || '')}"
-                   placeholder="Gildan 5000 Heavy Cotton Tee — Black">
-            <datalist id="garment-styles">${garments.map((g) => `<option value="${esc([g.brand, g.style, g.name].filter(Boolean).join(' '))}">`).join('')}</datalist></div>`}
-          ${catalogOnly ? '' : productFields}
+          ${productFields}
           <div class="field" style="margin-bottom:0"><label for="job-shipping-address">Shipping address</label><textarea class="input" id="job-shipping-address" name="shipping_address" rows="4" maxlength="600">${esc(job?.shipping_address || '')}</textarea></div>
         </div>
       </details>`,
@@ -680,142 +670,177 @@ export async function jobForm(job, after, opts) {
     onMount: (bg) => {
       // "+ Someone else…" is not a value — it turns the field back into the free text it has always
       // been for one name, and that typed name is what gets saved.
-      /* Garment and the shipping address are optional and usually typed last, so they live behind
-       * one "Options" toggle rather than taking six centimetres of every visit to the form. The
-       * toggle says what is already in there, so a job with a garment on it does not hide the fact
-       * behind a closed chevron; and it opens by itself when either field has something saved, so an
-       * edit never silently looks like the job has no garment. */
-      /* The size grid: what the shop typed, read the one way both the fold summary and the save
-       * need it. Keys are the SIZE_KEY vocabulary the server validates ('2XL', 'OSFA'), and a size
-       * left blank or at 0 is simply not on the job. */
-      const sizesRead = () => Object.fromEntries(
-        $$('[data-job-size]', bg)
+      // The saved grid is read only for preserving a legacy product line during an edit; there are
+      // no size or free-text garment controls here. Shipping address and product pricing stay under
+      // Options for shops that need them.
+      const sizesRead = () => {
+        const fields = $$('[data-job-size]', bg)
+        // The legacy grid is intentionally gone from Edit. If an existing catalog line is touched,
+        // carry its saved size split through unchanged rather than replacing it with an empty grid.
+        if (!fields.length) return job && !catalogOnly ? (initialProductLine.sizes || storedGrid) : {}
+        return Object.fromEntries(fields
           .map((inp) => [String(inp.dataset.jobSize).toUpperCase(), Math.trunc(Number(inp.value) || 0)])
           .filter(([, n]) => n > 0))
+      }
       const sizesTotal = () => sizeTotal(sizesRead())
       const sizeText = () => sizeSummary(sizesRead())
       // Several decorations can apply to the same shirts. Their piece count is the largest line,
       // never the sum; this is also the flat qty saved for a catalog-only job.
-      const pieceCount = () => {
-        if (!catalogOnly) return sizesTotal()
+      const pieceCount = () => catalogOnly ? currentJobQuantity() : sizesTotal()
+      /* The product rows are editable per garment, but each starts from the job run and the
+       * catalog/decoration prices. Empty legacy rows are left alone until a product is chosen. */
+      const productRowsBox = $('#job-product-rows', bg)
+      const productRows = () => $$('[data-job-product-row]', productRowsBox || bg)
+      const currentJobQuantity = () => {
         const quantities = [$('#job-deco-qty', bg), ...$$('[data-deco-qty]', bg)]
           .map((input) => Math.round(Number(input?.value) || 0)).filter((n) => n > 0)
-        return quantities.length ? Math.max(...quantities) : 0
+        return quantities.length ? Math.max(...quantities) : initialJobQuantity
       }
-      const more = $('#job-more', bg)
-      const paintSizes = () => {
-        const t = $('#job-sizes-total', bg)
-        if (!t) return
-        const n = sizesTotal(), kinds = Object.keys(sizesRead()).length
-        // Never "0 pieces": an empty grid is "not said yet", not an order for nothing.
-        t.textContent = n > 0 ? `${n} pieces across ${kinds} size${kinds === 1 ? '' : 's'}` : 'No sizes set — the job books no press time until they are.'
+      const decorationRateNow = () => decorationPriceFor(decorations,
+        $('#job-deco', bg)?.value, $('#job-subtype', bg)?.value, $('#job-size', bg)?.value)
+      const updateProductDecorationRates = (resetManual = false) => {
+        const rate = decorationRateNow()
+        for (const row of productRows()) {
+          const input = row.querySelector('[data-decoration-price]')
+          if (!input) continue
+          if (resetManual) input.dataset.manual = '0'
+          if (input.dataset.manual !== '1') input.value = rate == null ? '' : String(rate)
+        }
       }
-      if (more) {
-        const gIn = $('#job-garment', bg), sIn = $('#job-shipping-address', bg)
-        const what = $('#job-more-what', bg)
-        const syncMore = () => {
-          const g = gIn?.value.trim() || '', sh = sIn?.value.trim() || '', n = sizesTotal()
-          const bits = [n > 0 ? `${n} pcs` : '', g, sh ? 'address' : ''].filter(Boolean)
-          if (what) what.textContent = bits.length ? ` · ${bits.join(' · ')}` : ''
-          if (g || sh || n > 0) more.open = true
+      const syncProductQuantities = () => {
+        const qty = currentJobQuantity()
+        for (const row of productRows()) {
+          const input = row.querySelector('[data-product-qty]')
+          if (input && input.dataset.manual !== '1') input.value = qty > 0 ? String(qty) : ''
         }
-        if (job || gIn?.value.trim() || sIn?.value.trim() || sizesTotal() > 0) more.open = true
-        gIn?.addEventListener('input', syncMore)
-        sIn?.addEventListener('input', syncMore)
-        // A grid the shop is filling in is worth watching open: typing a count opens the fold it is
-        // in rather than silently recording a number nobody saw.
-        for (const inp of $$('[data-job-size]', bg)) {
-          inp.addEventListener('input', () => { paintSizes(); syncMore() })
+      }
+      let productRowSequence = productRows().length
+      const wireProductRow = (row) => {
+        const idInput = row.querySelector('[data-product-id]')
+        const search = row.querySelector('[data-product-search]')
+        const suggestions = row.querySelector('[data-product-suggestions]')
+        const qty = row.querySelector('[data-product-qty]')
+        const price = row.querySelector('[data-product-price]')
+        const decoration = row.querySelector('[data-decoration-price]')
+        const meta = row.querySelector('[data-product-meta]')
+        const sourceIndex = row.dataset.productSource
+        const prior = sourceIndex === '' ? {} : (catalogProductLines[Number(sourceIndex)] || {})
+        const selected = () => garments.find((g) => Number(g.id) === Number(idInput?.value)) || null
+        const paintMeta = () => {
+          const g = selected()
+          if (meta) meta.textContent = g ? `${g.sku || ''}${g.stock != null ? ` · ${Number(g.stock) || 0} on hand` : ''}` : ''
         }
-        // Every size the sheet knows, behind one press. Added rows are the same markup, so the
-        // submit handler's read needs no special case — it re-reads the DOM on save.
-        const addMore = $('#job-sizes-more', bg)
-        addMore?.addEventListener('click', () => {
-          const box = $('#job-sizes', bg)
-          const have = new Set($$('[data-job-size]', bg).map((i) => String(i.dataset.jobSize).toUpperCase()))
-          const next = moreSizes.filter((sz) => !have.has(sz))
-          if (!next.length) { addMore.disabled = true; addMore.textContent = 'Every size is shown'; return }
-          box.insertAdjacentHTML('beforeend', next.map((sz) => `<label class="job-size" title="${esc(sz)}">
-            <span>${esc(sz)}</span>
-            <input class="input" type="number" min="0" step="1" inputmode="numeric" data-job-size="${esc(sz)}"
-                   value="${grid[sz] > 0 ? grid[sz] : ''}" aria-label="Pieces in size ${esc(sz)}"></label>`).join(''))
-          for (const inp of $$('[data-job-size]', bg)) {
-            if (inp.dataset.wired) continue
-            inp.dataset.wired = '1'
-            inp.addEventListener('input', () => { paintSizes(); syncMore() })
-          }
-          addMore.disabled = true
-          addMore.textContent = 'Every size is shown'
-          paintSizes(); syncMore()
+        const render = (query = '') => {
+          if (!search || !suggestions) return
+          const q = query.trim().toLowerCase()
+          const matches = garments.filter((g) => !q || [initialProductName(g), g.sku, g.style].some((v) => String(v || '').toLowerCase().includes(q))).slice(0, 8)
+          suggestions.innerHTML = matches.map((g) => `<button type="button" class="product-suggestion" role="option" aria-selected="false" data-product-choice="${Number(g.id)}"><strong>${esc(initialProductName(g))}</strong><span>${g.sku ? `SKU ${esc(g.sku)} · ` : ''}${g.selling_price == null ? 'Selling price not set' : `${money(g.selling_price)} / pc`}</span></button>`).join('')
+          suggestions.hidden = !matches.length
+          search.setAttribute('aria-expanded', String(matches.length > 0))
+          suggestions.querySelectorAll('[data-product-choice]').forEach((button) => {
+            button.onclick = () => {
+              const g = garments.find((item) => Number(item.id) === Number(button.dataset.productChoice))
+              if (!g) return
+              if (row.dataset.lastProductId && row.dataset.lastProductId !== String(g.id)) {
+                if (price) price.dataset.manual = '0'
+                if (decoration) decoration.dataset.manual = '0'
+              }
+              row.dataset.lastProductId = String(g.id)
+              idInput.value = String(g.id)
+              search.value = initialProductName(g)
+              suggestions.hidden = true
+              search.setAttribute('aria-expanded', 'false')
+              if (price?.dataset.manual !== '1') {
+                price.value = g.selling_price == null ? '' : String(g.selling_price)
+                price.dataset.manual = '0'
+              }
+              if (qty && qty.dataset.manual !== '1') qty.value = currentJobQuantity() > 0 ? String(currentJobQuantity()) : ''
+              const rate = decorationRateNow()
+              if (decoration?.dataset.manual !== '1' && rate != null) decoration.value = String(rate)
+              paintMeta()
+            }
+          })
+        }
+        search?.addEventListener('focus', () => render(search.value))
+        search?.addEventListener('blur', () => setTimeout(() => {
+          if (!suggestions?.contains(document.activeElement)) { suggestions.hidden = true; search.setAttribute('aria-expanded', 'false') }
+        }, 120))
+        search?.addEventListener('input', () => {
+          idInput.value = ''
+          if (price?.dataset.manual !== '1') price.value = ''
+          render(search.value)
+          paintMeta()
         })
-        for (const inp of $$('[data-job-size]', bg)) inp.dataset.wired = '1'
-        paintSizes()
-        syncMore()
+        search?.addEventListener('keydown', (e) => {
+          if (e.key === 'Escape') { suggestions.hidden = true; search.setAttribute('aria-expanded', 'false') }
+          if (e.key === 'Enter' && !suggestions.hidden) { const first = $('.product-suggestion', suggestions); if (first) { e.preventDefault(); first.click() } }
+        })
+        price?.addEventListener('input', () => { price.dataset.manual = '1' })
+        decoration?.addEventListener('input', () => { decoration.dataset.manual = '1' })
+        qty?.addEventListener('input', () => { qty.dataset.manual = '1' })
+        paintMeta()
       }
-      /* Catalog product pricing on a direct order-board job. The payload is the same additive
-       * line shape used by estimate conversion; the server remains authoritative for snapshots. */
-      const productSelect = $('#job-product', bg), productPrice = $('#job-product-price', bg)
-      const decorationPrice = $('#job-decoration-price', bg), decorationFlat = $('#job-decoration-flat', bg)
-      const productInfo = $('#job-product-info', bg), productPricing = $('#job-product-pricing', bg)
-      const productApply = $('#job-product-apply', bg), pricingPreview = $('#job-pricing-preview', bg)
-      let productPriceManual = initialProductLine.price_source === 'manual' || initialProductLine.decoration_pricing?.customer_supplied === true || (!initialProductLine.product_id && Number(initialProductLine.unit_price) > 0)
-      const productCustomerSupplied = initialProductLine.decoration_pricing?.customer_supplied === true
-      let productApplyRequested = false
-      const chosenProduct = () => garments.find((g) => Number(g.id) === Number(productSelect?.value)) || null
-      const savedProductSelected = () => !chosenProduct() && !!initialProductLine.product_snapshot && Number(productSelect?.value) === Number(initialProductLine.product_id)
-      const productLineBase = () => ({ ...initialProductLine })
-      const paintProduct = () => {
-        const g = chosenProduct(), saved = savedProductSelected(), has = !!g || saved
-        const view = g || (saved ? { ...initialProductLine.product_snapshot, selling_price: initialProductLine.product_price ?? initialProductLine.product_snapshot.selling_price } : null)
-        if (productPricing) productPricing.style.display = has ? '' : 'none'
-        const flatField = $('#job-decoration-flat-field', bg); if (flatField) flatField.style.display = has && !initialProductLine.decoration_pricing ? '' : 'none'
-        if (productApply) { productApply.style.display = g ? '' : 'none'; productApply.disabled = !!g && productCustomerSupplied }
-        if (productPrice) { productPrice.disabled = has && productCustomerSupplied; productPrice.title = productCustomerSupplied ? 'Customer-supplied garments keep a zero garment charge. Edit that choice on the estimate.' : '' }
-        if (productInfo) productInfo.innerHTML = has ? `<div class="row" style="gap:8px;align-items:center">${view?.mockup_picture_url || view?.mockup_picture ? `<img src="${esc(view.mockup_picture_url || `/uploads/${encodeURIComponent(view.mockup_picture)}`)}" alt="Product mockup" style="width:48px;height:48px;object-fit:contain">` : ''}<span class="dim" style="font-size:12px"><strong>${esc(initialProductName(view))}</strong> · ${g ? `on hand ${Number(g.stock) || 0}${g.selling_price == null ? ' · selling price not set' : ` · catalog ${money(g.selling_price)}/pc`}` : 'saved snapshot; catalog row unavailable'}</span></div>` : ''
-        if (!pricingPreview) return
-        if (!has) { pricingPreview.textContent = ''; return }
-        const line = { ...productLineBase(), ...(g ? { product_id: g.id, product_snapshot: catalogSnapshot(g), product_images: catalogImages(g), product_vendor_id: g.preferred_vendor?.id ?? null, product_vendor_name: g.preferred_vendor?.vendor_name || null, product_vendor_sku: g.preferred_vendor?.vendor_sku || null } : {}), sizes: sizesRead(), ...(catalogOnly ? { qty: pieceCount() } : {}), unit_price: Number(productPrice?.value) || 0,
-          decoration_price: Number(decorationPrice?.value) || 0, decoration_flat: Number(decorationFlat?.value) || 0,
-          ...(initialProductLine.decoration_pricing ? { decoration_pricing: { ...initialProductLine.decoration_pricing, garment_price: Number(productPrice?.value) || 0 } } : {}) }
-        let amount = 0; try { amount = lineAmount(line, {}) } catch { amount = 0 }
-        pricingPreview.textContent = `${pieceCount()} pcs · product ${money(Number(productPrice?.value) || 0)}/pc${initialProductLine.decoration_pricing ? ' + saved decoration locations' : ` + decoration ${money(Number(decorationPrice?.value) || 0)}/pc${Number(decorationFlat?.value) ? ` + ${money(Number(decorationFlat.value))} flat` : ''}`} · estimated ${money(amount)} before tax`
-      }
-      productSelect?.addEventListener('change', () => {
-        productApplyRequested = false
-        const g = chosenProduct(), previous = garments.find((x) => Number(x.id) === Number(initialProductLine.product_id))
-        if (g) {
-          const garmentInput = $('#job-garment', bg)
-          if (garmentInput && (!garmentInput.value.trim() || garmentInput.value === initialProductName(previous))) garmentInput.value = initialProductName(g)
-          if (!productCustomerSupplied && (!productPriceManual || !productPrice?.value)) { productPrice.value = g.selling_price ?? 0; productPriceManual = false }
-        }
-        paintProduct()
+      productRows().forEach(wireProductRow)
+      $('#job-product-add', bg)?.addEventListener('click', () => {
+        if (productRows().length >= 50) return toast('A job can carry up to 50 product lines.', true)
+        const index = productRowSequence++
+        productRowsBox.insertAdjacentHTML('beforeend', productRowMarkup({}, index))
+        const row = productRowsBox.lastElementChild
+        wireProductRow(row)
+        const qty = row.querySelector('[data-product-qty]')
+        if (qty && currentJobQuantity() > 0) qty.value = String(currentJobQuantity())
+        const decoration = row.querySelector('[data-decoration-price]')
+        const rate = decorationRateNow()
+        if (decoration && rate != null) decoration.value = String(rate)
+        row.querySelector('[data-product-search]')?.focus()
       })
-      productPrice?.addEventListener('input', () => { productPriceManual = true; productApplyRequested = false; paintProduct() })
-      decorationPrice?.addEventListener('input', paintProduct)
-      decorationFlat?.addEventListener('input', paintProduct)
-      productApply?.addEventListener('click', () => {
-        const g = chosenProduct(); if (!g) return
-        if (productCustomerSupplied) return toast('Customer-supplied garments keep a zero garment charge. Change that choice on the estimate first.', true)
-        if (g.selling_price == null) return toast('Set this product’s selling price in Products first, or enter a manual rate.', true)
-        productPriceManual = false; productApplyRequested = true; productPrice.value = g.selling_price
-        paintProduct(); toast(`Catalog product price ${g.selling_price == null ? 'is not set' : money(g.selling_price)} applied`)
+      on(productRowsBox, '[data-product-remove]', (_e, target) => {
+        const row = target.closest('[data-job-product-row]')
+        if (!row) return
+        // Keep one blank row as the quick-add affordance; removing a saved row is an explicit edit.
+        if (productRows().length === 1) {
+          row.querySelector('[data-product-id]').value = ''
+          row.querySelector('[data-product-search]').value = ''
+          row.querySelector('[data-product-qty]').value = currentJobQuantity() > 0 ? String(currentJobQuantity()) : ''
+          row.querySelector('[data-product-qty]').dataset.manual = '0'
+          row.querySelector('[data-product-price]').value = ''
+          row.querySelector('[data-product-price]').dataset.manual = '0'
+          row.querySelector('[data-decoration-price]').value = decorationRateNow() ?? ''
+          row.dataset.productSource = ''
+          row.dataset.lastProductId = ''
+          row.querySelector('[data-product-meta]').textContent = 'Quantity follows the job unless changed.'
+        } else row.remove()
       })
-      $('#job-garment', bg)?.addEventListener('input', (e) => {
-        const g = chosenProduct()
-        if (g && e.target.value.trim() !== initialProductName(g)) { productSelect.value = ''; paintProduct() }
-      })
-      paintProduct()
+      const productDecorationChanged = () => updateProductDecorationRates(true)
+      $('#job-deco-qty', bg)?.addEventListener('input', syncProductQuantities)
+      $$('[data-deco-qty]', bg).forEach((input) => input.addEventListener('input', syncProductQuantities))
 
-      const pick = $('#job-assigned', bg), addNew = $('#job-assigned-new', bg)
-      if (pick && addNew) {
-        const sync = () => {
-          const adding = pick.value === '__new'
-          addNew.hidden = !adding
-          if (adding) { addNew.focus(); pick.setCustomValidity('') } else addNew.value = ''
-        }
-        pick.addEventListener('change', sync)
-        sync()
+      const assigneeSearch = $('#job-assigned', bg), assigneeSuggestions = $('#job-assigned-suggestions', bg)
+      const assigneeNames = [...new Map([...members.map((m) => m.name), ...knownNames].filter(Boolean).map((name) => [String(name).trim().toLowerCase(), String(name).trim()])).values()]
+      const renderAssigneeSuggestions = (query = '') => {
+        if (!assigneeSearch || !assigneeSuggestions) return
+        const q = query.trim().toLowerCase()
+        const matches = assigneeNames.filter((name) => !q || name.toLowerCase().includes(q)).slice(0, 10)
+        assigneeSuggestions.innerHTML = matches.map((name) => `<button type="button" class="staff-suggestion" role="option" aria-selected="false" data-staff-name="${esc(name)}">${esc(name)}</button>`).join('')
+        assigneeSuggestions.hidden = !matches.length
+        assigneeSearch.setAttribute('aria-expanded', String(matches.length > 0))
+        assigneeSuggestions.querySelectorAll('[data-staff-name]').forEach((button) => {
+          button.onclick = () => {
+            assigneeSearch.value = button.dataset.staffName
+            assigneeSuggestions.hidden = true
+            assigneeSearch.setAttribute('aria-expanded', 'false')
+          }
+        })
       }
+      assigneeSearch?.addEventListener('focus', () => renderAssigneeSuggestions(assigneeSearch.value))
+      assigneeSearch?.addEventListener('blur', () => setTimeout(() => {
+        if (!assigneeSuggestions?.contains(document.activeElement)) { assigneeSuggestions.hidden = true; assigneeSearch.setAttribute('aria-expanded', 'false') }
+      }, 120))
+      assigneeSearch?.addEventListener('input', () => renderAssigneeSuggestions(assigneeSearch.value))
+      assigneeSearch?.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') { assigneeSuggestions.hidden = true; assigneeSearch.setAttribute('aria-expanded', 'false') }
+        if (e.key === 'Enter' && !assigneeSuggestions.hidden) { const first = $('.staff-suggestion', assigneeSuggestions); if (first) { e.preventDefault(); first.click() } }
+      })
       /* Decoration → subtype → size, the same three levels the estimate editor offers. The size
        * list belongs to the subtype, so it is rebuilt when either one above it changes; nothing is
        * priced from here, it is what the work ticket prints and what a reorder repeats. */
@@ -831,8 +856,9 @@ export async function jobForm(job, after, opts) {
           sizePick.innerHTML = sizeFieldOptions(decorations, decoPick.value, subPick.value, '')
           sizePick.disabled = !sizesFor(decorations, decoPick.value, subPick.value).length
         }
-        decoPick.addEventListener('change', syncSubs)
-        subPick.addEventListener('change', syncSizes)
+        decoPick.addEventListener('change', () => { syncSubs(); productDecorationChanged() })
+        subPick.addEventListener('change', () => { syncSizes(); productDecorationChanged() })
+        sizePick.addEventListener('change', productDecorationChanged)
       }
 
       /* Decoration lines 2..8. Each row is the same three dependent lists as line 1, and the
@@ -856,7 +882,6 @@ export async function jobForm(job, after, opts) {
           qty: $('[data-deco-qty]', row)?.value || '',
         }))
         jsonField.value = extraDecorations([first, ...extras])
-        if (catalogOnly) paintProduct()
       }
       const wireRow = (row) => {
         const m = $('[data-deco-method]', row), s = $('[data-deco-sub]', row), z = $('[data-deco-size]', row)
@@ -1015,10 +1040,9 @@ export async function jobForm(job, after, opts) {
       })
       onceClick($('#save', bg), job ? 'Saving…' : 'Creating…', async () => {
         const d = formData(bg)
-        if (d.assigned_to === '__new') d.assigned_to = String($('#job-assigned-new', bg)?.value || '').trim()
         if (!d.title?.trim()) return toast('Job title is required', true)
-        // The dropdown's "+ Someone else…" needs a name; an empty one would save the sentinel.
-        if (!d.assigned_to) delete d.assigned_to
+        if (!String(d.assigned_to || '').trim()) delete d.assigned_to
+        else d.assigned_to = String(d.assigned_to).trim()
         if (!job && !d.contact_id) return toast(contacts.length ? 'Choose a customer for this job first' : 'Add a customer first', true)
         if (job) d.contact_id = job.contact_id
         /* What the job is made of, in the one text field POST and PUT parse into a real size grid.
@@ -1035,34 +1059,71 @@ export async function jobForm(job, after, opts) {
           decoration: d.decoration, decoration_subtype: d.decoration_subtype, decoration_qty: d.decoration_qty,
           decorations: d.decorations,
         }).map((l) => Number(l.qty) || 0).filter((n) => n > 0)
-        if (catalogOnly && pieceCount() <= 0) return toast('Enter a quantity for this catalog product before saving.', true)
-        if (catalogOnly && !chosenProduct() && !savedProductSelected()) return toast('Choose a catalog product before saving.', true)
-        if (sizeTxt) d.quantities = sizeTxt
-        else if (catalogOnly) d.quantities = `${pieceCount()} pieces`
-        else if (lineQtys.length) d.quantities = `${Math.max(...lineQtys)} pieces`
-        else if (job) delete d.quantities
-        if (productSelect && !productSelect.disabled && existingJobLines.length <= 1) {
-          const g = chosenProduct(), sizes = catalogOnly ? {} : sizesRead(), flatQty = catalogOnly ? pieceCount() : 0
-          if (!catalogOnly && g && !sizeTotal(sizes)) return toast('Enter the size quantities for this product before saving.', true)
-          if (g || initialProductLine.product_id) {
-            const description = catalogOnly ? (g ? initialProductName(g) : (initialProductLine.description || initialProductLine.garment || '')) : (d.garment || (g ? initialProductName(g) : ''))
-            const line = { ...productLineBase(), sizes, ...(catalogOnly ? { qty: flatQty } : {}), description, garment: description }
-            if (catalogOnly) { line.sizes = {}; line.qty = flatQty; delete line.quantity }
-            if (g) {
-              d.garment = line.garment
-              Object.assign(line, { product_id: g.id, product_snapshot: catalogSnapshot(g), product_sku: g.sku, product_name: g.name, product_cost: g.cost,
-                product_vendor_id: g.preferred_vendor?.id ?? null, product_vendor_name: g.preferred_vendor?.vendor_name || null, product_vendor_sku: g.preferred_vendor?.vendor_sku || null, product_images: catalogImages(g),
-                product_price: g.selling_price, mockup_picture: g.mockup_picture, unit_price: Number(productPrice?.value) || 0,
-                price_source: productPriceManual ? 'manual' : 'product', decoration_price: Number(decorationPrice?.value) || 0, decoration_flat: Number(decorationFlat?.value) || 0,
-                ...(productApplyRequested ? { apply_product_price: true } : {}) })
-              if (initialProductLine.decoration_pricing) line.decoration_pricing = { ...initialProductLine.decoration_pricing, garment_price: Number(productPrice?.value) || 0 }
-            } else if (!savedProductSelected()) {
-              for (const key of ['product_id','product_line_key','product_snapshot','product_sku','product_name','product_cost','product_price','product_vendor_id','product_vendor_name','product_vendor_sku','product_images','mockup_picture','price_source','product_price_missing','apply_product_price','refresh_product_price']) delete line[key]
-              if (line.decoration_pricing && !line.decoration_pricing.locations?.length) { line.unit_price = Number(line.decoration_pricing.garment_price) || 0; delete line.decoration_pricing }
-            }
-            d.line_sizes = [line]
+        const selectedRows = []
+        for (const row of productRows()) {
+          const id = row.querySelector('[data-product-id]')?.value || ''
+          const search = row.querySelector('[data-product-search]')?.value.trim() || ''
+          if (!id) {
+            if (search) return toast('Choose a catalog product from the suggestions.', true)
+            continue
           }
+          const source = row.dataset.productSource
+          const prior = source === '' ? {} : (catalogProductLines[Number(source)] || {})
+          const g = garments.find((item) => Number(item.id) === Number(id)) || null
+          if (!g && !prior.product_snapshot) return toast('That catalog product is no longer available. Refresh and choose another.', true)
+          const qtyInput = row.querySelector('[data-product-qty]')
+          const qty = Math.trunc(Number(qtyInput?.value) || 0)
+          if (qty <= 0) return toast('Enter a quantity for each catalog product.', true)
+          const priceInput = row.querySelector('[data-product-price]')
+          const manualPrice = priceInput?.dataset.manual === '1'
+          const priceRaw = String(priceInput?.value ?? '').trim()
+          const sellingPrice = priceRaw === '' ? (g?.selling_price ?? prior.product_price ?? prior.unit_price) : Number(priceRaw)
+          if (sellingPrice == null || !Number.isFinite(Number(sellingPrice)) || Number(sellingPrice) < 0)
+            return toast('Set a catalog selling price or enter a manual price for each product.', true)
+          const decorationInput = row.querySelector('[data-decoration-price]')
+          const decorationRaw = String(decorationInput?.value ?? '').trim()
+          const decorationRate = decorationRaw === '' ? (decorationRateNow() ?? 0) : Number(decorationRaw)
+          if (!Number.isFinite(decorationRate) || decorationRate < 0) return toast('Enter a valid decoration price.', true)
+          const priorSizes = prior.sizes && typeof prior.sizes === 'object' ? prior.sizes : {}
+          const keepSizedSplit = sizeTotal(priorSizes) > 0 && lineQty(prior) === qty
+          const description = g ? initialProductName(g) : (prior.description || prior.garment || prior.product_snapshot?.name || 'Saved catalog product')
+          const line = { ...prior, product_id: Number(id), description, garment: description, sizes: keepSizedSplit ? priorSizes : {},
+            ...(keepSizedSplit ? {} : { qty }), unit_price: Number(sellingPrice),
+            decoration_price: decorationRate,
+            decoration_flat: Number(row.querySelector('[data-product-flat]')?.value) || 0,
+            price_source: manualPrice ? 'manual' : 'product' }
+          if (keepSizedSplit) delete line.qty
+          // The selected top-level decoration pricing is the default for every garment line. A
+          // manual rate stays editable, while estimate-only location panels are replaced by this
+          // job's explicit per-piece decoration rate when this product line is edited.
+          delete line.decoration_pricing
+          delete line.apply_product_price
+          delete line.refresh_product_price
+          if (g) Object.assign(line, { product_id: g.id, product_snapshot: catalogSnapshot(g), product_sku: g.sku,
+            product_name: g.name, product_cost: g.cost, product_vendor_id: g.preferred_vendor?.id ?? null,
+            product_vendor_name: g.preferred_vendor?.vendor_name || null, product_vendor_sku: g.preferred_vendor?.vendor_sku || null,
+            product_images: catalogImages(g), product_price: g.selling_price, mockup_picture: g.mockup_picture,
+            ...(!manualPrice && g.selling_price != null ? { apply_product_price: true } : {}) })
+          selectedRows.push(line)
         }
+        const savedCatalogExists = catalogProductLines.length > 0
+        const preservedLegacyLines = savedCatalogExists
+          ? existingJobLines.filter((line) => !line.product_id && !line.product_snapshot)
+          : []
+        if (selectedRows.length && catalogOnly && pieceCount() <= 0)
+          return toast('Enter the job quantity before saving.', true)
+        if (savedCatalogExists && !selectedRows.length && !preservedLegacyLines.length)
+          return toast('Keep at least one catalog product on the job.', true)
+        if (selectedRows.length) d.line_sizes = [...preservedLegacyLines, ...selectedRows]
+        else if (savedCatalogExists && preservedLegacyLines.length) d.line_sizes = preservedLegacyLines
+        if (job && !catalogOnly) {
+          // The legacy size grid is not editable here. Leaving quantities out tells PUT to retain
+          // the saved counts instead of flattening or clearing them from decoration totals.
+          delete d.quantities
+        } else if (sizeTxt) d.quantities = sizeTxt
+        else if (selectedRows.length) d.quantities = `${pieceCount()} pieces`
+        else if (lineQtys.length) d.quantities = `${Math.max(...lineQtys)} pieces`
+        else delete d.quantities
         try {
           const saved = job ? await api.put(`/api/jobs/${job.id}`, d) : await api.post('/api/jobs', d)
           closeModal()

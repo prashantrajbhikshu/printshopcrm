@@ -7,10 +7,10 @@ import { quickDates, stockResultNotice } from '../public/js/core.js'
 
 /**
  * "On the jobs page the employee's own task should be highlighted, with an option to see only
- * their tasks or all of them. And when creating a job, a dropdown of employee names."
+ * their tasks or all of them. And when creating a job, searchable suggestions for employee names."
  *
- * Driven in a DOM, not read off the source: the board renders real cards and the form renders a
- * real <select>, so what is asserted here is what a person sees.
+ * Driven in a DOM, not read off the source: the board renders real cards and the form markup that
+ * opens in the modal, so what is asserted here is what a person sees.
  */
 const source = readFileSync(new URL('../public/js/views/board.js', import.meta.url), 'utf8')
   .replace(/^import[^\n]+\n/gm, '')
@@ -21,7 +21,7 @@ const source = readFileSync(new URL('../public/js/views/board.js', import.meta.u
 const tick = () => new Promise((r) => setImmediate(r))
 
 /** A tiny DOM: enough for innerHTML scanning, $ lookups, and the event bindings the board uses. */
-function fixture({ d: board, staff, detail, customers }) {
+function fixture({ d: board, staff, detail, customers, products = [], decorations = [] }) {
   const nodes = new Map()
   class Node {
     constructor(id) { this.id = id; this.html = ''; this.value = ''; this.hidden = false; this.listeners = {}; this.bound = {}; this.choices = []; this.style = {}; this.textContent = ''; this.dataset = {}; this.disabled = false }
@@ -53,7 +53,8 @@ function fixture({ d: board, staff, detail, customers }) {
       if (path === '/api/contacts') return { contacts: customers || [{ id: 1, name: 'Acme Tees' }] }
       // The type-ahead asks the server for a search; the same book answers it.
       if (path.startsWith('/api/contacts?')) return { contacts: customers || [{ id: 1, name: 'Acme Tees' }] }
-      if (path === '/api/products') return { garments: [] }
+      if (path === '/api/products') return { garments: products }
+      if (path === '/api/decorations/picker') return { decorations }
       if (/^\/api\/jobs\/\d+$/.test(path)) return detail || { id: 1, art: [] }
       return {}
     },
@@ -101,7 +102,7 @@ function fixture({ d: board, staff, detail, customers }) {
     document: { activeElement: null, body: new Node('body'), getElementById: (k) => (nodes.get(k) && nodes.get(k).html?.includes(`id="${k}"`) ? nodes.get(k) : null) },
     location: { hash: '#/board' }, URLSearchParams, setTimeout, clearTimeout,
   })
-  vm.runInContext(source + '\n;globalThis.__board = boardView; globalThis.__form = jobForm; globalThis.__options = assigneeOptions; globalThis.__detail = jobDetailView', ctx)
+  vm.runInContext(source + '\n;globalThis.__board = boardView; globalThis.__form = jobForm; globalThis.__options = assigneeOptions; globalThis.__detail = jobDetailView; globalThis.__decorationPriceFor = decorationPriceFor', ctx)
   return { ctx, view, calls, saved, bindings, api, nodes, modal: () => ctx.__lastModal }
 }
 
@@ -238,54 +239,111 @@ test('a picker left on someone who has left the shop falls back to Everyone, onc
   assert.match(asked.pop(), /assignee=all/, 'and it falls back to the whole board')
 })
 
-test('the job form offers the shop\'s employees in a dropdown, not a blank text box', async () => {
+test('the job form offers compact autocomplete suggestions for employee names', async () => {
   const f = fixture({ d: board(), staff: { members: [{ id: 1, name: 'Marco' }, { id: 2, name: 'Priya Shah' }], known: [] } })
   let mounted = null
   f.ctx.modal = (opts) => { mounted = opts }
   await f.ctx.__form(null, () => {})
-  // Matched on the attributes that matter, not the exact tag: the select also carries an
-  // aria-describedby now that the visible help sentence was removed from the form.
-  assert.match(mounted.body, /<select class="input" id="job-assigned" name="assigned_to"[^>]*>/)
-  assert.match(mounted.body, /<option value="Marco">Marco<\/option>/)
-  assert.match(mounted.body, /<option value="Priya Shah">Priya Shah<\/option>/)
-  assert.match(mounted.body, /<option value="">Unassigned<\/option>/)
-  // A typed name that predates logins is carried as the selected option rather than dropped.
-  const carried = f.ctx.__options([{ id: 1, name: 'Marco' }], 'Press 1', [])
-  assert.match(carried, /<option value="Press 1" selected>Press 1<\/option>/)
+  assert.match(mounted.body, /<input class="input" id="job-assigned" name="assigned_to"[^>]*role="combobox"/)
+  assert.match(mounted.body, /id="job-assigned-suggestions" role="listbox" hidden/)
+  assert.match(source, /members\.map\(\(m\) => m\.name\), \.\.\.knownNames/)
+  assert.match(source, /class="staff-suggestion"[\s\S]*data-staff-name=/)
+  assert.match(mounted.body, /Choose a team name from suggestions/)
 })
 
-test('a shop with no logins and no assignments keeps the plain text field it always had', async () => {
+test('editing an existing job no longer shows the legacy size grid or free-text garment field', async () => {
+  const f = fixture({ d: board(), staff: { members: [] } })
+  await f.ctx.__form(job({
+    id: 41, contact_id: 1, garment: 'Legacy style tee', sizes: { S: 8, M: 16 },
+    line_sizes: JSON.stringify([{ garment: 'Legacy style tee', sizes: { S: 8, M: 16 } }]),
+  }), () => {})
+  const body = f.ctx.__lastModal.body
+  assert.ok(!body.includes('id="job-sizes"'), 'the old per-size grid is removed from Edit')
+  assert.ok(!body.includes('data-job-size='), 'no legacy size inputs remain')
+  assert.ok(!body.includes('id="job-garment"'), 'the old free-text garment field is removed')
+  assert.match(body, /data-product-search/, 'the searchable catalog product picker remains available')
+  assert.match(body, /Catalog product/)
+  assert.doesNotMatch(body, /Catalog product \/ blank/)
+  assert.match(body, /id="job-product-add"[^>]*>＋ Add another product/)
+  assert.match(body, /data-product-qty/)
+  assert.match(body, /Selling price \/ pc/)
+  assert.match(body, /Decoration \/ pc/)
+})
+
+test('decoration price defaults from the selected method, subtype, and size', () => {
+  const f = fixture({ d: board(), staff: { members: [] } })
+  const sheets = [{ name: 'Screen Print', subtypes: [{ name: 'Front', active: true, sizes: [
+    { name: 'Full', price: 3.25 }, { name: 'Pocket', price: 1.5 },
+  ] }] }]
+  assert.equal(f.ctx.__decorationPriceFor(sheets, 'screen print', 'front', 'full'), 3.25)
+  assert.equal(f.ctx.__decorationPriceFor(sheets, 'Screen Print', 'Front', 'Back'), null)
+})
+
+test('each product starts at the job quantity, catalog selling price, and selected decoration rate', async () => {
+  const f = fixture({
+    d: board(), staff: { members: [] },
+    products: [{ id: 7, brand: 'Shop', style: 'T7', name: 'Everyday Tee', sku: 'T7', selling_price: 14.5, stock: 20 }],
+    decorations: [{ name: 'Screen Print', subtypes: [{ name: 'Front', active: true, sizes: [{ name: 'Full', price: 2.75 }] }] }],
+  })
+  await f.ctx.__form(job({
+    id: 43, pieces: 300, decoration: 'Screen Print', decoration_subtype: 'Front', decoration_size: 'Full', decoration_qty: 300,
+    lines: [{ product_id: 7, product_name: 'Everyday Tee', product_price: 14.5, description: 'Shop T7 Everyday Tee', sizes: {}, qty: 300, unit_price: 14.5 }],
+  }), () => {})
+  const body = f.ctx.__lastModal.body
+  assert.match(body, /data-product-qty[^>]*value="300"/)
+  assert.match(body, /data-product-price[^>]*value="14\.5"/)
+  assert.match(body, /data-decoration-price[^>]*value="2\.75"/)
+})
+
+test('catalog product is optional when creating a job', () => {
+  assert.match(source, /Optional\. Add one or more products/)
+  assert.match(source, /if \(selectedRows\.length && catalogOnly && pieceCount\(\) <= 0\)/,
+    'a quantity is required by the product editor only if a catalog product was selected')
+  assert.doesNotMatch(source, /Choose at least one catalog product before saving/)
+})
+
+test('the product editor creates one sleek row per saved catalog line and exposes Add another product', async () => {
+  const f = fixture({ d: board(), staff: { members: [] } })
+  await f.ctx.__form(job({
+    id: 42, pieces: 300,
+    lines: [
+      { product_id: 11, product_name: 'Shop Tee', product_price: 12, description: 'Shop Tee', sizes: {}, qty: 300, unit_price: 12 },
+      { product_id: 12, product_name: 'Shop Hoodie', product_price: 28, description: 'Shop Hoodie', sizes: {}, qty: 120, unit_price: 28 },
+    ],
+  }), () => {})
+  const body = f.ctx.__lastModal.body
+  assert.equal((body.match(/data-job-product-row/g) || []).length, 2)
+  assert.equal((body.match(/data-product-search/g) || []).length, 2)
+  assert.match(body, /id="job-product-add"[^>]*>＋ Add another product/)
+  assert.doesNotMatch(body, /Catalog product \/ blank/)
+})
+
+test('a shop without staff suggestions can still type an assignee', async () => {
   const f = fixture({ d: board({ me: null, staffed: 0, mine: 0 }), staff: { members: [], known: [] } })
   let mounted = null
   f.ctx.modal = (opts) => { mounted = opts }
   await f.ctx.__form(null, () => {})
-  // A <select> holding one option and a "Someone else…" escape is worse than the input this has
-  // always been, and a one-person shop has nobody to pick.
-  assert.doesNotMatch(mounted.body, /<select class="input" id="job-assigned"/)
   assert.match(mounted.body, /<input class="input" id="job-assigned" name="assigned_to"/)
-  assert.match(mounted.body, /Add your team in Settings/)
+  assert.match(mounted.body, /Add staff logins in Settings to see team suggestions/)
 })
 
-test('a shop without logins still picks from the names already on the board', async () => {
+test('a shop without logins still suggests assignees already used on the board', async () => {
   const f = fixture({ d: board(), staff: { members: [], known: ['Marco', 'Priya'] } })
   let mounted = null
   f.ctx.modal = (opts) => { mounted = opts }
   await f.ctx.__form(null, () => {})
-  assert.match(mounted.body, /id="job-assigned"/)
-  assert.match(mounted.body, /<option value="Marco">Marco<\/option>/)
-  // …and can add one that is not there yet.
-  assert.match(mounted.body, /<option value="__new">\+ Someone else…<\/option>/)
-  assert.match(mounted.body, /id="job-assigned-new"/)
+  assert.match(mounted.body, /id="job-assigned-suggestions"/)
+  assert.match(source, /\.\.\.knownNames/)
+  assert.match(mounted.body, /placeholder="Type an employee name"/)
 })
 
-test('editing a job keeps its current assignee selected', async () => {
+test('editing a job keeps its current assignee in the suggestion input', async () => {
   const f = fixture({ d: board(), staff: { members: [{ id: 1, name: 'Marco' }, { id: 2, name: 'Priya Shah' }], known: [] } })
   let mounted = null
   f.ctx.modal = (opts) => { mounted = opts }
   await f.ctx.__form({ id: 5, job_number: 'JOB-5', title: 'Hats', contact_id: 1, assigned_to: 'Priya Shah' }, () => {})
-  const select = mounted.body.match(/<select class="input" id="job-assigned"[\s\S]*?<\/select>/)[0]
-  assert.match(select, /<option value="Priya Shah" selected>Priya Shah<\/option>/)
-  assert.doesNotMatch(select, /<option value="Marco" selected>/)
+  assert.match(mounted.body, /id="job-assigned"[^>]*value="Priya Shah"/)
+  assert.match(mounted.body, /id="job-assigned-suggestions"/)
 })
 
 /* ---------------------------------------------------------------------------------------------
@@ -520,7 +578,8 @@ test('coming back with a new customer reopens the job with them already chosen',
     'and the extra decoration keeps its own')
   // The old free-text garment in a parked draft must not recreate the removed input. New jobs
   // offer one catalog choice instead; legacy sized-job coverage below still exercises the grid.
-  assert.match(mounted.body, /id="job-product"/)
+  assert.match(mounted.body, /data-job-product-row/)
+  assert.match(mounted.body, /data-product-search/)
   assert.ok(!mounted.body.includes('id="job-garment"'))
   assert.ok(!mounted.body.includes('id="job-sizes"'))
   assert.match(mounted.body, /value="2026-12-20"/)

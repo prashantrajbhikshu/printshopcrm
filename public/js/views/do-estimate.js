@@ -1,22 +1,17 @@
 import { api, $, esc, money, setPage, toast, go, on, copyText, guardLeave, confirmModal } from '../core.js'
 import { customerPicker } from '../shared/customer-picker.js'
-import { fetchStock, knownStock, paintStock, stampSkus } from '../shared/stock.js'
 import { sizesFor } from './board.js'
 
 /**
  * Make an estimate — the guided way.
  *
  * The estimate editor is a spreadsheet: a blank row, a Rate box that starts at $0.00, and the
- * shop's own pricing hidden behind "Price calculator" and "From a price matrix". Someone who just
- * wants to quote 48 hoodies has to know all of that first. This asks three plain questions —
- * who, what, how it's decorated — and prices it live with the same engine every other quoting path
- * uses (POST /api/quick-price → priceIntakeLive). The editor is still one click away for anything
- * unusual, and the estimate this makes is an ordinary one the editor can open.
+ * shop's own pricing hidden behind "Price calculator" and "From a price matrix". This guided path
+ * uses the shop's decoration → subtype → size sheet, one total quantity, an optional catalog
+ * product, and separate print directions/customer notes. Pricing is previewed through
+ * POST /api/quick-price; the estimate it creates remains editable in the full editor.
  */
 
-const SIZE_ROW = ['XS', 'S', 'M', 'L', 'XL', '2XL', '3XL']
-const MORE_SIZES = ['4XL', '5XL', 'YS', 'YM', 'YL', 'YXL', 'OSFA']
-const SPOTS = ['Front', 'Back', 'Left Chest', 'Right Chest', 'Left Sleeve', 'Right Sleeve', 'Hood', 'Yoke']
 // What a decoration method is called on the button, when the shop's price book uses trade names.
 const FRIENDLY = { 'Screen Print': 'Screen print', 'DTF Transfer': 'DTF transfer', 'UV DTF': 'UV DTF' }
 
@@ -25,31 +20,39 @@ let priceTimer = null
 let priceSeq = 0
 
 const blankOrder = () => ({
-  garment: '', garment_color: '', sizes: {}, total_pieces: 0, decoration: 'Screen Print',
-  locations: [{ name: 'Front', colors: 1 }], dark_garment: false,
+  garment: '', product_id: null, sizes: {}, total_pieces: 0, decoration: '',
+  subtype: '', size: '', include_setup: false, print_instructions: '', notes: '',
+  // The legacy price book needs a placement for its service calculation. Placement details are
+  // captured in the print instructions below rather than an obsolete garment-color/size grid.
+  locations: [{ name: 'Front', colors: 1 }],
 })
 
 export async function doEstimateView() {
   clearTimeout(priceTimer)
-  state = { step: 1, contact: null, order: blankOrder(), services: [], decorations: [], subtypeSizes: [], priced: null, created: null, moreSizes: false }
+  state = { step: 1, contact: null, order: blankOrder(), services: [], decorations: [], products: [], subtypeSizes: [], priced: null, created: null }
   setPage('Make an estimate', '', '<a href="#/">Home</a> /')
   // Leaving with a half-built order loses it, and nothing was saved yet — ask once.
   guardLeave((to) => {
-    const typed = state && state.step === 2 && !state.created && (state.order.garment || piecesOf(state.order))
+    const typed = state && state.step === 2 && !state.created && (state.order.garment || state.order.product_id || piecesOf(state.order) || state.order.subtype || state.order.size || state.order.print_instructions || state.order.notes)
     if (!typed) return true
     confirmModal('Leave this estimate?', 'Nothing has been saved yet. Leaving now throws away what you picked.', () => { state.step = 0; go(to) }, 'Leave')
     return false
   })
-  // The price book still answers "what does this method cost per piece", and the decoration sheet
-  // answers "what sizes is it sold in". Both are fetched together; either failing leaves the other
-  // working, and neither blocks a quote.
-  const [pb, picker] = await Promise.all([
+  // Read the shop's dynamic decoration sheet, product catalog and legacy price book together.
+  // A failure in any optional source should not prevent a quote from being drafted.
+  const [pb, picker, catalog] = await Promise.all([
     api.get('/api/pricebook').catch(() => null),
     api.get('/api/decorations/picker').catch(() => null),
+    api.get('/api/products').catch(() => ({ garments: [] })),
   ])
   state.decorations = picker?.decorations || []
-  state.services = (pb?.services || []).map((s) => ({ name: s.name, axis: s.axis }))
+  state.products = catalog?.garments || []
+  // Prefer the shop's active decoration sheet; the price book is a compatibility fallback for
+  // shops that have not configured the newer decoration picker yet.
+  state.services = state.decorations.filter((d) => d.active !== false).map((d) => ({ name: d.name, axis: pb?.services?.find((s) => s.name === d.name)?.axis || 'colors' }))
+  if (!state.services.length) state.services = (pb?.services || []).map((s) => ({ name: s.name, axis: s.axis }))
   if (!state.services.length) state.services = [{ name: 'Screen Print', axis: 'colors' }]
+  if (!state.order.decoration || !state.services.some((s) => s.name === state.order.decoration)) state.order.decoration = state.services[0].name
   const params = new URLSearchParams(location.hash.split('?')[1] || '')
   const preset = +params.get('contact')
   if (preset) {
@@ -66,9 +69,9 @@ const flatQuantity = (it) => {
   if (!it.sizes) return it
   const { sizes, ...rest } = it
   const qty = Object.values(sizes).reduce((a, n) => a + (Number(n) || 0), 0)
-  return { ...rest, qty, detail: [rest.detail, 'Sizes to come'].filter(Boolean).join(' · ') }
+  return { ...rest, qty }
 }
-const axisOf = (name) => state.services.find((s) => s.name === name)?.axis || 'colors'
+const productName = (g) => [g?.brand, g?.style, g?.name].filter(Boolean).join(' ')
 
 function stepper() {
   const steps = ['Who is it for?', 'What do they want?', 'Send it']
@@ -102,8 +105,6 @@ function drawWhat() {
   const o = state.order
   const c = state.contact
   const deco = o.decoration
-  const axis = axisOf(deco)
-  const colorAxis = axis === 'colors'
   $('#g-body').innerHTML = `<div class="guide-split">
     <section class="guide-card">
       <div class="guide-who">For <strong>${esc(c.name)}</strong>${c.company ? ` · ${esc(c.company)}` : ''} <button type="button" class="linkbtn" id="g-change">Change</button></div>
@@ -111,52 +112,34 @@ function drawWhat() {
       <details class="guide-paste" id="g-paste">
         <summary>Got an email or text from them? Paste it and we’ll fill this in.</summary>
         <label class="sr-only" for="g-paste-text">Their message</label>
-        <textarea class="input" id="g-paste-text" rows="5" placeholder="e.g. Need 48 navy Gildan 18500 hoodies, 6 S 14 M 16 L 8 XL 4 2XL, 2 color front and 1 color back"></textarea>
+        <textarea class="input" id="g-paste-text" rows="5" placeholder="e.g. Need 48 embroidered caps, ABC1 3-inch logo on the front, please match last year's thread colors"></textarea>
         <button type="button" class="btn secondary" id="g-paste-go">Fill it in for me</button>
       </details>
 
       <h2 class="guide-q">What are they getting?</h2>
+      <div class="field"><label for="g-product-search">Your product (optional)</label>
+        <div class="product-suggest-box"><input class="input" id="g-product-search" type="search" autocomplete="off" role="combobox" aria-autocomplete="list" aria-controls="g-product-suggestions" aria-expanded="false" value="${o.product_id ? esc(productName(state.products.find((g) => Number(g.id) === Number(o.product_id)))) : ''}" placeholder="Type to search your product catalog">
+          <div class="product-suggestions" id="g-product-suggestions" role="listbox" hidden></div></div>
+        <p class="guide-hint">Start typing to pick a saved product and use its selling price. Or leave this blank and describe a custom/customer-supplied item.</p></div>
       <div class="grid2">
-        <div class="field"><label for="g-garment">Item</label><input class="input" id="g-garment" value="${esc(o.garment)}" placeholder="Gildan 5000 T-shirt" autocomplete="off"></div>
-        <div class="field"><label for="g-color">Color</label><input class="input" id="g-color" value="${esc(o.garment_color)}" placeholder="Black" autocomplete="off"></div>
+        <div class="field"><label for="g-garment">Item description</label><input class="input" id="g-garment" value="${esc(o.garment)}" placeholder="e.g. customer-supplied hoodie" autocomplete="off" ${o.product_id ? 'disabled' : ''}></div>
+        <div class="field"><label for="g-total">Quantity</label><input class="input" id="g-total" type="number" min="1" step="1" inputmode="numeric" value="${o.total_pieces || ''}" placeholder="e.g. 48"></div>
       </div>
 
-      <h2 class="guide-q">How many of each size?</h2>
-      <div class="size-grid" id="g-sizes">${[...SIZE_ROW, ...(state.moreSizes ? MORE_SIZES : [])].map((s) => `<label class="size-box"><span>${s}</span>
-        <input class="input" type="number" min="0" inputmode="numeric" data-size="${s}" value="${o.sizes[s] || ''}" placeholder="0" aria-label="${s} quantity"><i class="sz-stock" data-st="${s}"></i></label>`).join('')}</div>
-      <div class="stock-line" id="g-stock" data-stockline hidden></div>
-      <div class="guide-row">
-        ${state.moreSizes ? '' : '<button type="button" class="linkbtn" id="g-more-sizes">＋ More sizes (4XL, youth…)</button>'}
-        <span class="spacer"></span>
-        <label class="guide-total" for="g-total">Don’t know sizes yet? Total pieces <input class="input" id="g-total" type="number" min="0" inputmode="numeric" value="${o.total_pieces || ''}" placeholder="0"></label>
-      </div>
-
-      <h2 class="guide-q">How is it decorated?</h2>
-      <div class="choice-row" id="g-deco" role="radiogroup" aria-label="Decoration">${state.services.map((s) => `<button type="button" class="choice${s.name === deco ? ' on' : ''}" role="radio" aria-checked="${s.name === deco}" data-deco="${esc(s.name)}">${esc(FRIENDLY[s.name] || s.name)}</button>`).join('')}</div>
-
+      <h2 class="guide-q">Decoration</h2>
+      <div class="field"><label for="g-deco">Decoration</label>
+        <select class="input" id="g-deco">${state.services.map((s) => `<option value="${esc(s.name)}" ${s.name === deco ? 'selected' : ''}>${esc(FRIENDLY[s.name] || s.name)}</option>`).join('')}</select></div>
       <div class="grid2" id="g-shape">
-        <div class="field"><label for="g-subtype">Subtype <span class="dim" style="font-weight:400">optional</span></label>
+        <div class="field"><label for="g-subtype">Subtype</label>
           <select class="input" id="g-subtype" aria-label="Decoration subtype"></select></div>
-        <div class="field"><label for="g-size">Size <span class="dim" style="font-weight:400">optional</span></label>
+        <div class="field"><label for="g-size">Decoration size</label>
           <select class="input" id="g-size" aria-label="Decoration size"></select></div>
       </div>
-
-      <h2 class="guide-q">Where does it go?</h2>
-      <div class="spots" id="g-spots">${o.locations.map((l, i) => `<div class="spot">
-        <label class="sr-only" for="g-spot-${i}">Print location ${i + 1}</label>
-        <select class="input" id="g-spot-${i}" data-spot="${i}">${SPOTS.map((s) => `<option${s === l.name ? ' selected' : ''}>${s}</option>`).join('')}</select>
-        ${colorAxis ? `<label class="spot-colors">Ink colors
-          <select class="input" data-colors="${i}" aria-label="Ink colors for location ${i + 1}">${[1, 2, 3, 4, 5, 6, 7, 8].map((n) => `<option${n === l.colors ? ' selected' : ''}>${n}</option>`).join('')}</select></label>` : ''}
-        ${o.locations.length > 1 ? `<button type="button" class="del" data-rm-spot="${i}" aria-label="Remove location ${i + 1}">&times;</button>` : ''}
-      </div>`).join('')}</div>
-      <button type="button" class="btn ghost sm" id="g-add-spot">＋ Add another spot</button>
-      ${axis === 'stitches' ? `<div class="field narrow guide-extra"><label for="g-stitches">Stitch count <span class="dim" style="font-weight:400">optional</span></label>
-        <input class="input" id="g-stitches" type="number" min="0" step="500" inputmode="numeric" placeholder="8000" value="${o.stitches || ''}">
-        <p class="guide-hint">Embroidery is priced by stitches. A left-chest logo is usually 5,000–8,000; a full back can be 20,000 or more. Leave it blank to price a typical logo.</p></div>` : ''}
-      ${axis === 'area' ? `<div class="field narrow guide-extra"><label for="g-area">Print size in square inches <span class="dim" style="font-weight:400">optional</span></label>
-        <input class="input" id="g-area" type="number" min="0" step="1" inputmode="numeric" placeholder="50" value="${o.print_area || ''}">
-        <p class="guide-hint">Width × height of the print. A 4 × 4 left chest is 16; a 12 × 14 full front is 168. Leave it blank to price a mid-size print.</p></div>` : ''}
-      ${colorAxis ? `<label class="guide-check"><input type="checkbox" id="g-dark"${o.dark_garment ? ' checked' : ''}> Dark shirt (adds a white underbase)</label>` : ''}
+      <label class="guide-check"><input type="checkbox" id="g-include-setup"${o.include_setup ? ' checked' : ''}> Include setup / design fee <span class="dim">(optional)</span></label>
+      <div class="field"><label for="g-instructions">Print instructions</label>
+        <textarea class="input" id="g-instructions" rows="3" maxlength="4000" placeholder="Placement, artwork, colors, thread, finish, or any special production direction">${esc(o.print_instructions)}</textarea></div>
+      <div class="field"><label for="g-notes">Estimate notes <span class="dim" style="font-weight:400">customer-visible</span></label>
+        <textarea class="input" id="g-notes" rows="2" maxlength="4000" placeholder="Turnaround, approvals, or other notes for the customer">${esc(o.notes)}</textarea></div>
     </section>
 
     <div class="price-dock" id="g-dock" hidden><span class="price-dock-v" id="g-dock-v"></span><button type="button" class="btn primary" id="g-dock-go">Create →</button></div>
@@ -169,64 +152,69 @@ function drawWhat() {
   </div>`
 
   $('#g-change').onclick = () => { state.step = 1; draw() }
-  // Live distributor stock under the size boxes (shared/stock.js). Advisory: it is asked for after
-  // typing settles, an answer for text that has since changed is dropped, and nothing waits on it.
-  const showStock = () => { const grid = $('#g-sizes'); if (grid) paintStock(grid, knownStock(o.garment, o.garment_color), o.sizes) }
-  const askStock = (opts = {}) => {
-    const garment = o.garment, color = o.garment_color
-    fetchStock(garment, { color, ...opts }).then(() => { if (o.garment === garment && o.garment_color === color) showStock() })
+  const productSearch = $('#g-product-search'), suggestions = $('#g-product-suggestions')
+  const renderProductSuggestions = (query = '') => {
+    const q = query.trim().toLowerCase()
+    const matches = state.products.filter((g) => !q || [productName(g), g.sku, g.style].some((v) => String(v || '').toLowerCase().includes(q))).slice(0, 8)
+    suggestions.innerHTML = matches.map((g) => `<button type="button" class="product-suggestion" role="option" aria-selected="false" data-product-id="${Number(g.id)}"><strong>${esc(productName(g))}</strong><span>${g.sku ? `SKU ${esc(g.sku)} · ` : ''}${g.selling_price == null ? 'Selling price not set' : `${money(g.selling_price)} / pc`}</span></button>`).join('')
+    suggestions.hidden = !matches.length
+    productSearch.setAttribute('aria-expanded', String(matches.length > 0))
   }
-  let stockTimer = 0
-  const askStockSoon = () => { clearTimeout(stockTimer); stockTimer = setTimeout(askStock, 700) }
-  // On #g-stock, which this render just made — never on a container that outlives the redraw.
-  on($('#g-stock'), '[data-stock-refresh]', (e) => { e.preventDefault(); askStock({ refresh: true }) })
-  showStock(); if (o.garment) askStock()
-  $('#g-garment').oninput = (e) => { o.garment = e.target.value; reprice(); askStockSoon() }
-  $('#g-color').oninput = (e) => { o.garment_color = e.target.value; reprice(); askStockSoon() }
-  // Blank = not sent, so the price book's own default applies.
-  const optional = (id, key) => { const box = $(id); if (box) box.oninput = () => { const n = Math.floor(+box.value || 0); if (n > 0) o[key] = n; else delete o[key]; reprice() } }
-  optional('#g-stitches', 'stitches'); optional('#g-area', 'print_area')
-  on($('#g-sizes'), '[data-size]', (_e, t) => { const n = Math.max(0, Math.floor(+t.value || 0)); if (n) o.sizes[t.dataset.size] = n; else delete o.sizes[t.dataset.size]; reprice(); showStock() }, 'input')
+  productSearch.onfocus = () => renderProductSuggestions(productSearch.value)
+  productSearch.onblur = () => setTimeout(() => {
+    if (!suggestions.contains(document.activeElement)) { suggestions.hidden = true; productSearch.setAttribute('aria-expanded', 'false') }
+  }, 120)
+  productSearch.oninput = () => {
+    if (o.product_id) { o.product_id = null; o.garment = ''; $('#g-garment').value = ''; $('#g-garment').disabled = false; reprice() }
+    renderProductSuggestions(productSearch.value)
+  }
+  productSearch.onkeydown = (e) => {
+    if (e.key === 'Escape') { suggestions.hidden = true; productSearch.setAttribute('aria-expanded', 'false') }
+    if (e.key === 'Enter' && !suggestions.hidden) { const first = $('.product-suggestion', suggestions); if (first) { e.preventDefault(); first.click() } }
+  }
+  on(suggestions, '[data-product-id]', (_e, t) => {
+    const g = state.products.find((x) => Number(x.id) === Number(t.dataset.productId))
+    if (!g) return
+    o.product_id = Number(g.id); o.garment = productName(g)
+    drawWhat()
+  })
+  $('#g-garment').oninput = (e) => { o.garment = e.target.value; reprice() }
   $('#g-total').oninput = (e) => { o.total_pieces = Math.max(0, Math.floor(+e.target.value || 0)); reprice() }
-  $('#g-more-sizes')?.addEventListener('click', () => { state.moreSizes = true; drawWhat() })
+  $('#g-include-setup').onchange = (e) => { o.include_setup = e.target.checked; reprice() }
+  $('#g-instructions').oninput = (e) => { o.print_instructions = e.target.value }
+  $('#g-notes').oninput = (e) => { o.notes = e.target.value }
   // Bound to elements this render just made: #g-body outlives every redraw, and a listener on it
   // would fire once more for each one.
-  on($('#g-deco'), '[data-deco]', (_e, t) => { o.decoration = t.dataset.deco; drawWhat() })
+  $('#g-deco').onchange = () => { o.decoration = $('#g-deco').value; o.subtype = ''; o.size = ''; drawWhat() }
 
   /* ── subtype, then size ───────────────────────────────────────────────────────
    * Two plain dropdowns under the method picker. The subtype is the kind of job (ABC1, ABC2) and
    * the size is how it is sold — the exact two levels maintained in Decorations & pricing. When
-   * they are chosen the piece count and the design fill themselves so the quote prices the right
-   * thing; the price itself still comes from the shop's price book, which is where the money is. */
+   * they are chosen the exact saved size price and any one-time setup fee come from that sheet;
+   * shops without a saved size price can still use the legacy price book. */
   const dsel = $('#g-subtype'), ssel = $('#g-size')
   const shape = () => {
     const sizes = sizesFor(state.decorations, o.decoration, o.subtype)
     state.subtypeSizes = sizes
     if (dsel) {
       const d = state.decorations.find((x) => x.name === o.decoration)
-      const subs = d?.subtypes || []
+      const subs = (d?.subtypes || []).filter((s) => s.active !== false)
       dsel.innerHTML = `<option value="">${subs.length ? 'Any subtype' : 'No subtypes set up'}</option>`
         + subs.map((s) => `<option ${s.name === o.subtype ? 'selected' : ''}>${esc(s.name)}</option>`).join('')
       dsel.disabled = !subs.length
     }
     if (ssel) {
-      ssel.innerHTML = `<option value="">${sizes.length ? 'Any size' : 'No sizes set up'}</option>`
-        + sizes.map((n) => `<option ${n === o.size ? 'selected' : ''}>${esc(n)}</option>`).join('')
+      const d = state.decorations.find((x) => x.name === o.decoration)
+      const sub = d?.subtypes?.find((x) => x.name === o.subtype)
+      const sizeRows = sub?.sizes || []
+      ssel.innerHTML = `<option value="">${sizes.length ? 'Choose a size…' : 'No sizes set up'}</option>`
+        + sizes.map((n) => { const row = sizeRows.find((r) => r.name === n); const price = row?.price == null ? ' · price not set' : ` · ${money(row.price)}/pc`; return `<option value="${esc(n)}" ${n === o.size ? 'selected' : ''}>${esc(n)}${price}</option>` }).join('')
       ssel.disabled = !sizes.length
     }
   }
   shape()
   dsel?.addEventListener('change', () => { o.subtype = dsel.value; o.size = ''; shape(); reprice() })
   ssel?.addEventListener('change', () => { o.size = ssel.value; reprice() })
-  on($('#g-spots'), '[data-spot]', (_e, t) => { o.locations[+t.dataset.spot].name = t.value; reprice() }, 'change')
-  on($('#g-spots'), '[data-colors]', (_e, t) => { o.locations[+t.dataset.colors].colors = +t.value; reprice() }, 'change')
-  on($('#g-spots'), '[data-rm-spot]', (_e, t) => { o.locations.splice(+t.dataset.rmSpot, 1); drawWhat() })
-  $('#g-add-spot').onclick = () => {
-    const used = new Set(o.locations.map((l) => l.name))
-    o.locations.push({ name: SPOTS.find((s) => !used.has(s)) || 'Back', colors: 1 })
-    drawWhat()
-  }
-  $('#g-dark')?.addEventListener('change', (e) => { o.dark_garment = e.target.checked; reprice() })
   $('#g-paste-go').onclick = () => fillFromText($('#g-paste-text').value)
   $('#g-create').onclick = create
   $('#g-dock-go').onclick = create
@@ -240,16 +228,13 @@ async function fillFromText(text) {
   try {
     const r = await api.post('/api/ai/intake', { text })
     const o = state.order
-    if (r.garment) o.garment = r.garment
-    if (r.garment_color || r.color) o.garment_color = r.garment_color || r.color
-    const sizes = {}
-    for (const [k, v] of Object.entries(r.sizes || {})) if (Number(v) > 0) sizes[k] = Math.floor(Number(v))
-    o.sizes = sizes
-    if (Object.keys(sizes).some((k) => MORE_SIZES.includes(k))) state.moreSizes = true
-    o.total_pieces = Number(r.total_pieces) > 0 ? Math.floor(Number(r.total_pieces)) : 0
+    if (r.garment) { o.garment = r.garment; o.product_id = null }
+    const sizes = Object.values(r.sizes || {}).reduce((n, v) => n + (Number(v) || 0), 0)
+    o.total_pieces = Number(r.total_pieces) > 0 ? Math.floor(Number(r.total_pieces)) : Math.floor(sizes)
     if (r.decoration && state.services.some((s) => s.name === r.decoration)) o.decoration = r.decoration
-    if (Array.isArray(r.locations) && r.locations.length) o.locations = r.locations.slice(0, 8).map((l) => ({ name: SPOTS.includes(l.name) ? l.name : 'Front', colors: Math.max(1, Math.min(8, Number(l.colors) || 1)) }))
-    o.dark_garment = !!r.dark_garment
+    if (r.subtype) o.subtype = String(r.subtype)
+    if (r.decoration_size || r.size) o.size = String(r.decoration_size || r.size)
+    if (Array.isArray(r.locations) && r.locations.length) o.print_instructions = r.locations.map((l) => `${l.name || 'Print'}${Number(l.colors) > 1 ? ` · ${l.colors} colors` : ''}`).join('; ')
     toast('Filled in from their message. Check it over.')
     drawWhat()
   } catch (err) { toast(err.message, true); btn.disabled = false; btn.textContent = 'Fill it in for me' }
@@ -259,9 +244,30 @@ function reprice(now = false) {
   clearTimeout(priceTimer)
   const box = $('#g-price'), createBtn = $('#g-create')
   if (!box) return
+  if (!String(state.order.garment || '').trim()) {
+    state.priced = null
+    box.innerHTML = '<p class="price-empty">Choose a catalog product or describe the item first.</p>'
+    createBtn.disabled = true
+    return
+  }
   if (!piecesOf(state.order)) {
     state.priced = null
-    box.innerHTML = '<p class="price-empty">Enter how many they want and the price shows up here.</p>'
+    box.innerHTML = '<p class="price-empty">Enter the quantity and the price shows up here.</p>'
+    createBtn.disabled = true
+    return
+  }
+  const method = state.decorations.find((d) => d.name === state.order.decoration)
+  const subtypes = (method?.subtypes || []).filter((s) => s.active !== false)
+  if (subtypes.length && !state.order.subtype) {
+    state.priced = null
+    box.innerHTML = '<p class="price-empty">Choose a subtype to use your decoration sheet.</p>'
+    createBtn.disabled = true
+    return
+  }
+  const subtype = subtypes.find((s) => s.name === state.order.subtype)
+  if (subtype?.sizes?.length && !state.order.size) {
+    state.priced = null
+    box.innerHTML = '<p class="price-empty">Choose a decoration size to price this line.</p>'
     createBtn.disabled = true
     return
   }
@@ -269,7 +275,7 @@ function reprice(now = false) {
   priceTimer = setTimeout(async () => {
     const seq = ++priceSeq
     try {
-      const r = await api.post('/api/quick-price', { order: state.order, contact_id: state.contact?.id })
+      const r = await api.post('/api/quick-price', { order: { ...state.order, product_id: state.order.product_id || undefined }, contact_id: state.contact?.id })
       if (seq !== priceSeq || !$('#g-price')) return
       state.priced = r.priced
       paintPrice()
@@ -283,6 +289,10 @@ function reprice(now = false) {
   }, now ? 0 : 350)
 }
 
+const priceLineName = (item) => item.sizes
+  ? `${state.order.garment} — ${state.order.decoration}${state.order.subtype ? ` · ${state.order.subtype}` : ''}${state.order.size ? ` · ${state.order.size}` : ''}`
+  : item.description
+
 function paintPrice() {
   const p = state.priced, box = $('#g-price')
   box.classList.remove('busy')
@@ -291,7 +301,7 @@ function paintPrice() {
     <div class="price-sub">${p.pieces} piece${p.pieces === 1 ? '' : 's'} · ${money(p.per_piece)} each${p.totals.tax ? ` · incl. ${money(p.totals.tax)} tax` : ''}</div>
     <ul class="price-lines">${p.items.map((i) => {
       const qty = i.qty || Object.values(i.sizes || {}).reduce((a, n) => a + (Number(n) || 0), 0)
-      return `<li><span>${esc(i.description)}${i.sizes && sizesUnknown(state.order) ? ' <span class="dim">· sizes to come</span>' : ''}</span><span>${qty} × ${money(i.unit_price)}</span></li>`
+      return `<li><span>${esc(priceLineName(i))}</span><span>${qty} × ${money(i.unit_price)}</span></li>`
     }).join('')}</ul>
     ${p.blank?.source === 'default' ? '<p class="guide-hint">Blank cost is your shop default. Connect a supplier in Setup for live prices.</p>' : ''}`
   $('#g-create').disabled = false
@@ -302,23 +312,44 @@ function paintPrice() {
 
 async function create() {
   if (!state.priced) return
-  const btn = $('#g-create'); btn.disabled = true; btn.textContent = 'Creating…'
   const o = state.order
-  // The engine names the garment; the colour the shop typed belongs on the customer's line too.
-  let items = state.priced.items.map((it, i) => (i === 0 && o.garment_color && !String(it.description).toLowerCase().includes(o.garment_color.toLowerCase())
-    ? { ...it, description: `${it.description.replace(/ — /, ` (${o.garment_color}) — `)}` } : it))
-  // The subtype and size the shop picked are record keeping, so they ride on the first line rather
-  // than changing a price: the work ticket, the PDF and a reorder then all say "ABC1 · 4 inch".
-  if (items.length && (o.subtype || o.size)) items[0] = { ...items[0], decoration_subtype: o.subtype || '', decoration_size: o.size || '' }
-  // "Don't know sizes yet": the pricing engine needs a grid to price, so it parks every piece in M,
-  // and that reached the customer's estimate, the invoice and the job ticket as "48 M". Nobody
-  // ordered 48 mediums. Send the line as a plain quantity and say the sizes are still to come.
-  if (sizesUnknown(o)) items = items.map(flatQuantity)
-  // The exact distributor SKU per size, when stock resolved for this item and colour — the purchase
-  // order built from the job reads them. Only on the garment line, and only for a real size grid.
-  else { const main = items.find((it) => it.sizes); const known = knownStock(o.garment, o.garment_color); if (main && known?.state === 'ok') stampSkus(main, known) }
+  if (!String(o.garment || '').trim()) return toast('Describe the item or choose a catalog product first.', true)
+  const btn = $('#g-create'); btn.disabled = true; btn.textContent = 'Creating…'
+  let items = state.priced.items.map(flatQuantity)
+  const main = items[0]
+  // Keep the selected decoration spec and print directions on the actual customer/work line.
+  if (main) {
+    main.description = priceLineName(main)
+    main.decoration = o.decoration || main.decoration
+    main.decoration_subtype = o.subtype || ''
+    main.decoration_size = o.size || ''
+    main.detail = [main.detail, o.print_instructions].filter(Boolean).join(' · ')
+  }
+  const g = state.products.find((x) => Number(x.id) === Number(o.product_id))
+  if (main && g) {
+    const images = (g.images || []).map((m) => ({ filename: m.filename, original_name: m.original_name, url: m.url || `/uploads/${encodeURIComponent(m.filename)}` }))
+    const vendor = g.preferred_vendor || {}
+    main.product_id = Number(g.id)
+    main.product_sku = g.sku || ''
+    main.product_name = g.name || productName(g)
+    main.product_price = g.selling_price
+    main.product_cost = g.cost
+    // Keep the catalog garment component separate from decoration so the estimate's server-side
+    // product snapshot step can safely resolve the product without wiping its print charge.
+    const combinedRate = Number(main.unit_price) || 0
+    main.unit_price = Number(g.selling_price) || 0
+    main.decoration_price = Math.max(0, Math.round((combinedRate - main.unit_price) * 100) / 100)
+    main.decoration_flat = 0
+    main.product_vendor_id = vendor.id ?? null
+    main.product_vendor_name = vendor.vendor_name || null
+    main.product_vendor_sku = vendor.vendor_sku || null
+    main.product_images = images
+    main.mockup_picture = g.mockup_picture || null
+    main.price_source = 'product'
+    main.product_snapshot = { id: Number(g.id), sku: g.sku, brand: g.brand || '', style: g.style || '', name: productName(g), cost: g.cost, fallback_cost: g.fallback_cost ?? g.cost, cost_source: g.cost_source || 'fallback', preferred_vendor_id: vendor.id ?? null, preferred_vendor_name: vendor.vendor_name || null, preferred_vendor_sku: vendor.vendor_sku || null, selling_price: g.selling_price, mockup_picture: g.mockup_picture || null, mockup_picture_name: g.mockup_picture_name || null, product_images: images }
+  }
   try {
-    const est = await api.post('/api/estimates', { contact_id: state.contact.id, items })
+    const est = await api.post('/api/estimates', { contact_id: state.contact.id, items, notes: o.notes })
     state.created = est
     state.step = 3
     draw()
