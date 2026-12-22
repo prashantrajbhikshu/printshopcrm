@@ -2217,6 +2217,16 @@ th[aria-sort] .th-sort-dir { opacity: 1; }
 body.role-staff :is(#new-trigger, #search-trigger, #asst-trigger, #new-job, #edit, #del) { display: none !important; }
 body.role-staff #view a:is([href^="#/contacts"], [href^="#/estimates"], [href^="#/invoices"]) { pointer-events: none; color: inherit; text-decoration: none; }
 
+/* The shop's QR codes: large on the tab, small in Settings. */
+.qr-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 16px; }
+.qr-tile { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 16px; cursor: pointer; font: inherit; color: inherit; text-align: center; }
+.qr-tile img, .qr-big img { background: #fff; padding: 8px; border-radius: var(--r-md); object-fit: contain; }
+.qr-tile img { width: 100%; aspect-ratio: 1; }
+.qr-big { text-align: center; }
+.qr-big img { width: min(100%, 60vh); aspect-ratio: 1; }
+.qr-row { display: grid; grid-template-columns: 56px 1fr auto auto; align-items: center; gap: 12px; margin-bottom: 10px; }
+.qr-row img { width: 56px; height: 56px; object-fit: contain; background: #fff; }
+
 /* ============ Job history: one row that survives every width ============
    Eight columns, two of them free text a shop can make arbitrarily long ("Bella+Canvas 8800 —
    Heather Orange"). Left alone the table is wider than a laptop and pushes Amount off the edge.

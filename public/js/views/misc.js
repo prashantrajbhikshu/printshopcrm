@@ -1,3 +1,4 @@
+import { mountQrSettings } from './qr-codes.js'
 import { api, $, $$, esc, icon, fmtDate, relTime, pill, setPage, empty, toast, go, on, modal, closeModal, confirmModal, formData, onOnce, copyText, guardLeave, promptModal, announce, setShopFormat, shopSymbol, shopCurrency } from '../core.js'
 import { DEFAULT_UPCHARGES, SIZES } from '../shared/pricing.js'
 import { CURRENCY_CHOICES, CURRENCY_LOCALE_LABEL, LOCALE_CHOICES, currencyLabel, moneyFormatter, defaultLocaleFor } from '../shared/format.js'
@@ -479,6 +480,8 @@ export async function settingsView({ draft } = {}) {
         <div class="dim" style="font-size:11px;margin-top:4px">Decides when "today" rolls over — due dates, overdue invoices, ship dates and payment terms.</div></div>
     </div></div>
 
+    ${me.can_manage === false ? '' : '<div class="card" id="qr-settings"></div>'}
+
     <div class="card">
       <div class="card-h"><h3>Costing</h3><span class="pill green">drives margin warnings</span></div>
       <div class="card-b" id="costing">
@@ -731,6 +734,8 @@ export async function settingsView({ draft } = {}) {
       ? '<div class="card"><div class="card-b dim" style="font-size:12.5px">You have <strong>staff</strong> access — settings are read-only. Ask an owner or manager to change shop settings, keys, or integrations.</div></div>'
       : '<div class="row" style="justify-content:flex-end"><button class="btn" id="save">Save settings</button></div>'}
   </div>`
+
+  mountQrSettings($('#qr-settings')).catch((e) => toast(e.message, true))
 
   /* Settings is ONE long form — eleven cards and a single Save settings button at the bottom — and
    * five controls on that same page used to throw the whole thing away without asking: a logo

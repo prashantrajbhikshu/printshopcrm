@@ -22,6 +22,7 @@ import { jobsView } from './views/jobs.js'
 import { mockupComposerView } from './views/mockup-composer.js'
 import { artView, activityView, outboxView, settingsView, changePasswordModal } from './views/misc.js'
 import { adminView } from './views/admin.js'
+import { qrCodesView } from './views/qr-codes.js'
 import { openSearch, closeSearch, wireSearchHotkey } from './views/search.js'
 import { wireKeys } from './keys.js'
 import { openAssistant, closeAssistant } from './views/assistant.js'
@@ -70,8 +71,8 @@ const NAV = [
   { href: '/board', ico: 'board', name: 'Jobs', badge: 'active_jobs' },
   { href: '/jobs', ico: 'board', name: 'Job history' },
   { href: '/invoices', ico: 'invoices', name: 'Invoices', badge: 'open_invoices' },
+  { href: '/qr-codes', ico: 'qr', name: 'QR codes' },
   { href: '/conversations', ico: 'conversations', name: 'Messages', badge: 'unread' },
-  { href: '/auto-follow-ups', ico: 'followups', name: 'Auto follow-ups', manage: true },
   { label: 'Admin', section: true, admin: true },
   { href: '/admin', ico: 'admin', name: 'Control Room', admin: true },
 ]
@@ -102,6 +103,7 @@ const TOOLS = [
   { href: '/roi', ico: 'roi', name: 'Profitability' },
   { href: '/books', ico: 'ledger', name: 'Books & A/R' },
   { label: 'Automate', section: true },
+  { href: '/auto-follow-ups', ico: 'followups', name: 'Auto follow-ups', manage: true },
   { href: '/automations', ico: 'automations', name: 'Custom rules', badge: 'automations' },
   { href: '/receptionist', ico: 'receptionist', name: 'AI Receptionist' },
   { label: 'Shop', section: true },
@@ -133,9 +135,10 @@ const STAFF_NAV = [
   { href: '/art', ico: 'art', name: 'Art & proofs', badge: 'art_pending' },
   { href: '/purchasing', ico: 'cart', name: 'Purchasing' },
   { href: '/jobs', ico: 'board', name: 'Job history' },
+  { href: '/qr-codes', ico: 'qr', name: 'QR codes' },
   { href: '/tv', ico: 'tv', name: 'Shop TV' },
 ]
-const STAFF_ROUTE = /^\/(board|jobs(\/\d+(\/mockup)?)?|production(\/jobs\/\d+)?|calendar|scan|art|tv|purchasing)$/
+const STAFF_ROUTE = /^\/(board|jobs(\/\d+(\/mockup)?)?|production(\/jobs\/\d+)?|calendar|scan|art|tv|purchasing|qr-codes)$/
 const isStaff = () => window.__me?.role === 'staff'
 
 function visibleNav(list = NAV) {
@@ -225,6 +228,7 @@ route(/^\/outbox$/, outboxView)
 route(/^\/automations$/, automationsView)
 route(/^\/settings$/, settingsView)
 route(/^\/admin$/, adminView)
+route(/^\/qr-codes$/, qrCodesView)
 
 let badges = {}
 
