@@ -115,6 +115,7 @@ import * as matrices from './lib/matrices.mjs'
 import { runNurtureDrip } from './lib/nurture.mjs'
 import { initRealtime, closeRealtime, broadcast, roomSize } from './lib/realtime.mjs'
 import { staffMayUse, redactForStaff } from './lib/staff-access.mjs'
+import { registerQrCodeRoutes, invoiceQrCodes } from './lib/qr-codes.mjs'
 import { createServer } from 'node:http'
 
 initAutomations(db)
@@ -4536,18 +4537,23 @@ app.get('/api/invoices/:id/pdf', requireRole('manager'), wrap((req, res) => {
   const est = i.estimate_id ? get('SELECT * FROM estimates WHERE id = ?', i.estimate_id) : null
   // Carry the real subtotal/tax onto the invoice doc so the PDF shows a proper Subtotal → Tax →
   // Total breakdown that reconciles to amount_due, instead of labeling the tax-inclusive total "Subtotal".
+  const qrCodes = invoiceQrCodes()
   const pdf = renderDocument('INVOICE', {
+    qrCodes,
     doc: { ...i, ...invoiceCreditSummary(i), notes: i.payment_review ? 'PAYMENT UNDER REVIEW — Do not pay again. '+i.payment_review : i.notes, subtotal: i.credit_base ? JSON.parse(i.credit_base).subtotal : est ? est.subtotal : round2(i.amount_due), tax: i.credit_base ? JSON.parse(i.credit_base).tax : est ? est.tax : 0, total: i.amount_due, tax_rate: est?.tax_rate },
     contact: savedDocumentContact(i,get('SELECT * FROM contacts WHERE id = ?', i.contact_id),'invoice'),
     settings: getSettings(), items: est ? parse(est.items, []) : [{ description: 'Custom apparel order', qty: 1, unit_price: i.amount_due }],
     payments: all('SELECT * FROM payments WHERE invoice_id = ? ORDER BY id', i.id), upcharges: getUpcharges(),
-    payUrl: publicOrigin(req) + shareUrl('pay', i.id), // QR-to-pay; lib/pdf.mjs draws it only while a balance is owed
+    // QR-to-pay; lib/pdf.mjs draws codes only while a balance is owed. With no card gateway, the
+    // shop's own codes replace the invoice link so there is nothing unpayable to scan.
+    payUrl: qrCodes.length && !paymentsReady(getSettings()) ? '' : publicOrigin(req) + shareUrl('pay', i.id),
   })
   res.type('application/pdf').setHeader('Content-Disposition', `inline; filename="${i.invoice_number}.pdf"`)
   res.send(pdf)
 }))
 
 registerCostingRoutes(app,{requireRole,listMembers})
+registerQrCodeRoutes(app,{wrap,requireRole})
 registerDecorationRoutes(app, { requireRole, wrap })
 registerProductionRoutes(app,{requireRole,hasRole,listMembers,broadcast:rtBroadcast,origin:publicOrigin,artUrl})
 
@@ -10303,6 +10309,14 @@ function itemsTable(inv) {
  * estimate behind it — keeps the single-line form, because a breakdown that does not add up is a
  * worse lie than no breakdown at all.
  */
+/** The shop's own payment codes, on the customer's invoice page. */
+function qrPayBlock() {
+  const codes = invoiceQrCodes()
+  if (!codes.length) return ''
+  return `<div style="display:flex;flex-wrap:wrap;justify-content:center;gap:18px;margin:16px 0;text-align:center">${codes.map((c) =>
+    `<figure style="margin:0;max-width:200px"><img src="${c.src}" alt="QR code: ${esc(c.label)}" style="width:180px;height:180px;object-fit:contain"><figcaption><strong>${esc(c.label)}</strong><div class="tag">${esc(c.details)}</div></figcaption></figure>`).join('')}</div>`
+}
+
 function invoiceTotals(inv, balance, s, c) {
   const e = inv.estimate_id ? get('SELECT subtotal, tax, tax_rate FROM estimates WHERE id = ?', inv.estimate_id) : null
   const sub = Number(e?.subtotal)
@@ -10924,7 +10938,8 @@ app.get('/p/pay/:id', pPage(async (req, res) => {
       <div class="head"><div>${logoImg(s)}<div class="shop">${s.shop_name}</div><div class="tag">${s.shop_tagline}</div></div>
         <div class="right"><div class="doc">INVOICE</div><div class="num2">${inv.invoice_number}</div></div></div>
       ${dueHero(inv, balance)}
-      <div class="notes"><strong>How to pay</strong><p>To pay this invoice, contact ${shopFoot()}. Card payment online isn't switched on for this shop yet.</p></div>
+      <div class="notes"><strong>How to pay</strong><p>${invoiceQrCodes().length ? `Scan a QR code below, then tell us you have paid. Questions: ${shopFoot()}.` : `To pay this invoice, contact ${shopFoot()}. Card payment online isn't switched on for this shop yet.`}</p></div>
+      ${qrPayBlock()}
       ${billedTo(inv, c)}
       ${itemsTable(inv)}
       ${invoiceTotals(inv, balance, s, c)}
@@ -10950,6 +10965,7 @@ app.get('/p/pay/:id', pPage(async (req, res) => {
     ${itemsTable(inv)}
     ${invoiceTotals(inv, balance, s, c)}
     <div class="qr-pay" style="text-align:center;margin-top:16px">${qrSvg(publicOrigin(req) + shareUrl('pay', id), { size: 112, label: 'Scan to pay on your phone' })}<div class="tag">Scan to pay on your phone</div></div>
+    ${qrPayBlock()}
     <div class="terms">Secure payment through ${s.shop_name}'s ${providerName(s)} account. Your card details go directly to the payment provider.</div>
     <div class="foot">${shopFoot()}</div></div>${portal.allOrdersLink(inv.contact_id)}</div>`))
 }))

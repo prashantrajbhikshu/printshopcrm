@@ -1564,7 +1564,7 @@ export async function jobDetailView(id) {
         : `<div class="field"><label for="pay-amount">Amount (${esc(shopSymbol())})</label>
              <input class="input" id="pay-amount" name="amount" type="number" inputmode="decimal" step="0.01" value="${prefill === '' ? '' : prefill.toFixed(2)}"></div>
            <div class="field"><label>Method</label><select class="input" name="method">
-             ${[['card', 'Card'], ['check', 'Check'], ['cash', 'Cash'], ['ach', 'Bank transfer (ACH)'], ['other', 'Other']].map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></div>
+             ${[['card', 'Card'], ['check', 'Check'], ['cash', 'Cash'], ['qr', 'QR'], ['ach', 'Bank transfer (ACH)'], ['other', 'Other']].map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></div>
            <div class="field"><label>Note</label><input class="input" name="note" placeholder="Check #1042, deposit, etc."></div>
            <p class="muted" style="font-size:12.5px">Balance due is ${money(bal)}. A smaller amount is fine; the job then shows as partly paid.</p>
            <p id="pay-dup" role="alert" hidden style="font-size:12px;color:var(--amber);margin-top:8px"></p>`,
