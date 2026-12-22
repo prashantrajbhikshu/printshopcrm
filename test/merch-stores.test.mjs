@@ -81,7 +81,7 @@ test('a team store takes public orders, validates them hard, and becomes one est
     const pg = await anon(path)
     assert.equal(pg.status, 200)
     assert.match(pg.html, /Eagles Spring Gear/); assert.match(pg.html, /Order by Friday!/); assert.match(pg.html, /Team tee/)
-    assert.match(pg.html, /\$15\.00/); assert.match(pg.html, new RegExp(`name="q_${tee.id}_2XL"`)); assert.ok(!pg.html.includes(`q_${hoodie.id}_S"`), 'only the allowed sizes are offered')
+    assert.match(pg.html, /Rs\s15\.00/); assert.match(pg.html, new RegExp(`name="q_${tee.id}_2XL"`)); assert.ok(!pg.html.includes(`q_${hoodie.id}_S"`), 'only the allowed sizes are offered')
     assert.match(pg.html, /Place order/)
     assert.ok(!pg.html.includes('Coach Storefixture'), 'the customer contact is not shown to members')
 
@@ -103,7 +103,7 @@ test('a team store takes public orders, validates them hard, and becomes one est
     // Real orders.
     const thanks = await form(orderPath, { ...good, [`q_${tee.id}_XL`]: '1', [`q_${hoodie.id}_L`]: '1', note: '#7' })
     assert.equal(thanks.status, 200, thanks.html)
-    assert.match(thanks.html, /Thanks, Alex Player/); assert.match(thanks.html, /\$80\.00/, '3 tees at $15 + a $35 hoodie')
+    assert.match(thanks.html, /Thanks, Alex Player/); assert.match(thanks.html, /Rs\s80\.00/, '3 tees at $15 + a $35 hoodie')
     assert.match(thanks.html, /payment/)
     assert.equal((await json({ name: 'Sam Keeper', email: 'sam@example.test', items: [{ product_id: tee.id, size: 'M', qty: 3 }, { product_id: hoodie.id, size: 'M', qty: 2 }] })).status, 200)
     assert.equal((await json({ name: 'Jo Wing', email: 'jo@example.test', items: [{ product_id: tee.id, size: '2XL', qty: 1 }, { product_id: tee.id, size: '2XL', qty: 1 }] })).status, 200)

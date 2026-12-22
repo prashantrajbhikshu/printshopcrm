@@ -393,7 +393,7 @@ export async function settingsView({ draft } = {}) {
 
   // The shop's money settings, for the currency picker and for every "($/hr)" style label below —
   // a shop that invoices in pounds should not be told its screen fee is in dollars.
-  const cur = String(s.currency || 'USD'), loc = String(s.locale || 'en-US')
+  const cur = String(s.currency || 'NPR'), loc = String(s.locale || 'en-IN')
   // The currency picker writes money the way that currency is actually written, not the way en-US
   // writes it: without this, picking NPR showed "NPR 1,23,456.78" in the dropdown next to rows
   // that all showed a sign. `preview` is the format the shop would get if it picked a currency

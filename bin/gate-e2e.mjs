@@ -273,6 +273,8 @@ try {
     body: { shop_name: 'Gate Shop', owner_name: 'Gate', owner_email: 'gate@e2e.test', password: 'GatePass-123456' },
   })
   chk('signup creates a tenant', r.text, '"ok":true|"shop"|"user"')
+  // A new shop starts in rupees; the amounts this suite asserts are written in dollars.
+  await req('PUT', '/api/settings', { body: { currency: 'USD', locale: 'en-US' } })
 
   // Keep the requested deadline in the future so the intake assertion survives date rollover.
   const intakeDeadline = new Date(Date.now() + 30 * 86400_000).toISOString().slice(0, 10)
@@ -2052,7 +2054,8 @@ try {
 
     r = await req('PUT', '/api/settings', { body: { currency: '', locale: '' } })
     cs = (await req('GET', '/api/settings')).json?.settings || {}
-    chk('clearing both fields means "back to the default", and the rest of the suite is in dollars again', `${cs.currency}/${cs.locale}`, '^USD/en-US$')
+    chk('clearing both fields means "back to the default", the new-shop default', `${cs.currency}/${cs.locale}`, '^NPR/en-IN$')
+    await req('PUT', '/api/settings', { body: { currency: 'USD', locale: 'en-US' } })
   }
 
   /* ---------- a shop in Kathmandu quotes in nepalese rupees ----------
@@ -2089,7 +2092,8 @@ try {
 
     r = await req('PUT', '/api/settings', { body: { currency: '', locale: '' } })
     np = (await req('GET', '/api/settings')).json?.settings || {}
-    chk('clearing it puts the suite back in dollars', `${np.currency}/${np.locale}`, '^USD/en-US$')
+    chk('clearing it restores the new-shop default', `${np.currency}/${np.locale}`, '^NPR/en-IN$')
+    await req('PUT', '/api/settings', { body: { currency: 'USD', locale: 'en-US' } })
   }
 
   /* ---------- a documented filter must actually filter ----------

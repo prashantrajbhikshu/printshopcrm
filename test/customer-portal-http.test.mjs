@@ -66,10 +66,10 @@ test('customer portal lists only this customer’s sent documents and refuses fo
     assert.match(html, new RegExp(sentNumber)); assert.match(html, /Review &amp; approve/)
     assert.ok(!html.includes(draftNumber), 'a draft the shop never sent must not leak')
     assert.match(html, /PORTAL-OPEN/); assert.ok(!html.includes('PORTAL-VOID'), 'void invoices owe nothing and are not listed')
-    assert.match(html, /\$1,000\.00/, 'balance through the shop money formatter'); assert.match(html, /\$1,234\.50/)
+    assert.match(html, /Rs\s1,000\.00/, 'balance through the shop money formatter'); assert.match(html, /Rs\s1,234\.50/)
     assert.match(html, /Alice league shirts/); assert.match(html, /proof v1/); assert.match(html, /Review proof/)
     assert.match(html, /class="pt-steps"/); assert.match(html, /aria-current="step"><span>Art Approval/)
-    for (const foreign of ['Bob Otherfixture', 'PORTAL-BOB', bobNumber, 'Bob secret hoodies', '$4,321.00']) assert.ok(!html.includes(foreign), `another customer's row leaked: ${foreign}`)
+    for (const foreign of ['Bob Otherfixture', 'PORTAL-BOB', bobNumber, 'Bob secret hoodies', 'Rs\u00a04,321.00']) assert.ok(!html.includes(foreign), `another customer's row leaked: ${foreign}`)
 
     // Every link on the portal is one of the existing /p/ links and opens as such.
     const links = [...html.matchAll(/href="(\/p\/(?:estimate|art|pay)\/\d+\?k=[0-9a-f]{16}(?:&amp;s=[^"]+)?)"/g)].map(m => m[1].replaceAll('&amp;', '&'))
