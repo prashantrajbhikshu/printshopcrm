@@ -31,6 +31,14 @@
 .prod-queue-row h3 {
   margin: 6px 0;
 }
+.prod-queue-row h4 {
+  margin: 6px 0;
+}
+.prod-subtype {
+  margin: 20px 0 0;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
 .prod-ready {
   color: var(--accent);
 }

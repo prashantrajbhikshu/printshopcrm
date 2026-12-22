@@ -57,23 +57,26 @@ window.addEventListener('hashchange', () => {
 })
 export async function productionView() {
   const query = location.hash.split('?')[1] || '',
-    d = await api.get(`/api/production?${query}`)
+    params = new URLSearchParams(query),
+    byTask = params.get('view') === 'tasks'
+  if (!byTask) params.set('group', 'decoration')
+  const d = await api.get(`/api/production?${params}`)
   setPage(
     'Production',
     buttons() + (d.manager ? '<a class="btn" href="#/production/workflows">Edit workflows</a>' : ''),
     'Department queue'
   )
   $('#view').innerHTML =
-    `<div class="stack production-page"><form id="prod-filter" class="prod-toolbar">${field('Department', `<select class="input" name="department"><option value="">All departments</option>${options(d.departments, d.department)}</select>`)}<label><input type="checkbox" name="mine" ${new URLSearchParams(query).get('mine') === '1' ? 'checked' : ''}> Assigned to me</label><button class="btn">Show queue</button><button class="btn ghost" type="button" id="prod-default">Make my start page</button></form>
-    <p class="dim">${d.ready} ready · ${d.waiting} waiting. Open a job to see counts, artwork, instructions and its next task.</p>
+    `<div class="stack production-page"><form id="prod-filter" class="prod-toolbar">${field('Department', `<select class="input" name="department"><option value="">All departments</option>${options(d.departments, d.department)}</select>`)}${field('View', `<select class="input" name="view"><option value="">By decoration and sub-type</option><option value="tasks" ${byTask ? 'selected' : ''}>Task list</option></select>`)}<label><input type="checkbox" name="mine" ${new URLSearchParams(query).get('mine') === '1' ? 'checked' : ''}> Assigned to me</label><button class="btn">Show queue</button><button class="btn ghost" type="button" id="prod-default">Make my start page</button></form>
+    ${byTask ? `<p class="dim">${d.ready} ready · ${d.waiting} waiting. Open a job to see counts, artwork, instructions and its next task.</p>
     <div class="prod-queue">${d.rows.length ? d.rows.map((r) => `<a class="prod-queue-row" href="#/production/jobs/${r.job_id}"><div><span class="mono">${esc(r.job_number)}</span>${r.rush ? ' · RUSH' : ''}<h3>${esc(r.task.title)}</h3><span>${esc(r.title)}</span></div><div><strong>${esc(r.task.department)}</strong><div class="dim">${esc(d.members.find((m) => m.id === r.task.assigned_id)?.name || 'Unassigned')}${r.task.planned_due_date ? ` · task due ${esc(fmtDate(r.task.planned_due_date))}` : r.due_date ? ` · job due ${esc(fmtDate(r.due_date))}` : ''}</div><div class="${r.blocked ? 'dim' : 'prod-ready'}">${esc(r.blocked || 'Ready to work')}</div></div></a>`).join('') : '<div class="card card-b">No open tasks in this queue. Add a workflow from a job’s Production tasks screen.</div>'}</div>
-    ${queuePages(d, query)}
+    ${queuePages(d, query)}` : decorationGroups(d)}
     ${d.manager ? `<details class="card card-b"><summary>Automatic tasks for new jobs</summary><p>Match a workflow by decoration text. Existing jobs keep their current process. For recurring combinations, save a combined template once. For one-off combinations, select multiple workflows on the job.</p><label><input id="prod-auto" type="checkbox" ${d.auto ? 'checked' : ''}> Apply matching workflows automatically</label></details>` : ''}</div>`
   $('#prod-focus').onclick = focus
   $('#prod-filter').onsubmit = (e) => {
     e.preventDefault()
     const f = collect(e.target)
-    location.hash = `#/production?department=${encodeURIComponent(f.department)}${f.mine ? '&mine=1' : ''}`
+    location.hash = `#/production?department=${encodeURIComponent(f.department)}${f.mine ? '&mine=1' : ''}${f.view ? '&view=tasks' : ''}`
   }
   $('#prod-default').onclick = async () => {
     await api.put('/api/production/preference', { department: $('#prod-filter select').value })
@@ -391,6 +394,28 @@ function supplierSummary(payload) {
   } catch {
     return ''
   }
+}
+
+function decorationGroups(d) {
+  const count = (n) => `${n} job${n === 1 ? '' : 's'}`
+  const row = (r) => {
+    const status = r.task
+      ? `<strong>${esc(r.task.title)}</strong><div class="dim">${esc(r.task.department)}</div><div class="${r.blocked ? 'dim' : 'prod-ready'}">${esc(r.blocked || 'Ready to work')}</div>`
+      : `<strong>${esc(String(r.stage || '').replaceAll('_', ' '))}</strong><div class="dim">No tasks yet</div>`
+    return `<a class="prod-queue-row" href="#/production/jobs/${r.job_id}"><div><span class="mono">${esc(r.job_number)}</span>${r.rush ? ' · RUSH' : ''}<h4>${esc(r.title)}</h4><span class="dim">${r.qty ? `${esc(r.qty)} pc` : 'Quantity not set'}${r.due_date ? ` · due ${esc(fmtDate(r.due_date))}` : ''}</span></div><div>${status}</div></a>`
+  }
+  if (!d.groups.length) return '<div class="card card-b">No active jobs match this view.</div>'
+  return `<p class="dim">${count(d.job_count)}. A job with more than one decoration appears under each.</p>${d.groups
+    .map(
+      (g) =>
+        `<section class="card card-b prod-deco"><h2>${esc(g.decoration || 'No decoration set')}</h2>${g.subtypes
+          .map(
+            (s) =>
+              `<h3 class="prod-subtype">${esc(s.subtype || 'No sub-type')} <span class="dim">· ${count(s.jobs.length)}</span></h3><div class="prod-queue">${s.jobs.map(row).join('')}</div>`
+          )
+          .join('')}</section>`
+    )
+    .join('')}`
 }
 
 function queuePages(d, query) {
