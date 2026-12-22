@@ -20,7 +20,7 @@ import { invoicesView, invoiceDetailView } from './views/invoices.js'
 import { boardView, jobDetailView } from './views/board.js'
 import { jobsView } from './views/jobs.js'
 import { mockupComposerView } from './views/mockup-composer.js'
-import { artView, activityView, outboxView, settingsView } from './views/misc.js'
+import { artView, activityView, outboxView, settingsView, changePasswordModal } from './views/misc.js'
 import { adminView } from './views/admin.js'
 import { openSearch, closeSearch, wireSearchHotkey } from './views/search.js'
 import { wireKeys } from './keys.js'
@@ -123,8 +123,24 @@ const FOOT_NAV = [
 /** Hide nav entries a role can't use (Billing is owner-only, Control Room is platform-admin) and
  *  then drop any now-empty section header. Nothing is hidden by plan — there is one product and
  *  every shop has all of it (2026-08-21; see lib/billing.mjs). */
+// Employees see the job floor and nothing else. The server enforces this (lib/staff-access.mjs);
+// these keep the menu and the address bar from offering screens that would only be refused.
+const STAFF_NAV = [
+  { href: '/board', ico: 'board', name: 'Jobs', badge: 'active_jobs' },
+  { href: '/production', ico: 'board', name: 'Department queue' },
+  { href: '/calendar', ico: 'today', name: 'Calendar' },
+  { href: '/scan', ico: 'scan', name: 'Floor Mode' },
+  { href: '/art', ico: 'art', name: 'Art & proofs', badge: 'art_pending' },
+  { href: '/purchasing', ico: 'cart', name: 'Purchasing' },
+  { href: '/jobs', ico: 'board', name: 'Job history' },
+  { href: '/tv', ico: 'tv', name: 'Shop TV' },
+]
+const STAFF_ROUTE = /^\/(board|jobs(\/\d+(\/mockup)?)?|production(\/jobs\/\d+)?|calendar|scan|art|tv|purchasing)$/
+const isStaff = () => window.__me?.role === 'staff'
+
 function visibleNav(list = NAV) {
   const me = window.__me || {}
+  if (isStaff()) return list === NAV ? STAFF_NAV : []
   const owner = me.single_tenant || me.is_owner
   const items = list.filter((n) =>
     !(n.owner && !owner) &&
@@ -373,8 +389,8 @@ function refreshChrome() {
  * Deliberately allows the prefixes lite reaches through legitimately — /estimates/:id/edit,
  * /invoices/:id, /contacts/:id — by matching on the first path segment only.
  */
-function allowedRoute() {
-  return true // every route ships to every shop
+function allowedRoute(path) {
+  return !isStaff() || STAFF_ROUTE.test(path) // every route ships to every shop
 }
 
 async function navigate() {
@@ -398,7 +414,7 @@ async function navigate() {
   // is in the middle of being asked.
   closeModal()
   const path = location.hash.replace(/^#/, '').split('?')[0] || '/'
-  if (!allowedRoute(path)) { location.hash = '#/'; return }
+  if (!allowedRoute(path)) { location.hash = isStaff() ? '#/board' : '#/'; return }
   drawNav()
   await runRouter()
   const section = path === '/settings' ? new URLSearchParams(location.hash.split('?')[1] || '').get('section') : null
@@ -666,6 +682,7 @@ async function boot() {
     const me = await api.get('/api/auth/me')
     if (!me.authed) { location.href = '/login' + (/^#\/production\/jobs\/\d+(?:\?shop=[a-zA-Z0-9_-]+)?$/.test(location.hash)?location.hash:''); return }
     window.__me = me
+    document.body.classList.toggle('role-staff', isStaff())
     /* How this shop sends customer documents, cached for the render pass. Shared panels (the
      * delivery-contacts fold on an estimate, the invoice and quote screens) have to describe a
      * blank address correctly: "no email saved" is a gap to fix on a shop that emails, and a
@@ -678,6 +695,10 @@ async function boot() {
     readSendMode()
     window.addEventListener('psc:settings', readSendMode)
     if (!me.single_tenant) $('#logout-btn').hidden = false
+    if (!me.single_tenant && me.role === 'staff') {
+      $('#pass-btn').hidden = false
+      $('#pass-btn').onclick = changePasswordModal
+    }
     updateTrialBar(me.billing)
     // Nudge a brand-new shop into setup — but only when they land on the root. A specific deep link
     // (an emailed estimate/proof link, a bookmarked job) is honored, so onboarding never hijacks it.

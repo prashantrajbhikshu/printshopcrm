@@ -91,7 +91,7 @@ test('duplicate quote reuses one draft after a lost response and keeps the chose
     assert.equal(stale.status,409);assert.equal(stale.body.code,'estimate_changed')
     const current=(await req('/api/estimates/'+source.id)).body
     const staffCopy=await req(path,{...body,commercial_revision:current.commercial_revision},'duplicate-staff')
-    assert.equal(staffCopy.status,200);assert.notEqual(staffCopy.body.id,first.body.id,'Receipt scope includes the signed-in member')
+    assert.equal(staffCopy.status,403,'quotes are for owners and managers')
     // Inject failures in every transaction participant. No orphan quote, deal, activity or receipt.
     for(const table of ['activities','opportunities','api_create_receipts','estimate_copy_identities']) {
       const before=counts(), attempt={...body,commercial_revision:current.commercial_revision,request_id:'rollback-'+table}

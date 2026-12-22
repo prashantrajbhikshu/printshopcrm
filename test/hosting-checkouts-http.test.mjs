@@ -155,8 +155,11 @@ test('hosting HTTP keeps one recoverable checkout, exact subscription ownership 
         control.prepare('INSERT INTO sessions(token,tenant_id,member_id,expires_at) VALUES(?,?,?,?)').run(token, tenantId, id, new Date(Date.now() + 3600000).toISOString().replace('T', ' ').slice(0, 19))
         const cookie = ownerCookie.replace(/=[^;]+/, '=' + token)
         roleCookies[role] = cookie
-        const billing = await ok('/api/billing', { cookie })
-        assert.equal(billing.can_manage, false); assert.equal(billing.hosting_checkout, null)
+        if (role === 'staff') assert.equal((await request('/api/billing', { cookie })).status, 403)
+        else {
+          const billing = await ok('/api/billing', { cookie })
+          assert.equal(billing.can_manage, false); assert.equal(billing.hosting_checkout, null)
+        }
         for (const path of ['/api/billing/checkout', '/api/billing/checkout/reconcile', '/api/billing/checkout/expire']) {
           assert.equal((await request(path, { cookie, body: { plan: 'everything' } })).status, 403)
         }

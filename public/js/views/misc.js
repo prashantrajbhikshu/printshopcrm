@@ -350,6 +350,34 @@ function repaintSettings() {
     () => { settingsDirty = false; settingsView() }, 'Discard and reload')
 }
 
+// Shared with the sidebar: employees cannot open Settings but still own their password.
+export function changePasswordModal() {
+  modal({
+    title: 'Change my password',
+    body: `<div class="field"><label for="cp-cur">Current password</label>
+        <input class="input" id="cp-cur" name="current_password" type="password" autocomplete="current-password"></div>
+      <div class="field"><label for="cp-new">New password</label>
+        <input class="input" id="cp-new" name="new_password" type="password" minlength="8" autocomplete="new-password" placeholder="at least 8 characters"></div>
+      <div class="field"><label for="cp-again">New password again</label>
+        <input class="input" id="cp-again" name="confirm" type="password" autocomplete="new-password"></div>
+      <p class="dim" style="font-size:11.5px;margin-top:6px">You stay signed in on this device. Every other session — including one you are worried about — is signed out immediately.</p>`,
+    footer: `<button class="btn ghost" data-close>Cancel</button><button class="btn" id="cpgo">Change password</button>`,
+    onMount: (bg) => {
+      $('#cpgo', bg).onclick = async () => {
+        const body = formData(bg)
+        if (!body.current_password || !body.new_password) { toast('Enter your current password and a new one', true); return }
+        if (String(body.new_password).length < 8) { toast('The new password needs at least 8 characters', true); return }
+        if (body.new_password !== body.confirm) { toast('The two new passwords do not match', true); return }
+        const btn = $('#cpgo', bg); btn.disabled = true; btn.textContent = 'Changing…'
+        try {
+          await api.post('/api/auth/password', { current_password: body.current_password, new_password: body.new_password })
+          closeModal(); toast('Password changed — other sessions signed out')
+        } catch (e) { toast(e.message, true); btn.disabled = false; btn.textContent = 'Change password' }
+      }
+    },
+  })
+}
+
 export async function settingsView({ draft } = {}) {
   setPage('Settings')
   const d = await api.get('/api/settings')
@@ -1184,30 +1212,7 @@ export async function settingsView({ draft } = {}) {
   // email — which needs SMTP configured, so on a shop that has not set up mail yet there was no
   // way at all.
   const passBtn = $('#chg-pass')
-  if (passBtn) passBtn.onclick = () => modal({
-    title: 'Change my password',
-    body: `<div class="field"><label for="cp-cur">Current password</label>
-        <input class="input" id="cp-cur" name="current_password" type="password" autocomplete="current-password"></div>
-      <div class="field"><label for="cp-new">New password</label>
-        <input class="input" id="cp-new" name="new_password" type="password" minlength="8" autocomplete="new-password" placeholder="at least 8 characters"></div>
-      <div class="field"><label for="cp-again">New password again</label>
-        <input class="input" id="cp-again" name="confirm" type="password" autocomplete="new-password"></div>
-      <p class="dim" style="font-size:11.5px;margin-top:6px">You stay signed in on this device. Every other session — including one you are worried about — is signed out immediately.</p>`,
-    footer: `<button class="btn ghost" data-close>Cancel</button><button class="btn" id="cpgo">Change password</button>`,
-    onMount: (bg) => {
-      $('#cpgo', bg).onclick = async () => {
-        const body = formData(bg)
-        if (!body.current_password || !body.new_password) { toast('Enter your current password and a new one', true); return }
-        if (String(body.new_password).length < 8) { toast('The new password needs at least 8 characters', true); return }
-        if (body.new_password !== body.confirm) { toast('The two new passwords do not match', true); return }
-        const btn = $('#cpgo', bg); btn.disabled = true; btn.textContent = 'Changing…'
-        try {
-          await api.post('/api/auth/password', { current_password: body.current_password, new_password: body.new_password })
-          closeModal(); toast('Password changed — other sessions signed out')
-        } catch (e) { toast(e.message, true); btn.disabled = false; btn.textContent = 'Change password' }
-      }
-    },
-  })
+  if (passBtn) passBtn.onclick = changePasswordModal
 
   const addBtn = $('#add-user')
   if (addBtn) addBtn.onclick = () => modal({

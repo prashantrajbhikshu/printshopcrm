@@ -1400,7 +1400,8 @@ try {
     chk('…and says which name so the screen can drop it', String(r.json?.code), '^unknown_assignee$')
 
     // The picker's names come from jobs still on a board, so the dropdown does not grow with every
-    // job the shop has ever closed.
+    // job the shop has ever closed. Back as the owner: employees cannot create jobs.
+    jar.clear(); for (const [k, v] of ownerJar) jar.set(k, v)
     const retire = await req('POST', '/api/jobs', { body: { contact_id: cid, title: 'Gate retiree', quantity: 1, assigned_to: 'Retired Hand' } })
     const retireId = retire.json?.id
     chk('a job for somebody who has left can still be created', String(!!retireId), '^true$')

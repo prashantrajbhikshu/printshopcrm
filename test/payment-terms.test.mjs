@@ -40,7 +40,7 @@ test('customer payment terms set invoice due dates while production dates and ol
     assert.equal(customer.payment_term, 'net_30')
     assert.equal((await fetch(server.base + '/api/contacts/' + customer.id, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ payment_term: 'due_on_receipt' }) })).status, 401)
     const staffEdit = await fetch(server.base + '/api/contacts/' + customer.id, { method: 'PUT', headers: { Cookie: 'psc_session=' + staffToken, 'Content-Type': 'application/json' }, body: JSON.stringify({ payment_term: 'net_30' }) })
-    assert.equal(staffEdit.status, 200, await staffEdit.text())
+    assert.equal(staffEdit.status, 403, await staffEdit.text())
     const neighbor = await req('/api/auth/signup', { shop_name: 'Terms neighbor', owner_name: 'Neighbor', owner_email: 'terms-neighbor@example.test', password: 'Terms-neighbor-fixture-1' })
     assert.equal(neighbor.status, 200, await neighbor.clone().text())
     const neighborCookie = neighbor.headers.getSetCookie().map(c => c.split(';')[0]).join('; ')

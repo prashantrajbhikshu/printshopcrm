@@ -114,6 +114,7 @@ import { resolveBook, serviceMatrix, serviceNames, STOCK_SERVICES, QTY_BANDS, AX
 import * as matrices from './lib/matrices.mjs'
 import { runNurtureDrip } from './lib/nurture.mjs'
 import { initRealtime, closeRealtime, broadcast, roomSize } from './lib/realtime.mjs'
+import { staffMayUse, redactForStaff } from './lib/staff-access.mjs'
 import { createServer } from 'node:http'
 
 initAutomations(db)
@@ -1325,6 +1326,12 @@ app.use((req, res, next) => {
     req.tenant = tenant
     req.member = member
     req.role = member?.role || 'staff'
+    // Employees: job-floor routes only, with prices removed. See lib/staff-access.mjs.
+    if (req.role === 'staff') {
+      if (!staffMayUse(req.method, lp)) return res.status(403).json({ error: 'This needs manager access.', code: 'forbidden' })
+      const send = res.json.bind(res)
+      res.json = (body) => send(redactForStaff(lp, body))
+    }
     res.once('finish', () => { if (usageEligible(req,res.statusCode)) usage.record(tenant.id,parseCookies(req).psc_session) })
     // A host an OWNER really signed in on is the only host we have any evidence for. Remember it,
     // so an emailed reset link never has to trust a Host header a stranger chose — trustedOrigin().
@@ -2690,13 +2697,14 @@ app.get('/api/today', wrap((req, res) => {
       jobs: get('SELECT COUNT(*) AS n FROM jobs').n,
     },
     pulse: {
-      money_at_risk: overdue,
+      money_at_risk: role === 'staff' ? null : overdue,
       jobs_at_risk: actions.filter((a) => a.kind === 'risk').length,
       approvals: get("SELECT COUNT(*) AS n FROM jobs WHERE status='active' AND stage='art_approval'").n,
       due_week: get(`SELECT COUNT(*) AS n FROM jobs WHERE status='active' AND due_date >= ? AND due_date <= date(?, '+7 day') AND stage NOT IN ('complete','shipping')`, today, today).n,
       overdue_jobs: get("SELECT COUNT(*) AS n FROM jobs WHERE status='active' AND due_date < ? AND stage NOT IN ('complete','shipping')", today).n,
     },
-    actions: actions.slice(0, 12),
+    // Every other kind is about collecting, billing, quoting or the customer inbox.
+    actions: (production ? actions.filter((a) => ['floor', 'risk', 'proof'].includes(a.kind)) : actions).slice(0, 12),
     clear: actions.length === 0,
   })
 }))
@@ -11845,7 +11853,7 @@ process.on('SIGTERM', () => shutdown('SIGTERM'))
 process.on('SIGINT', () => shutdown('SIGINT'))
 
 const server = createServer(app)
-initRealtime(server, { authEnabled: AUTH_ENABLED, getSessionTenant })
+initRealtime(server, { authEnabled: AUTH_ENABLED, getSessionTenant, getRole: (token) => getSession(token)?.member?.role || 'staff' })
 // WS server + HTTP server error listeners, so a socket-level error can't become an uncaught throw.
 // A bind failure is not a socket hiccup though — it means we are not serving anyone, so say which
 // port and what to do about it, and exit non-zero so the supervisor treats it as the failure it is.
