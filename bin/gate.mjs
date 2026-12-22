@@ -3475,8 +3475,8 @@ await t('a decoration outside the eight built-ins survives an edit', async () =>
     .replace(/^export /gm, '')
   assert.ok(body.length > 40, 'the job form must build its options through a helper')
   const DECORATIONS = ['Screen Print', 'DTF Transfer', 'Embroidery', 'UV DTF', 'Vinyl', 'Patch', 'Laser', 'Promo']
-  const decoOptions = new Function('DECORATIONS', 'esc', `${body}; return decoOptions`)(
-    DECORATIONS, (x) => String(x ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])))
+  const decoOptions = new Function('DECORATIONS', 'DEFAULT_DECORATION', 'esc', `${body}; return decoOptions`)(
+    DECORATIONS, 'Screen Print', (x) => String(x ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])))
 
   // What convert actually stores for a matrix-priced job.
   const mug = decoOptions('Mug Printing')

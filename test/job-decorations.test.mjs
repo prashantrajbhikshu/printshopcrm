@@ -43,8 +43,9 @@ test('a job that already says a hidden decoration still shows it, as the selecte
 })
 
 test('a shop with no decoration sheet still gets the built-ins', () => {
-  assert.ok(decoOptionsFor('', []).includes('Screen Print'))
-  assert.ok(decoOptionsFor('', []).includes('Embroidery'))
+  assert.ok(decoOptionsFor('', []).includes('DTF Print'))
+  assert.ok(decoOptionsFor('', []).includes('Sublimation'))
+  assert.ok(!decoOptionsFor('', []).includes('Embroidery'))
 })
 
 test('a hidden subtype is not offered, and the size list follows the active one', () => {

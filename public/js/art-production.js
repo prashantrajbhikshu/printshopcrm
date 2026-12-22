@@ -3,10 +3,11 @@
  * Appearance approval and a human's production-file review are distinct records.
  */
 import { api, esc, fmtDate, guardLeave, confirmModal, go } from './core.js'
+import { SHOP_DECORATION_NAMES } from './shared/decorations.js'
 
 const drafts = new Map()
 let active = null
-const methods = ['Screen Print', 'DTF', 'Embroidery', 'UV DTF', 'Vinyl', 'Patch', 'Laser', 'Other']
+const methods = [...SHOP_DECORATION_NAMES, 'Other']
 const checked = value => value ? ' checked' : ''
 const bytes = size => Number(size) >= 1048576 ? `${(Number(size) / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.ceil(Number(size || 0) / 1024))} KB`
 const safeUrl = value => {

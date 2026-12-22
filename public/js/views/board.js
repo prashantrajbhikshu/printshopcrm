@@ -2,10 +2,11 @@ import { api, store, session, $, $$, el, esc, icon, money, fmtDate, relTime, pil
 import { SIZES, sizeSummary, sizeKeys, sizeTotal, lineAmount, lineQty, jobPieces } from '../shared/pricing.js'
 import { contactForm } from './contacts.js'
 import { mountArtProduction } from '../art-production.js'
+import { SHOP_DECORATION_NAMES, DEFAULT_DECORATION } from '../shared/decorations.js'
 
 // Theme tokens, not dark-palette hex: the light theme redefines every one of these.
 const STAGE_COLOR = { new: 'var(--txt-3)', art_approval: 'var(--amber)', prepress: 'var(--violet)', production: 'var(--blue)', qc: 'var(--accent)', shipping: 'var(--accent)', complete: 'var(--line-2)' }
-const DECORATIONS = ['Screen Print', 'DTF Transfer', 'Embroidery', 'UV DTF', 'Vinyl', 'Patch', 'Laser', 'Promo']
+const DECORATIONS = SHOP_DECORATION_NAMES
 
 /**
  * The decoration options for a job, INCLUDING whatever this job already says.
@@ -25,7 +26,7 @@ const DECORATIONS = ['Screen Print', 'DTF Transfer', 'Embroidery', 'UV DTF', 'Vi
  */
 const decoOptions = (cur) => {
   const list = cur && !DECORATIONS.includes(cur) ? [cur, ...DECORATIONS] : DECORATIONS
-  return list.map((d) => `<option ${d === (cur || 'Screen Print') ? 'selected' : ''}>${esc(d)}</option>`).join('')
+  return list.map((d) => `<option ${d === (cur || DEFAULT_DECORATION) ? 'selected' : ''}>${esc(d)}</option>`).join('')
 }
 
 /**
@@ -47,7 +48,7 @@ export const decoOptionsFor = (cur, decorations = []) => {
   const base = [...new Set(sheet.length ? active : DECORATIONS)]
   const list = cur && !base.includes(cur) ? [cur, ...base] : base
   if (!list.length) return '<option value="">No decorations set up</option>'
-  return list.map((d) => `<option ${d === (cur || (sheet.length ? '' : 'Screen Print')) ? 'selected' : ''}>${esc(d)}</option>`).join('')
+  return list.map((d) => `<option ${d === (cur || (sheet.length ? '' : DEFAULT_DECORATION)) ? 'selected' : ''}>${esc(d)}</option>`).join('')
 }
 
 /**

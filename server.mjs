@@ -115,6 +115,7 @@ import * as matrices from './lib/matrices.mjs'
 import { runNurtureDrip } from './lib/nurture.mjs'
 import { initRealtime, closeRealtime, broadcast, roomSize } from './lib/realtime.mjs'
 import { staffMayUse, redactForStaff } from './lib/staff-access.mjs'
+import { DEFAULT_DECORATION } from './public/js/shared/decorations.js'
 import { registerQrCodeRoutes, invoiceQrCodes } from './lib/qr-codes.mjs'
 import { createServer } from 'node:http'
 
@@ -4024,7 +4025,7 @@ app.post('/api/estimates/:id/convert', wrap((req, res) => {
     // vocabulary: 'Screen Print', 'Embroidery', 'DTF Transfer' are STOCK_SERVICES keys.
     const decoLine = items.find((i) => i.sizes && (i.decoration || i.matrix?.name))
       || items.find((i) => i.decoration || i.matrix?.name)
-    const decoration = decoLine?.decoration || decoLine?.matrix?.name || 'Screen Print'
+    const decoration = decoLine?.decoration || decoLine?.matrix?.name || DEFAULT_DECORATION
     const jobId = Number(run('INSERT INTO jobs (contact_id, estimate_id, invoice_id, job_number, title, status, stage, decoration, garment, sizes, line_sizes, quantities, due_date, turnaround_days, rush, notes, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
       e.contact_id, id, invId, jobNum, title, 'active', 'new', decoration, garmentText || null,
       JSON.stringify(sizes), JSON.stringify(lines), sizeSummary(sizes) || `${qty} pcs`,
@@ -4947,7 +4948,7 @@ app.post('/api/jobs', wrap((req, res) => {
   const created = tx(() => {
     const jobId = Number(run('INSERT INTO jobs (contact_id, estimate_id, invoice_id, job_number, title, status, stage, decoration, decoration_subtype, decoration_size, decoration_qty, decorations, garment, quantities, sizes, line_sizes, due_date, notes, assigned_to, rush, created_at, updated_at, shipping_address) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
       contactId, links.estimate_id, links.invoice_id, num, str(b.title) || 'Untitled job', statusForStage(stage),
-      stage, str(b.decoration) || 'Screen Print', str(b.decoration_subtype), str(b.decoration_size), initialFirstDecorationQty > 0 ? initialFirstDecorationQty : (initialFlatQty ?? decorationPieces(b.decoration_qty)), decorationExtras(b.decorations), initialGarment, initialQuantities,
+      stage, str(b.decoration) || DEFAULT_DECORATION, str(b.decoration_subtype), str(b.decoration_size), initialFirstDecorationQty > 0 ? initialFirstDecorationQty : (initialFlatQty ?? decorationPieces(b.decoration_qty)), decorationExtras(b.decorations), initialGarment, initialQuantities,
       initialGrid, JSON.stringify(initialLines), String(b.due_date || '').trim() || null, str(b.notes), str(b.assigned_to), b.rush ? 1 : 0, now(), now(), Object.hasOwn(b,'shipping_address') ? addresses.shipping_address : null).lastInsertRowid)
     stampShipDate({ id: jobId, ship_date: null }, stage)
     const stock = syncJobStock(jobId, { complete: stage === 'complete', actor: req.member?.name || 'staff' })
@@ -6548,7 +6549,7 @@ app.post('/api/quick-price', wrap(async (req, res) => {
     .map((l) => ({ name: text(l?.name, 40) || 'Front', colors: Math.min(12, Math.max(1, count(l?.colors) || 1)) }))
   const order = {
     garment: text(b.garment) || 'Garment', garment_color: text(b.garment_color, 40),
-    sizes, total_pieces: count(b.total_pieces), decoration: text(b.decoration, 40) || 'Screen Print',
+    sizes, total_pieces: count(b.total_pieces), decoration: text(b.decoration, 40) || DEFAULT_DECORATION,
     subtype: text(b.subtype, 80), decoration_size: text(b.size, 60),
     locations: locations.length ? locations : [{ name: 'Front', colors: 1 }],
     dark_garment: b.dark_garment === true,
@@ -10593,7 +10594,7 @@ function openJobForPaidEstimate(e, invId) {
   const garmentText = (items.find((i) => i.sizes)?.description || items[0]?.description || '').split('—')[0].trim()
   const title = items[0]?.description || `Order for ${get('SELECT name FROM contacts WHERE id=?', e.contact_id)?.name || 'customer'}`
   return Number(run('INSERT INTO jobs (contact_id, estimate_id, invoice_id, job_number, title, status, stage, decoration, garment, sizes, line_sizes, quantities, due_date, turnaround_days, rush, notes, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-    e.contact_id, e.id, invId, nextJobNumber(), title, 'active', 'new', decoLine?.decoration || decoLine?.matrix?.name || 'Screen Print', garmentText || null,
+    e.contact_id, e.id, invId, nextJobNumber(), title, 'active', 'new', decoLine?.decoration || decoLine?.matrix?.name || DEFAULT_DECORATION, garmentText || null,
     JSON.stringify(sizes), JSON.stringify(lines), sizeSummary(sizes) || `${qty} pcs`,
     sched.due_date, sched.turnaround_days, sched.rush, e.notes || '', now(), now()).lastInsertRowid)
 }
