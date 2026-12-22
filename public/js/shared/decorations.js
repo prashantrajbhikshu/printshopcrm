@@ -19,6 +19,22 @@
  * cannot drift apart.
  */
 
+/**
+ * The decorations this shop offers out of the box. Prices are not set here: they are entered on
+ * Decorations & pricing, where subtypes can also be added, renamed or switched off.
+ */
+export const SHOP_DECORATIONS = [
+  { name: 'DTF Print', subtypes: ['With heat transfer', 'Without heat transfer'] },
+  { name: 'Laser', subtypes: ['CO2', 'Fiber', 'UV laser'] },
+  { name: 'UV Printing', subtypes: [] },
+  { name: 'UV DTF', subtypes: [] },
+  { name: 'Digital Printing', subtypes: ['Paper', 'Vinyl', 'Topboard'] },
+  { name: 'Sublimation', subtypes: [] },
+]
+export const SHOP_DECORATION_NAMES = SHOP_DECORATIONS.map((d) => d.name)
+/** What a job or line is called when nobody has picked a decoration. */
+export const DEFAULT_DECORATION = SHOP_DECORATION_NAMES[0]
+
 export const UNITS = { mm: 1, cm: 10, in: 25.4, ft: 304.8 }
 
 /** How a unit price is read. Only these two bases are asked for in the simple editor. */

@@ -324,14 +324,14 @@ try {
   }
 
   r = await req('PUT', '/api/pricebook', {
-    body: { services: { Embroidery: { axis: 'stitches', base: 7.5, perUnit: 1, minPerPiece: 5, setup: { label: 'Digitizing', fee: 75, per: 'design' } } } },
+    body: { services: { Laser: { axis: 'area', base: 7.5, perUnit: 1, minPerPiece: 5, setup: { label: 'File setup', fee: 75, per: 'design' } } } },
   })
   chk('pricebook save', r.text, '"ok":true')
   await req('PUT', '/api/pricebook', {
     body: { services: { 'Foil Print': { axis: 'flat', base: 6, perUnit: 0, minPerPiece: 6, setup: { label: 'Foil die', fee: 55, per: 'design' } } } },
   })
   r = await req('GET', '/api/pricebook')
-  chk('pricebook merge keeps both', r.text, 'Foil Print[\\s\\S]*Embroidery|Embroidery[\\s\\S]*Foil Print')
+  chk('pricebook merge keeps both', String([r.json?.services?.some((x) => x.name === 'Foil Print'), r.json?.services?.find((x) => x.name === 'Laser')?.base]), '^true,7\\.5$')
 
   if (estId) {
     r = await req('POST', `/api/estimates/${estId}/convert`)

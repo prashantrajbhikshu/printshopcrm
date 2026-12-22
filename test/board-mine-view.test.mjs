@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
+import { SHOP_DECORATION_NAMES, DEFAULT_DECORATION } from '../public/js/shared/decorations.js'
 import { readFileSync } from 'node:fs'
 import { SIZES, sizeSummary, sizeKeys, sizeTotal, lineQty, jobPieces } from '../public/js/shared/pricing.js'
 import { quickDates, stockResultNotice } from '../public/js/core.js'
@@ -65,6 +66,8 @@ function fixture({ d: board, staff, detail, customers, products = [], decoration
   // next $() lookup returns; keep the last binding per selector for the test to fire.
   const bindings = new Map()
   const ctx = vm.createContext({
+    // board.js imports are stripped above, so the shared decoration names are handed in.
+    SHOP_DECORATION_NAMES, DEFAULT_DECORATION,
     api,
     store: { get: () => null, set: (k, v) => { saved[k] = v } },
     // The Web Storage shim from core.js. Tests that care about the job hand-off replace this.

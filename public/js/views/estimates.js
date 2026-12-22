@@ -1,3 +1,4 @@
+import { DEFAULT_DECORATION } from '../shared/decorations.js'
 import { duplicateEstimateModal } from '../shared/estimate-duplicate.js'
 import { locationPricing, normalizeLocationItem, pickedLocation } from '../shared/location-pricing.js'
 import { unsupportedScreenPrintMethods } from '../shared/capacity-scope.js'
@@ -14,7 +15,6 @@ import { takeEstimatePrefill } from './assistant.js'
 
 let listFilter = 'all'
 
-const DECORATIONS = ['Screen Print', 'DTF Transfer', 'Embroidery', 'UV DTF', 'Vinyl', 'Patch', 'Laser', 'Promo']
 
 export async function estimatesView() {
   setPage('Estimates', `<button class="btn" id="new">+ New estimate</button>`)
@@ -69,7 +69,7 @@ export async function estimatesView() {
 
 const displayLineAmount = (it, up) => { try { return money(lineAmount(it, up)) } catch { return '—' } }
 
-const blankItem = () => ({ description: '', detail: '', decoration: 'Screen Print', sizes: { S: 0, M: 0, L: 0, XL: 0 }, unit_price: 0, taxable: true })
+const blankItem = () => ({ description: '', detail: '', decoration: DEFAULT_DECORATION, sizes: { S: 0, M: 0, L: 0, XL: 0 }, unit_price: 0, taxable: true })
 const blankFee = () => ({ description: '', detail: '', qty: 1, unit_price: 0, taxable: false })
 // A discount rides in unit_price as a negative credit (see posQty's note in shared/pricing.js).
 // taxable:true so it reduces the taxable base, since discounting taxable goods should reduce the tax.
@@ -235,7 +235,7 @@ export async function estimateEditor(id) {
       const sizes = Object.fromEntries(Object.entries(it.sizes).filter(([, n]) => Number(n) > 0))
       const r = await api.post('/api/quick-price', { contact_id: +$('#contact').value || undefined, order: {
         garment: read.garment || it.description, garment_color: read.garment_color || read.color || '', sizes,
-        decoration: read.decoration || it.decoration || 'Screen Print',
+        decoration: read.decoration || it.decoration || DEFAULT_DECORATION,
         locations: Array.isArray(read.locations) && read.locations.length ? read.locations : [{ name: 'Front', colors: 1 }],
         dark_garment: !!read.dark_garment } })
       const priced = r.priced?.items || []
