@@ -78,6 +78,9 @@ for (const [k, v] of Object.entries({
   shop_phone: '(714) 555-0142',
   shop_address: '500 Main Street, Springfield, IL 62701',
   tax_rate: '7.75',
+  // A US sample shop with dollar prices; a real new shop starts in Nepalese rupees.
+  currency: 'USD',
+  locale: 'en-US',
 })) run('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', k, v)
 
 // The automation run log dedupes by entity id, so a reseed that left it in place would
