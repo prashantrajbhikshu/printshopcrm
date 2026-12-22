@@ -44,7 +44,7 @@ test('customer tag filtering preserves records, authentication and tenant bounda
     assert.deepEqual(names(await request('tag=100%25')),['Filter Wildcard'])
     const all=await request('');assert.equal(all.status,200);assert.equal(all.body.contacts.length,5)
     assert(all.body.tags.includes('overdue'),'Available tags remain complete after filtering')
-    const staffResult=await request('tag=school',staffCookie);assert.equal(staffResult.status,200);assert.deepEqual(names(staffResult),['Filter Alpha','Filter Beta'])
+    const staffResult=await request('tag=school',staffCookie);assert.equal(staffResult.status,403,'the customer list is for owners and managers')
     const isolated=await request('tag=school','psc_session='+otherSession.token);assert.equal(isolated.status,200);assert.deepEqual(isolated.body.contacts,[]);assert.deepEqual(isolated.body.tags,[])
     assert.equal((await request('tag_mode=bad')).status,400)
     assert.equal((await request(Array(21).fill('tag=school').join('&'))).status,400)

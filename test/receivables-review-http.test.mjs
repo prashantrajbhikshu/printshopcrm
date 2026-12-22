@@ -67,7 +67,7 @@ test('receivables retain every positive balance and expose paused, settled and o
     assert.equal(rows.find(i => i.number === 'REVIEW-OVERPAID').balance, -25.25)
     assert(!rows.some(i => ['VOID-REVIEW', 'SETTLED', 'UNPAUSED'].includes(i.number)))
     assert.equal(report.customers[0].invoices.find(i => i.number === 'UNPAUSED').credit_total, 0)
-    assert.deepEqual((await read('psc_session=' + staffToken)).collection_review, report.collection_review)
+    assert.equal((await fetch(server.base + '/api/reports/ar-aging', { headers: { Cookie: 'psc_session=' + staffToken } })).status, 403, 'receivables are for owners and managers')
     assert.deepEqual(db.prepare('SELECT * FROM invoices ORDER BY id').all(), before, 'Reading never clears a pause or changes invoice money')
     const signup = await fetch(server.base + '/api/auth/signup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ shop_name: 'Review neighbor', owner_name: 'Neighbor', owner_email: 'review-neighbor@example.test', password: 'Review-neighbor-fixture-1' }) })
     assert.equal(signup.status, 200, await signup.clone().text())

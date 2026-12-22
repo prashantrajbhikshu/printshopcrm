@@ -48,14 +48,15 @@ test('live stock and the blank catalog over HTTP: roles, shops, and SKUs through
     assert.equal(r.status, 200); assert.equal(r.json.state, 'not_connected'); assert.equal(fake.seen.length, 0)
 
     assert.equal((await call(owner, '/api/settings', { ss_account: '4242', ss_api_key: 'shop-one-key' }, 'PUT')).status, 200)
-    r = await call(staff, stockUrl('Gildan 5000 Tee — Black — 2/0 Front'))
+    assert.equal((await call(staff, stockUrl('Gildan 5000 Tee — Black'))).status, 403, 'supplier stock and catalog are for owners and managers')
+    r = await call(owner, stockUrl('Gildan 5000 Tee — Black — 2/0 Front'))
     assert.equal(r.json.state, 'ok', JSON.stringify(r.json)); assert.equal(r.json.color, 'Black'); assert.equal(r.json.source, 'S&S Activewear')
     assert.equal(r.json.sizes.M.qty, 18); assert.equal(r.json.sizes.L.qty, 0); assert.match(r.json.sizes.S.sku, /^B039000$/)
     assert.equal(JSON.stringify(r.json).includes('shop-one-key'), false, 'the credential never comes back')
     const lookups = fake.seen.length
-    assert.equal((await call(staff, stockUrl('Gildan 5000 Tee — Navy'))).json.cached, true)
+    assert.equal((await call(owner, stockUrl('Gildan 5000 Tee — Navy'))).json.cached, true)
     assert.equal(fake.seen.length, lookups, 'the second colour came from the cache')
-    assert.equal((await call(staff, stockUrl('Gildan 5000 Tee — Navy', '&refresh=1'))).json.cached, false)
+    assert.equal((await call(owner, stockUrl('Gildan 5000 Tee — Navy', '&refresh=1'))).json.cached, false)
     assert.equal((await call(owner, stockUrl('Gildan 5000 Tee'))).json.state, 'pick_color')
     assert.equal((await call(owner, stockUrl('Acme ZX9999 — Black'))).json.state, 'not_found')
     // Repeated query keys and junk never reach a 500.
@@ -69,7 +70,7 @@ test('live stock and the blank catalog over HTTP: roles, shops, and SKUs through
     assert.equal(fake.seen.length, before)
     assert.ok(fake.seen.every((s) => s.auth === 'Basic ' + Buffer.from('4242:shop-one-key').toString('base64')))
 
-    // Blank catalog: managers write, staff read; built-in rows are corrected, not removed.
+    // Blank catalog: managers only; built-in rows are corrected, not removed.
     const blank = { brand: 'Carhartt', style: 'K87', name: 'Workwear pocket tee', cost: 14.25, type: 'tee' }
     r = await call(staff, '/api/garments', blank); assert.equal(r.status, 403)
     r = await call(owner, '/api/garments', blank); assert.equal(r.status, 200, JSON.stringify(r.json))
@@ -77,7 +78,7 @@ test('live stock and the blank catalog over HTTP: roles, shops, and SKUs through
     assert.equal((await call(owner, '/api/garments', blank)).json.code, 'garment_exists')
     assert.equal((await call(owner, '/api/garments', { ...blank, style: 'K88', cost: -3 })).json.code, 'garment_cost_invalid')
     assert.equal((await call(other, `/api/garments/${mine.id}`, { cost: 1 }, 'PUT')).json?.garment?.sku === 'SHOP-CARHARTT-K87', false, 'another shop cannot reach this row')
-    const products = (await call(staff, '/api/products')).json
+    const products = (await call(owner, '/api/products')).json
     const g500 = products.garments.find((g) => g.sku === 'G500')
     assert.equal(products.removable[mine.id], true); assert.equal(products.removable[g500.id], undefined)
     assert.equal((await call(staff, `/api/garments/${g500.id}`, { cost: 2.65 }, 'PUT')).status, 403)

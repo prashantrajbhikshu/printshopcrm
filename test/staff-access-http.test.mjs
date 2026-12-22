@@ -1,0 +1,81 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { createServer } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { staffMayUse, redactForStaff } from '../lib/staff-access.mjs'
+
+test('staff redaction removes prices, including those inside JSON columns', () => {
+  const out = redactForStaff('/api/jobs/1', {
+    title: 'Mugs', quantity: 12, total: 12, pricing: { total: 900 }, amount_due: 900, payments: [{ amount: 1 }],
+    line_sizes: JSON.stringify([{ description: 'Mug', qty: 12, unit_price: 75 }]),
+    lines: [{ description: 'Mug', unit_price: 75, unit_cost: 30, size_upcharges: { XL: 2 } }],
+    activities: [{ type: 'stage', message: 'Moved' }, { type: 'payment', message: 'Paid 900' }]
+  })
+  assert.deepEqual(out, {
+    title: 'Mugs', quantity: 12, total: 12, amount_due: null, payments: [],
+    line_sizes: JSON.stringify([{ description: 'Mug', qty: 12 }]),
+    lines: [{ description: 'Mug' }],
+    activities: [{ type: 'stage', message: 'Moved' }]
+  })
+  assert.equal(staffMayUse('GET', '/api/some-new-report'), false)
+})
+
+test('a signed-in employee gets job work and no money', { timeout: 120000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'psc-staff-access-'))
+  const probe = createServer().listen(0, '127.0.0.1')
+  await once(probe, 'listening')
+  const port = probe.address().port
+  probe.close()
+  const base = `http://127.0.0.1:${port}`
+  const child = spawn(process.execPath, ['--no-warnings', 'server.mjs'], {
+    env: { ...process.env, PSC_DB: join(dir, 'printshop.db'), PSC_AUTH: '1', PSC_SECRET: 'staff-access-fixture', PORT: String(port), PSC_TICK_MS: '3600000', PSC_PUBLIC_URL: base },
+    stdio: 'ignore'
+  })
+  try {
+    for (let i = 0; i < 200; i++) {
+      try { if ((await fetch(base + '/health')).ok) break } catch { /* starting */ }
+      await new Promise((r) => setTimeout(r, 100))
+    }
+    const call = async (cookie, path, body, method = body ? 'POST' : 'GET') => {
+      const r = await fetch(base + path, { method, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: body && JSON.stringify(body) })
+      const text = await r.text()
+      let json = null
+      try { json = JSON.parse(text) } catch { /* not JSON */ }
+      return { status: r.status, json, text, cookie: (r.headers.get('set-cookie') || '').split(';')[0] }
+    }
+    const owner = (await call('', '/api/auth/signup', { shop_name: 'Fixture', owner_name: 'Owner', email: 'owner@example.test', password: 'fixture-pass-1' })).cookie
+    await call(owner, '/api/members', { name: 'Floor', email: 'floor@example.test', password: 'fixture-pass-2', role: 'staff' })
+    const contact = (await call(owner, '/api/contacts', { name: 'Customer' })).json
+    const estimate = (await call(owner, '/api/estimates', { contact_id: contact.id, items: [{ description: 'Mug print', qty: 12, unit_price: 987.65 }] })).json
+    const converted = await call(owner, `/api/estimates/${estimate.id}/convert`, {})
+    assert.equal(converted.status, 200, converted.text)
+    const job = { id: converted.json.job_id ?? converted.json.job?.id }
+    assert.ok(job.id, converted.text)
+    const staff = (await call('', '/api/auth/login', { email: 'floor@example.test', password: 'fixture-pass-2' })).cookie
+
+    for (const path of ['/api/estimates', `/api/estimates/${estimate.id}`, `/api/estimates/${estimate.id}/pdf`, '/api/contacts', `/api/contacts/${contact.id}`, '/api/pipeline', '/api/search?q=Mug', '/api/activities', '/api/pricebook', '/api/matrices', '/api/dashboard', '/api/orders', '/api/v1/estimates'])
+      assert.equal((await call(staff, path)).status, 403, path)
+    assert.equal((await call(staff, `/api/jobs/${job.id}`, { notes: 'x' }, 'PUT')).status, 403)
+    assert.equal((await call(staff, '/api/jobs', { title: 'x', contact_id: contact.id })).status, 403)
+
+    for (const path of ['/api/board', '/api/jobs', `/api/jobs/${job.id}`, '/api/today', '/api/settings', '/api/tv', `/api/production/jobs/${job.id}`, '/api/production?group=decoration', '/api/chrome/badges', `/api/jobs/${job.id}/po`]) {
+      const r = await call(staff, path)
+      assert.equal(r.status, 200, `${path}: ${r.text}`)
+      assert.doesNotMatch(r.text, /987\.65|11,?851|unit_price|default_garment_cost|shop_hourly_rate/, path)
+    }
+    const full = (await call(owner, `/api/jobs/${job.id}`)).json
+    assert.ok(full.amount_due > 11000, 'the owner still sees money')
+    const ticket = await call(staff, (await call(staff, `/api/jobs/${job.id}`)).json.ticket_url)
+    assert.equal(ticket.status, 200)
+    assert.doesNotMatch(ticket.text, /987\.65|11,?851/, 'work ticket')
+    assert.equal((await call(staff, `/api/jobs/${job.id}/stage`, { stage: 'prepress' }, 'PATCH')).status, 200)
+  } finally {
+    child.kill('SIGKILL')
+    await once(child, 'exit').catch(() => {})
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

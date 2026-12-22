@@ -69,7 +69,7 @@ test('a team store takes public orders, validates them hard, and becomes one est
     assert.equal((await request('/api/stores', { method: 'POST', body: { name: 'Bad size', contact_id: coach.id, products: [{ name: 'X', price: 5, sizes: ['HUGE'] }] } })).status, 400)
     assert.equal((await request('/api/stores', { method: 'POST', body: { name: 'No products', contact_id: coach.id, products: [] } })).status, 400)
     assert.equal((await request('/api/stores')).status, 200)
-    assert.equal((await request('/api/stores', { cookie: staff })).status, 200, 'staff can still see the stores')
+    assert.equal((await request('/api/stores', { cookie: staff })).status, 403, 'stores carry prices, so they are for owners and managers')
 
     const store = await ok('/api/stores', { method: 'POST', body: { name: 'Eagles Spring Gear', contact_id: coach.id, close_date: '2099-12-31', message: 'Order by Friday!', products } })
     assert.match(store.share_url, new RegExp(`/store/[A-Za-z0-9_-]{16}\\?s=${slug}$`))

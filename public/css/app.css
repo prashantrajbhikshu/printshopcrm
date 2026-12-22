@@ -2213,6 +2213,10 @@ th[aria-sort] .th-sort-dir { opacity: 1; }
   .product-lookup-controls .btn { width: 100%; flex: none; }
 }
 
+/* Employees: the server refuses these, so do not offer them. Names stay readable, not clickable. */
+body.role-staff :is(#new-trigger, #search-trigger, #asst-trigger, #new-job, #edit, #del) { display: none !important; }
+body.role-staff #view a:is([href^="#/contacts"], [href^="#/estimates"], [href^="#/invoices"]) { pointer-events: none; color: inherit; text-decoration: none; }
+
 /* ============ Job history: one row that survives every width ============
    Eight columns, two of them free text a shop can make arbitrarily long ("Bella+Canvas 8800 —
    Heather Orange"). Left alone the table is wider than a laptop and pushes Amount off the edge.
