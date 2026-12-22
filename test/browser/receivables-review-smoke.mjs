@@ -166,7 +166,7 @@ async function exercise(viewport, ownerCookie, neighborCookie, neighborSlug) {
       assert.match(text, /No invoices currently have a saved payment-review flag/)
       assert(!text.includes('AR-BROWSER-'))
       assert(!text.includes('Synthetic receivables shop'))
-      assert.match(await page.locator('.kpi').filter({ hasText: 'Total receivable' }).innerText(), /\$0\.00/)
+      assert.match(await page.locator('.kpi').filter({ hasText: 'Total receivable' }).innerText(), /Rs\s0\.00/) // the other shop is brand new, so it is in rupees
       await noOverflow()
       await screenshot(page, scenario, 'other-tenant')
     })

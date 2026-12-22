@@ -9734,13 +9734,13 @@ app.put('/api/settings', requireRole('manager'), wrap(async (req, res) => {
   // empty value means "back to the default", the way a cleared field reads to a person.
   if ('currency' in patch) {
     const c = String(patch.currency ?? '').trim().toUpperCase()
-    if (!c) patch.currency = 'USD'
+    if (!c) patch.currency = 'NPR'
     else if (!isCurrencyCode(c)) return res.status(400).json({ error: `"${patch.currency}" is not an ISO 4217 currency code — use USD, CAD, GBP, EUR, AUD…`, code: 'currency_invalid' })
     else patch.currency = c
   }
   if ('locale' in patch) {
     const l = String(patch.locale ?? '').trim()
-    if (!l) patch.locale = 'en-US'
+    if (!l) patch.locale = 'en-IN'
     else if (!isLocale(l)) return res.status(400).json({ error: `"${patch.locale}" is not a locale this server can format — use a tag like en-GB, fr-CA, de-DE`, code: 'locale_invalid' })
   }
   // The zone decides what "today" is for due dates, overdue and ship dates (lib/shop-time.mjs), so
@@ -9945,7 +9945,7 @@ app.get('/api/embed/config', (req, res) => embedRun(req, res, () => {
     shop: s.shop_name, tagline: s.shop_tagline,
     // The widget runs on the shop's own site and never loads core.js, so it is told how to write
     // a price the same way every other surface is.
-    currency: s.currency || 'USD', locale: s.locale || 'en-US',
+    currency: s.currency || 'NPR', locale: s.locale || 'en-IN',
     dtf: { sheetWidth: Number(s.dtf_sheet_width) || 22, pricePerInch: Number(s.dtf_price_per_inch) || 0.95, minCharge: Number(s.dtf_min_charge) || 10 },
     checkout: paymentsReady(s) ? 'stripe' : 'quote',
   })

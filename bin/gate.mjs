@@ -46,6 +46,14 @@ async function tPosix(name, fn) {
   return t(name, fn)
 }
 
+// A new shop starts in Nepalese rupees. The amounts and dates asserted below are written as a US
+// dollar shop writes them, so the databases this gate creates start as one.
+{
+  const { SETTING_DEFAULTS, setSetting } = await import('../lib/db.mjs')
+  Object.assign(SETTING_DEFAULTS, { currency: 'USD', locale: 'en-US' })
+  setSetting('currency', 'USD'); setSetting('locale', 'en-US')
+}
+
 /* ---------- intake parsing (lib/ai.mjs) ---------- */
 const { parseIntakeHeuristic, parseDeadline } = await import('../lib/ai.mjs')
 const { parseGarmentText } = await import('../lib/suppliers.mjs')
