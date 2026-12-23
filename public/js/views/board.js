@@ -1339,7 +1339,7 @@ export async function jobDetailView(id) {
       <div class="card"><div class="card-h"><h3>Art & Proofs</h3><div class="spacer"></div>
         <span class="dim" style="font-size:12px">${j.art.length} version${j.art.length === 1 ? '' : 's'}</span><a class="btn ghost sm" href="#/jobs/${id}/mockup">Create mockup</a></div>
         <div class="card-b" id="art-list">
-          <div class="drop" id="drop">Drop a new customer proof here or click to upload — PNG, JPG, WebP, SVG or PDF. A new version requires a new approval. Keep machine files in Prepared production files.</div>
+          <div class="drop" id="drop">${canManagePay ? 'Drop a new customer proof here or click to upload — PNG, JPG, WebP, SVG or PDF. A new version requires a new approval. Keep machine files in Prepared production files.' : 'Drop a proof here or click to upload (PNG, JPG, WebP, SVG or PDF)'}</div>
           <input type="file" id="file" hidden accept="image/png,image/jpeg,image/webp,image/svg+xml,application/pdf">
           ${j.art.length ? `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:12px;margin-top:14px">
             ${j.art.map((a) => `<div class="card" style="background:var(--panel-2)">
@@ -1526,21 +1526,23 @@ export async function jobDetailView(id) {
           </div></div>`
       })() : ''}
 
-      <div class="card"><div class="card-h"><h3>Blank garments</h3></div>
+      ${/* Buying is a manager's job, so the server refuses staff this order too. Staff see what
+            has arrived in Blanks & Receiving below, and count it on Production tasks. */ ''}
+      ${canManagePay ? `<div class="card"><div class="card-h"><h3>Blank garments</h3></div>
         <div class="card-b">
           <div class="stack" style="gap:8px">
             <button class="btn ghost sm" id="po-order" style="width:100%">Review purchase order</button>
             <a class="dim" href="/api/jobs/${id}/po?download=1" style="font-size:12px;text-align:center">Download the order as a data file (JSON)</a>
           </div>
-        </div></div>
+        </div></div>` : ''}
 
       <div class="card" id="po-recv-card" style="display:none"><div class="card-h"><h3>Blanks &amp; Receiving</h3></div>
         <div class="card-b" id="po-recv-body"></div></div>
 
-      <div class="card"><div class="card-h"><h3>History</h3></div><div class="card-b">
-        ${j.activities.length ? `<div class="tl">${j.activities.map((a) => `<div class="tl-i ${a.type === 'stage' ? 'gray' : ''}">
       <div id="job-damage"></div>
 
+      <div class="card"><div class="card-h"><h3>History</h3></div><div class="card-b">
+        ${j.activities.length ? `<div class="tl">${j.activities.map((a) => `<div class="tl-i ${a.type === 'stage' ? 'gray' : ''}">
           <div class="tx">${esc(a.description)}</div><div class="dt">${relTime(a.created_at)}</div></div>`).join('')}</div>`
           : '<div class="dim">No history yet.</div>'}
       </div></div>
@@ -1673,11 +1675,11 @@ export async function jobDetailView(id) {
   // Remembered per browser: a shop that works from these files keeps them open; most never open them.
   $('#job-advanced')?.addEventListener('toggle', (ev) => store.set('psc-job-advanced', ev.target.open ? '1' : '0'))
   $('#po-order')?.addEventListener('click', () => openPO(id, j.job_number))
-  loadReceiving(id)
-  $('#print-ticket').onclick = () => window.open(j.ticket_url || `/p/ticket/${id}`, '_blank')
   const damageSaved = () => { if (location.hash.startsWith(`#/jobs/${id}`)) jobDetailView(id) }
   $('#report-damage').onclick = () => reportDamage({ jobId: id, onSaved: damageSaved })
   mountJobDamage($('#job-damage'), id, damageSaved)
+  loadReceiving(id)
+  $('#print-ticket').onclick = () => window.open(j.ticket_url || `/p/ticket/${id}`, '_blank')
   // Two moves a shop regrets: onto the press with nothing the customer signed off, and closed out
   // with money still owed. Both are allowed — a phone approval or a net-30 account is ordinary —
   // but neither should happen by a slip of the dropdown. Asked once, and "anyway" is one click.
@@ -1937,6 +1939,8 @@ function poStatusPill(po) {
 
 function renderReceiving(jobId, pos) {
   const body = document.getElementById('po-recv-body'); if (!body) return
+  // The three buttons here are manager-only on the server; staff count deliveries on Production tasks.
+  const staff = window.__me?.can_manage === false
   body.innerHTML = pos.map((po) => {
     const shortLines = po.lines.filter((l) => l.short > 0)
     return `<div class="po-recv" data-po="${po.id}" style="border:1px solid var(--line);border-radius:8px;padding:11px;margin-bottom:10px">
@@ -1945,7 +1949,10 @@ function renderReceiving(jobId, pos) {
         <div class="dim" style="font-size:12px">${po.received}/${po.ordered} received${po.short > 0 ? ` · <span style="color:var(--amber)">${po.short} short</span>` : ''}</div>
       </div>
       ${shortLines.length ? `<div class="dim" style="font-size:11.5px;margin-top:5px">Short: ${shortLines.map((l) => `${l.short} ${esc(l.size)}`).join(', ')}</div>` : ''}
-      ${po.status === 'closed'
+      ${staff
+        ? po.status === 'closed' || po.fully_received ? ''
+          : `<a class="btn ghost sm" href="#/production/jobs/${jobId}?receiving=1" style="margin-top:9px">Open receiving</a>`
+        : po.status === 'closed'
         // 'closed' was the one state on this card with no button on it, and Short-close sits nine
         // pixels from Receive — so the mis-click is routine, and so is the distributor who ships
         // the "cancelled" balance a week later. Reopening puts the order back in the state it was

@@ -32,20 +32,23 @@ export async function purchasingView() {
   }
 }
 
+const isStaff = () => window.__me?.can_manage === false
+
 function render(d) {
+  const staff = isStaff()
   $('#view').innerHTML = `<div id="purchasing-page" class="stack production-page">
-    <p class="dim">Every purchase order recorded in the shop, including ones for finished jobs. Jobs with no PO are not listed here. Counts are what you have recorded as ordered and received; check with your supplier for live delivery status.</p>
+    ${staff ? '' : '<p class="dim">Every purchase order recorded in the shop, including ones for finished jobs. Jobs with no PO are not listed here. Counts are what you have recorded as ordered and received; check with your supplier for live delivery status.</p>'}
     <form id="purchasing-filter" class="prod-toolbar">
       <div class="field"><label for="purchasing-state">View</label><select class="input" id="purchasing-state" name="state">${views.map(([value, label]) => `<option value="${value}" ${d.state === value ? 'selected' : ''}>${label}</option>`).join('')}</select></div>
       <div class="field"><label for="purchasing-supplier">Supplier</label><select class="input" id="purchasing-supplier" name="supplier"><option value="">All suppliers</option>${[...new Set([...d.suppliers, ...(d.supplier ? [d.supplier] : [])])].map(value => `<option value="${esc(value)}" ${d.supplier === value ? 'selected' : ''}>${esc(value)}</option>`).join('')}</select></div>
       <div class="field"><label for="purchasing-search">PO or job search</label><input class="input" id="purchasing-search" name="q" maxlength="120" value="${esc(d.q)}" placeholder="PO, job, title or supplier"></div>
       <button class="btn">Show purchase orders</button>
     </form>
-    <section aria-label="Matching purchase order totals"><p class="dim">Totals for this search and supplier, across all views</p><div class="kpis">
+    <section aria-label="Matching purchase order totals">${staff ? '' : '<p class="dim">Totals for this search and supplier, across all views</p>'}<div class="kpis">
       ${[['Needs attention', d.summary.needs_attention], ['Open outstanding units', d.summary.outstanding_units], ['Placement unconfirmed', d.summary.needs_confirmation], ['Short-closed POs', d.summary.short_closed]].map(([label, value]) => `<div class="kpi"><div class="lbl">${label}</div><div class="val">${value}</div></div>`).join('')}
     </div></section>
-    <p role="status" id="purchasing-result-count">${d.total} purchase order${d.total === 1 ? '' : 's'} in this view. Earliest job due date first; undated jobs last.</p>
-    <div class="stack" id="purchasing-results">${d.rows.length ? d.rows.map(poCard).join('') : `<div class="card card-b"><h2>No purchase orders in this view</h2><p>Try another view or clear the filters. Recorded short closes and cancelled orders appear under All recorded POs.</p><a class="btn ghost" href="#/purchasing?state=all">Show all recorded POs</a></div>`}</div>
+    <p role="status" id="purchasing-result-count">${d.total} purchase order${d.total === 1 ? '' : 's'} in this view.${staff ? '' : ' Earliest job due date first; undated jobs last.'}</p>
+    <div class="stack" id="purchasing-results">${d.rows.length ? d.rows.map(poCard).join('') : `<div class="card card-b"><h2>No purchase orders in this view</h2><p>Try another view or clear the filters.${staff ? '' : ' Recorded short closes and cancelled orders appear under All recorded POs.'}</p><a class="btn ghost" href="#/purchasing?state=all">Show all recorded POs</a></div>`}</div>
     ${pages(d)}
   </div>`
   $('#purchasing-filter').onsubmit = event => {
@@ -68,8 +71,8 @@ function poCard(po) {
     <p>${po.job_id ? `<span class="mono">${esc(po.job_number)}</span> · ${esc(po.title || 'Untitled job')}${po.job_status !== 'active' ? ` · <strong>Job ${esc(po.job_status || 'status unknown')}</strong>` : ''}` : '<strong>No linked job</strong> · This PO is retained for review.'}</p>
     <p class="${late ? 'purchasing-late' : 'dim'}">${po.due_date ? `Job due ${esc(fmtDate(po.due_date))}${late ? ' · overdue with outstanding quantities' : ''}` : 'Job due date not set'}</p>
     <p><strong>${po.received} / ${po.ordered}</strong> received${po.outstanding ? ` · <strong>${po.outstanding} ${closed ? 'closed short' : cancelled ? 'not received (cancelled)' : 'outstanding'}</strong>` : ''}</p>
-    <p class="${po.placement_confirmed ? 'dim' : 'purchasing-warning'}">${esc(placement[po.placement_state] || 'Placement unverified')}${!po.placement_confirmed ? ' · receiving counts alone do not confirm an order was placed.' : ''}</p>
-    ${closed && po.outstanding ? '<p class="dim">The shortage was closed, not received. A manager can review or reopen it from the full job.</p>' : ''}
+    <p class="${po.placement_confirmed ? 'dim' : 'purchasing-warning'}">${esc(placement[po.placement_state] || 'Placement unverified')}${!po.placement_confirmed && !isStaff() ? ' · receiving counts alone do not confirm an order was placed.' : ''}</p>
+    ${closed && po.outstanding && !isStaff() ? '<p class="dim">The shortage was closed, not received. A manager can review or reopen it from the full job.</p>' : ''}
     ${po.job_id ? `<div class="purchasing-actions"><a class="btn ghost" href="#/production/jobs/${po.job_id}?receiving=1" aria-label="Open receiving for ${esc(po.job_number)}">Open receiving</a><a class="btn ghost" href="#/jobs/${po.job_id}" aria-label="Open full job ${esc(po.job_number)}">Full job & purchasing</a></div>` : ''}
   </article>`
 }

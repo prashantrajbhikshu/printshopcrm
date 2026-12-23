@@ -89,10 +89,11 @@ export async function mockupComposerView(jobId) {
   loadStyles()
   const id = String(jobId)
   if (!/^\d+$/.test(id)) throw new Error('Choose a job before creating a mockup.')
+  const staff = window.__me?.can_manage === false
   setPage('Make a mockup', `<a class="btn ghost" href="#/jobs/${id}">Open the order</a>`, '<a href="#/do/mockup">Pick another order</a> /')
   $('#view').innerHTML = `<section class="mockup-composer" aria-labelledby="mc-title">
     <header class="mc-intro"><div><h2 id="mc-title">Put the artwork on a product photo</h2><p id="mc-job-context" class="mc-muted" role="status">Loading job…</p></div><span class="mc-local-label">Made on your device · No AI</span></header>
-    <p class="mc-explanation">1. Pick a photo of the shirt. 2. Add their artwork. 3. Drag it where it goes, then save. It is saved on this order as a draft proof. This is a visual preview: it does not measure print size or follow the fabric’s folds.</p>
+    ${staff ? '' : `<p class="mc-explanation">1. Pick a photo of the shirt. 2. Add their artwork. 3. Drag it where it goes, then save. It is saved on this order as a draft proof. This is a visual preview: it does not measure print size or follow the fabric’s folds.</p>`}
     <div id="mc-job-error" class="mc-error" role="alert" hidden></div>
     <button type="button" class="btn ghost" id="mc-retry-job" hidden>Retry loading job, keep this draft</button>
     <div class="mc-workspace">
@@ -100,7 +101,7 @@ export async function mockupComposerView(jobId) {
         <section class="mc-preview-panel" aria-labelledby="mc-preview-title">
           <div class="mc-section-heading"><h3 id="mc-preview-title">Appearance preview</h3><span id="mc-output-size" class="mc-muted"></span></div>
           <div class="mc-stage" id="mc-stage"><div id="mc-empty" class="mc-empty"><strong>Start with a product photo</strong><p>Then add the artwork your customer supplied.</p></div><canvas id="mc-canvas" width="1" height="1" tabindex="0" role="img" aria-label="Mockup preview. Drag to move artwork, or use arrow keys. Hold Shift for a larger step." aria-describedby="mc-canvas-help mc-clipped" hidden></canvas></div>
-          <p id="mc-canvas-help" class="mc-help">Drag to move. Arrow keys move artwork; Shift takes a larger step. Size, rotation and exact placement are editable below.</p>
+          <p id="mc-canvas-help" class="mc-help">${staff ? 'Drag to move, or use the arrow keys.' : 'Drag to move. Arrow keys move artwork; Shift takes a larger step. Size, rotation and exact placement are editable below.'}</p>
           <p id="mc-clipped" class="mc-warning" role="status" hidden>Some artwork is outside the photo and will be cropped in the proof. Move it inward or reduce its size.</p>
         </section>
         <section class="mc-panel" aria-labelledby="mc-placement-title">
@@ -111,11 +112,11 @@ export async function mockupComposerView(jobId) {
               <label>Down photo (%)<input class="input" id="mc-y" type="number" inputmode="decimal" min="0" max="100" step="0.1" value="40"></label>
               <label>Artwork width (%)<input class="input" id="mc-width" type="number" inputmode="decimal" min="1" max="200" step="0.1" value="30"></label>
               <label>Rotation (degrees)<input class="input" id="mc-rotation" type="number" inputmode="decimal" min="-180" max="180" step="1" value="0"></label>
-            </div><p class="mc-help">Across and down set the artwork’s center. Width is a percentage of the photo. Artwork proportions stay locked.</p>
+            </div>${staff ? '' : '<p class="mc-help">Across and down set the artwork’s center. Width is a percentage of the photo. Artwork proportions stay locked.</p>'}
             <label class="mc-range-label" for="mc-size-range">Artwork size<input id="mc-size-range" type="range" min="1" max="200" step="0.1" value="30"></label>
           </fieldset>
           <div id="mc-placement-error" class="mc-error" role="alert" hidden></div>
-          <details class="mc-details"><summary>Requested print size (optional)</summary><p class="mc-help">Notes for human review only. These values do not calibrate this photo, resize the original or prepare a production file.</p>
+          <details class="mc-details"><summary>Requested print size (optional)</summary><p class="mc-help">${staff ? 'A note for the reviewer. It does not resize the artwork.' : 'Notes for human review only. These values do not calibrate this photo, resize the original or prepare a production file.'}</p>
             <fieldset id="mc-print-fields" class="mc-fieldset"><legend class="sr-only">Requested print size</legend><div class="mc-print-grid">
               <label>Width<input class="input" id="mc-print-width" type="number" inputmode="decimal" min="0.001" step="any" placeholder="Optional"></label>
               <label>Height<input class="input" id="mc-print-height" type="number" inputmode="decimal" min="0.001" step="any" placeholder="Optional"></label>
@@ -131,17 +132,17 @@ export async function mockupComposerView(jobId) {
           <p id="mc-photo-meta" class="mc-file-meta">No photo selected</p><p id="mc-photo-status" class="mc-help" role="status"></p><div id="mc-photo-error" class="mc-error" role="alert" hidden></div>
           <button type="button" id="mc-cancel-photo" class="btn ghost" hidden>Cancel photo loading</button>
           <button type="button" id="mc-clear-ticket" class="btn ghost" hidden>Use as unverified shop photo</button>
-          <details class="mc-details"><summary>Use an S&amp;S catalog photo</summary><p class="mc-help">Requires your shop’s configured S&amp;S API credentials. Enter an exact SKU, including its color and size variant.</p>
+          <details class="mc-details"><summary>Use an S&amp;S catalog photo</summary><p class="mc-help">${staff ? 'Enter the exact SKU, with its color and size.' : 'Requires your shop’s configured S&amp;S API credentials. Enter an exact SKU, including its color and size variant.'}</p>
             <form id="mc-supplier-form"><label>Exact S&amp;S SKU<input class="input" id="mc-sku" autocomplete="off" maxlength="120" required></label><button type="submit" class="btn ghost" id="mc-lookup">Find available photos</button></form>
             <p id="mc-supplier-status" class="mc-help" role="status"></p><div id="mc-supplier-error" class="mc-error" role="alert" hidden></div><div id="mc-supplier-result"></div>
           </details>
         </section>
-        <section class="mc-panel" aria-labelledby="mc-artwork-title"><h3 id="mc-artwork-title">2. Original artwork</h3><p class="mc-help">A transparent PNG or WebP usually places best. An opaque background remains visible.</p>
+        <section class="mc-panel" aria-labelledby="mc-artwork-title"><h3 id="mc-artwork-title">2. Original artwork</h3><p class="mc-help">${staff ? 'A transparent PNG or WebP works best.' : 'A transparent PNG or WebP usually places best. An opaque background remains visible.'}</p>
           <label class="mc-file-pick btn ghost">Choose original artwork<input id="mc-artwork-input" type="file" accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"></label>
           <p id="mc-artwork-meta" class="mc-file-meta">No artwork selected</p><p id="mc-artwork-status" class="mc-help" role="status"></p><div id="mc-artwork-error" class="mc-error" role="alert" hidden></div><button type="button" id="mc-cancel-artwork" class="btn ghost" hidden>Cancel artwork loading</button>
         </section>
-        <p class="mc-help mc-limits">Still PNG, JPEG or WebP. Up to 10 MiB per file, 4096 pixels per edge and 8 million pixels combined. Originals keep their uploaded bytes; the preview is resized to at most 2000 pixels per edge.</p>
-        <section class="mc-panel mc-save-panel" aria-labelledby="mc-save-title"><h3 id="mc-save-title">3. Save for review</h3><p class="mc-help">This saves an appearance draft. Customer approval and staff production review happen separately on the job.</p><button type="button" class="btn" id="mc-save" disabled>Save draft mockup</button>
+        <p class="mc-help mc-limits">${staff ? 'PNG, JPEG or WebP, up to 10 MiB each.' : 'Still PNG, JPEG or WebP. Up to 10 MiB per file, 4096 pixels per edge and 8 million pixels combined. Originals keep their uploaded bytes; the preview is resized to at most 2000 pixels per edge.'}</p>
+        <section class="mc-panel mc-save-panel" aria-labelledby="mc-save-title"><h3 id="mc-save-title">3. Save for review</h3>${staff ? '' : '<p class="mc-help">This saves an appearance draft. Customer approval and staff production review happen separately on the job.</p>'}<button type="button" class="btn" id="mc-save" disabled>Save draft mockup</button>
           <p id="mc-save-status" class="mc-help" role="status">Add both images to continue.</p><div id="mc-save-error" class="mc-error" role="alert" hidden></div>
           <a id="mc-sign-in" class="btn ghost" href="/login" target="_blank" rel="noopener" hidden>Sign in in another tab</a>
           <button type="button" id="mc-refresh-revision" class="btn ghost" hidden>Refresh job version, keep this draft</button>
@@ -432,7 +433,7 @@ export async function mockupComposerView(jobId) {
     const entries = (Array.isArray(job.lines) ? job.lines : []).flatMap((line, index) => imagesFor(line).map((image, imageIndex) => ({ line, index, image, imageIndex })))
     const box = find('#mc-product-photos')
     if (!box) return
-    box.innerHTML = entries.length ? `<details class="mc-details" open><summary>Use a saved catalog product photo</summary><p class="mc-help">These pictures were uploaded in Products and snapshotted on this job. Choose any gallery image; the cover is simply the default catalog thumbnail.</p><div class="mc-media-views">${entries.map(({ line, index, image, imageIndex }) => `<button type="button" class="btn ghost" data-product-photo="${index}" data-product-image="${imageIndex}">${esc(line.product_snapshot?.name || line.product_name || line.description || `Product ${index + 1}`)}${entries.length > 1 ? ` — ${esc(image.original_name || image.filename)}` : ''}</button>`).join('')}</div></details>` : ''
+    box.innerHTML = entries.length ? `<details class="mc-details" open><summary>Use a saved catalog product photo</summary>${window.__me?.can_manage === false ? '' : '<p class="mc-help">These pictures were uploaded in Products and snapshotted on this job. Choose any gallery image; the cover is simply the default catalog thumbnail.</p>'}<div class="mc-media-views">${entries.map(({ line, index, image, imageIndex }) => `<button type="button" class="btn ghost" data-product-photo="${index}" data-product-image="${imageIndex}">${esc(line.product_snapshot?.name || line.product_name || line.description || `Product ${index + 1}`)}${entries.length > 1 ? ` — ${esc(image.original_name || image.filename)}` : ''}</button>`).join('')}</div></details>` : ''
     for (const button of box.querySelectorAll('[data-product-photo]')) button.addEventListener('click', async () => {
       const line = job.lines[Number(button.dataset.productPhoto)]
       const image = imagesFor(line)[Number(button.dataset.productImage || 0)]

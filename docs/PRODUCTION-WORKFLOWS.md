@@ -24,6 +24,8 @@ The work ticket shows only the current approved appearance proof and a separate 
 
 Enter total received so far, by PO line or by size for customer-supplied/manual garments. Submitted totals are bounded by ordered/expected counts, and staff cannot reduce earlier counts; managers can correct them. Retries cannot add the same shipment twice. Shortages block the receiving task until resolved. Partial or short-closed POs retain their existing purchasing behavior.
 
+Reviewing or downloading a job’s purchase order is for managers and owners. Staff see what has arrived under **Blanks & Receiving** on the job, and **Open receiving** takes them to the counts.
+
 Optional QR labels open the authenticated production job. Labels carry the shop identifier and do not grant access or complete work by scanning. Staff must explicitly complete the next task. Use the phone’s native QR camera, the in-app scanner where supported, or enter the job number. Physical phones require a reachable HTTPS installation; a laptop-only 127.0.0.1 preview cannot be reached from another device.
 
 Outgoing shipping supports manually recorded carrier/tracking or pickup references. These are records, not a carrier label purchase or delivery-status subscription. Supplier shipment checks are separate from receiving and never mark garments received automatically.
