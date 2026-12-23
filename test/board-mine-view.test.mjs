@@ -96,7 +96,7 @@ function fixture({ d: board, staff, detail, customers, products = [], decoration
     onceClick: (node, _l, fn) => { if (node) { node.listeners = node.listeners || {}; node.listeners.click = fn } }, routeToken: () => 1, routeIsCurrent: () => true,
     // The real size logic, not a stub. A stub that answers [] makes every size grid look empty, so
     // a test can never tell the grid path from the fallback — which is exactly the bug being fixed.
-    SIZES, sizeSummary, sizeKeys, sizeTotal, lineQty, jobPieces, contactForm() {}, mountArtProduction() {},
+    SIZES, sizeSummary, sizeKeys, sizeTotal, lineQty, jobPieces, contactForm() {}, mountArtProduction() {}, reportDamage() {}, mountJobDamage() {},
     window: { addEventListener() {}, __me: { shop_name: 'Test shop' } },
     // jobDetailView paints its cards into #view and then walks the painted markup by id
     // (document.getElementById). The Node stand-in above only records innerHTML, so this returns

@@ -2,6 +2,7 @@
 import { api, $, $$, esc, setPage, toast, modal, closeModal, go, fmtDate, onOnce } from '../core.js'
 import { mountShipments } from '../shared/shipments.js'
 import { mountLabels } from '../shared/shipping-labels.js'
+import { reportDamage } from '../shared/waste-form.js'
 /**
  * Every decoration on the job, with the subtype and the pieces it covers.
  *
@@ -105,7 +106,7 @@ export async function productionJobView(id) {
   const manualCountForm = `<form id="prod-counts"><p>${expectation.hasFlat ? 'Enter total received so far. Flat quantities have no size breakdown; no size has been inferred.' : 'Customer-supplied or manually purchased garments. Count by size.'}</p><div class="prod-fields">${sizedCountFields}${flatCountField}</div>${expectation.total > 0 ? '<button class="btn">Save received totals</button>' : '<p class="dim">No production quantity is recorded on this job.</p>'}</form>`
   setPage(
     j.job_number,
-    buttons() + `<a class="btn ghost" href="#/jobs/${id}">Full job</a>`,
+    buttons() + `<button class="btn ghost" id="prod-damage">Report damage</button><a class="btn ghost" href="#/jobs/${id}">Full job</a>`,
     `<a href="#/production">Production</a> /`
   )
   const next = d.tasks.find((t) => t.status === 'pending')
@@ -138,6 +139,7 @@ export async function productionJobView(id) {
     <details class="card card-b"><summary>Task history</summary>${d.events.map((e) => `<p>${esc(e.created_at)} · ${esc(e.actor)} · ${esc(e.action)}<br><small>${esc(e.detail)}</small></p>`).join('') || '<p>No task activity yet.</p>'}</details></div>`
   $('#prod-focus').onclick = focus
   if ($('#prod-timing')) $('#prod-timing').onclick = () => editTiming(id, d)
+  $('#prod-damage').onclick = () => reportDamage({ jobId: id })
   $('#prod-label').onclick = () =>
     modal({
       title: 'Job label',

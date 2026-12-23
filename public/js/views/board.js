@@ -2,6 +2,7 @@ import { api, store, session, $, $$, el, esc, icon, money, fmtDate, relTime, pil
 import { SIZES, sizeSummary, sizeKeys, sizeTotal, lineAmount, lineQty, jobPieces } from '../shared/pricing.js'
 import { contactForm } from './contacts.js'
 import { mountArtProduction } from '../art-production.js'
+import { reportDamage, mountJobDamage } from '../shared/waste-form.js'
 import { SHOP_DECORATION_NAMES, DEFAULT_DECORATION } from '../shared/decorations.js'
 
 // Theme tokens, not dark-palette hex: the light theme redefines every one of these.
@@ -1304,7 +1305,7 @@ export async function jobDetailView(id) {
       : `<div class="schednote ok"><div><strong>Art approved ${fmtDate(sc.approvedOn)}</strong></div>
         <div class="dim">${j.turnaround_days} working days from approval → due ${fmtDate(sc.due)}.</div></div>`
 
-  setPage(j.title, `<a class="btn ghost" href="#/production/jobs/${id}">Production tasks</a>${window.__me?.can_manage===false?'':`<a class="btn ghost" href="#/costing/jobs/${id}">Job margin</a>`}<button class="btn ghost" id="edit">Edit</button><button class="btn" id="upload-btn">+ Upload art</button>`,
+  setPage(j.title, `<a class="btn ghost" href="#/production/jobs/${id}">Production tasks</a>${window.__me?.can_manage===false?'':`<a class="btn ghost" href="#/costing/jobs/${id}">Job margin</a>`}<button class="btn ghost" id="report-damage">Report damage</button><button class="btn ghost" id="edit">Edit</button><button class="btn" id="upload-btn">+ Upload art</button>`,
     `<a href="#/board">Board</a> /`)
 
   $('#view').innerHTML = `<div class="cols">
@@ -1538,6 +1539,8 @@ export async function jobDetailView(id) {
 
       <div class="card"><div class="card-h"><h3>History</h3></div><div class="card-b">
         ${j.activities.length ? `<div class="tl">${j.activities.map((a) => `<div class="tl-i ${a.type === 'stage' ? 'gray' : ''}">
+      <div id="job-damage"></div>
+
           <div class="tx">${esc(a.description)}</div><div class="dt">${relTime(a.created_at)}</div></div>`).join('')}</div>`
           : '<div class="dim">No history yet.</div>'}
       </div></div>
@@ -1672,6 +1675,9 @@ export async function jobDetailView(id) {
   $('#po-order')?.addEventListener('click', () => openPO(id, j.job_number))
   loadReceiving(id)
   $('#print-ticket').onclick = () => window.open(j.ticket_url || `/p/ticket/${id}`, '_blank')
+  const damageSaved = () => { if (location.hash.startsWith(`#/jobs/${id}`)) jobDetailView(id) }
+  $('#report-damage').onclick = () => reportDamage({ jobId: id, onSaved: damageSaved })
+  mountJobDamage($('#job-damage'), id, damageSaved)
   // Two moves a shop regrets: onto the press with nothing the customer signed off, and closed out
   // with money still owed. Both are allowed — a phone approval or a net-30 account is ordinary —
   // but neither should happen by a slip of the dropdown. Asked once, and "anyway" is one click.

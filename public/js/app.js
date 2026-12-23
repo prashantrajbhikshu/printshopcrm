@@ -49,6 +49,7 @@ import { dtfResizeView } from './views/dtfresize.js'
 import { scanView } from './views/scan.js'
 import { booksView } from './views/books.js'
 import { reportsView } from './views/reports.js'
+import { wasteView } from './views/waste.js'
 import { developersView } from './views/developers.js'
 import { storesView, storeDetailView } from './views/stores.js'
 import { doEstimateView } from './views/do-estimate.js'
@@ -95,6 +96,7 @@ const TOOLS = [
   { href: '/scan', ico: 'scan', name: 'Floor Mode' },
   { href: '/dtf', ico: 'dtf', name: 'DTF Resize' },
   { href: '/gangsheet', ico: 'gangsheet', name: 'Gang Sheet Builder' },
+  { href: '/waste', ico: 'alert', name: 'Waste & damage', badge: 'waste_pending', manage: true },
   { href: '/costing', ico: 'roi', name: 'Machine & job costs', manage: true },
   { label: 'Money', section: true },
   { href: '/reports', ico: 'roi', name: 'Reports', manage: true },
@@ -210,6 +212,7 @@ route(/^\/profit-planner$/, profitPlannerView)
 route(/^\/scan$/, scanView)
 route(/^\/books$/, booksView)
 route(/^\/reports(?:\?.*)?$/, reportsView)
+route(/^\/waste(?:\?.*)?$/, wasteView)
 route(/^\/developers$/, developersView)
 route(/^\/welcome$/, onboardingView)
 route(/^\/setup$/, setupView)
@@ -666,6 +669,12 @@ function handleRealtime(m) {
     if (path.startsWith('/board') || path === '/calendar') { runRouter(); announce('The job board was updated.') }
     // The wallboard repaints in place (it diffs cards so a moved job glows) rather than re-routing.
     else if (path === '/tv') window.__pscTvRefresh?.()
+    refreshBadges()
+  } else if (m.type === 'waste') {
+    // A report arrived or was decided. The list repaints unless someone is typing in it or has an
+    // entry open; the count in the menu updates either way.
+    const held = document.activeElement?.closest?.('#waste-page input, #waste-page select') || $('#modal-root')?.firstElementChild
+    if (path === '/waste' && !held) runRouter()
     refreshBadges()
   } else if (m.type === 'conversation' || m.type === 'chat') {
     // The receptionist screen holds an unsaved form — knowledge base, greeting, persona, FAQ rows

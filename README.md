@@ -131,6 +131,7 @@ Read the [core readiness and remaining gaps](docs/CORE-READINESS.md) before eval
 - Screenprinting capacity estimates exclude completed presswork and flag unsupported/mixed work for review. A partial queue does not produce a positive print-date verdict
 - Shared shipment history across Sales and department views, with multiple parcels, pickup/local delivery and auditable corrections. Tracking does not silently move a job or send a message ([details](docs/SHIPPING.md))
 - Floor Mode: Code 128 barcode scanning that feeds measured labor back into costing
+- Waste & damage: staff report misprinted or damaged pieces from the job or Floor Mode — machine, decoration and sub type, quantity, reason, photo. A manager approves each report, which takes the blanks out of stock and counts the loss at cost, by month, machine, reason and product ([details](docs/WASTE-DAMAGE.md))
 - DTF resize and a gang-sheet builder (embeddable on your own site, checking out through your Stripe or Authorize.net account)
 
 **Money**

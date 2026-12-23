@@ -89,6 +89,8 @@ import { registerQuickbooksRoutes } from './lib/quickbooks-routes.mjs'
 import * as gdrive from './lib/gdrive.mjs'
 import { liveInventory } from './lib/suppliers.mjs'
 import { registerStockRoutes } from './lib/stock-routes.mjs'
+import { registerWasteRoutes } from './lib/waste-routes.mjs'
+import { ownsWastePhoto, pendingWaste } from './lib/waste.mjs'
 import { priceProductLines, productLinesForJob, productViews, jobPricing, syncJobStock } from './lib/product-inventory.mjs'
 import { isStockCatalogSku } from './lib/suppliers.mjs'
 import { sanitizeLineSkus } from './lib/stock.mjs'
@@ -767,6 +769,14 @@ const mockupUpload = multer({
 // without weakening the three-file mockup composition endpoint above.
 const catalogUpload = multer({
   limits: { fileSize: 10 * 1024 * 1024, files: 12, fields: 8, parts: 20, fieldSize: 8192, fieldNameSize: 40, fieldNestingDepth: 0, fieldArrayIndexLimit: 0 },
+  storage: multer.diskStorage({ destination: UPLOADS, filename: (_req,file,cb) => {
+    const ext = extname(file.originalname || '').toLowerCase()
+    cb(null,`${Date.now()}-${crypto.randomBytes(16).toString('hex')}${/^\.[a-z0-9]{1,8}$/.test(ext) ? ext : ''}`)
+  } }),
+})
+// One phone photo beside a small JSON entry. The per-file limit matches the check in waste-routes.
+const wasteUpload = multer({
+  limits: { fileSize: 15 * 1024 * 1024, files: 1, fields: 2, parts: 4, fieldSize: 16384, fieldNameSize: 40, fieldNestingDepth: 0, fieldArrayIndexLimit: 0 },
   storage: multer.diskStorage({ destination: UPLOADS, filename: (_req,file,cb) => {
     const ext = extname(file.originalname || '').toLowerCase()
     cb(null,`${Date.now()}-${crypto.randomBytes(16).toString('hex')}${/^\.[a-z0-9]{1,8}$/.test(ext) ? ext : ''}`)
@@ -2442,7 +2452,7 @@ async function stripeWebhook(req, res) {
  * `outstanding_invoices`, which carries LIMIT 8. The sidebar only renders a dot, so nothing visible
  * changes — but the value is now the truth rather than a page size.
  */
-app.get('/api/chrome/badges', wrap((_req, res) => {
+app.get('/api/chrome/badges', wrap((req, res) => {
   const today = todayIso()
   const n = (sql, ...p) => get(sql, ...p).c
   res.json({
@@ -2455,6 +2465,7 @@ app.get('/api/chrome/badges', wrap((_req, res) => {
     automations: n(`SELECT COUNT(*) AS c FROM automations WHERE enabled = 1`),
     unread: n(`SELECT COUNT(*) AS c FROM messages m WHERE m.direction = 'in' AND m.read = 0
       AND EXISTS (SELECT 1 FROM contacts c WHERE c.id = m.contact_id)`),
+    ...(hasRole(req, 'manager') ? { waste_pending: pendingWaste() } : {}),
   })
 }))
 
@@ -6641,6 +6652,7 @@ app.get('/api/suppliers/lookup', async (req, res) => {
 
 app.get('/api/suppliers/status', wrap((_req, res) => res.json(supplierStatus(getSettings()))))
 registerStockRoutes(app, { wrap, requireRole, mediaUpload: catalogUpload, inspectImage: inspectMockupFile, dropUpload }) // live distributor stock and the shop's own product catalog
+registerWasteRoutes(app, { requireRole, hasRole, listMembers, photoUpload: wasteUpload, inspectImage: inspectMockupFile, dropUpload, reTenant, uploads: UPLOADS, broadcast: rtBroadcast })
 
 /**
  * Prove a distributor connection the only way that counts — resolve a real style and come back
@@ -11248,6 +11260,7 @@ app.get('/uploads/:file', (req, res) => {
     try {
       if (get('SELECT 1 AS x FROM art_versions WHERE filename = ? LIMIT 1', f)) return true
       if (get('SELECT 1 AS x FROM product_media WHERE filename = ? LIMIT 1', f)) return true
+      if (ownsWastePhoto(f)) return true
       return String(getSettings()?.shop_logo || '') === f
     } catch { return false }
   }

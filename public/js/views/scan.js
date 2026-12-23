@@ -1,4 +1,5 @@
 import { api, $, esc, icon, setPage, on, toast, stockResultNotice, onOnce, fmtDate, relTime, announce } from '../core.js'
+import { reportDamage } from '../shared/waste-form.js'
 
 /**
  * Floor Mode — scan a work ticket's barcode with the phone camera, see the job, tap once to
@@ -153,9 +154,11 @@ function renderJob(d, note) {
       </div>
       ${d.next_stage ? `<button class="btn primary scan-advance" data-advance="${esc(d.next_stage.key)}" data-scanjob="${d.id}">Advance to ${esc(d.next_stage.label)} →</button>` : '<div class="scan-done">✓ Complete</div>'}
       <div class="scan-stages">${stageBtns}</div>
+      <button class="btn ghost scan-damage" type="button">Report damage</button>
       ${mins > 0 ? `<div class="dim" style="margin-top:10px">${icon('clock', 'ico ico-inline')} ${mins} min measured in production${d.stage === 'production' ? ' so far' : ''}</div>` : ''}
       ${d.scans.length ? `<div class="scan-log">${d.scans.map((s) => `<div class="dim">${esc(s.to_stage.replace('_', ' '))} — ${esc(s.actor || '')} · ${esc(relTime(s.created_at))}</div>`).join('')}</div>` : ''}
     </div>`
+  $('.scan-damage', host).onclick = () => reportDamage({ jobId: d.id })
   host.scrollIntoView({ behavior: 'smooth', block: 'start' })
   // Floor Mode is a phone page used one-handed on the shop floor, and every tap here stamps a
   // labour timestamp the profitability report is built from, with no undo. It confirmed the scan

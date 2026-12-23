@@ -1,0 +1,94 @@
+/* Waste & Damage: the report form, the approval list and the tab. The date bar, tiles and meters
+   come from reports.css; only what that screen does not have is here. */
+
+/* ---------- form ---------- */
+.wst-set { border: 0; margin: 0; padding: 0; min-width: 0; }
+.wst-form .field { min-width: 0; }
+.wst-help { margin: var(--sp-2) 0 0; font-size: var(--fs-2xs); color: var(--txt-2); line-height: 1.45; }
+.wst-job { margin: 0 0 var(--sp-6); padding: var(--sp-5); background: var(--panel-2); border-radius: var(--r-sm); overflow-wrap: anywhere; }
+.wst-note { margin: 0 0 var(--sp-6); overflow-wrap: anywhere; }
+.wst-me { margin: 0; padding: var(--sp-4) 0; }
+.wst-other { margin-top: var(--sp-4); }
+.wst-other[hidden] { display: none; }
+.wst-photo { display: inline-block; margin-bottom: var(--sp-5); }
+.wst-photo img { display: block; max-width: 100%; max-height: 220px; border-radius: var(--r-sm); }
+.wst-error { flex: 1 1 100%; margin: 0; color: var(--red); font-size: var(--fs-sm); }
+.wst-error[hidden] { display: none; }
+
+.wst-money { margin-top: var(--sp-6); padding-top: var(--sp-6); border-top: 1px solid var(--line); }
+.wst-money-h { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-5); }
+.wst-money-h h4 { margin: 0; font-size: var(--fs-md); }
+.wst-costs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--sp-5); margin-top: var(--sp-5); }
+.wst-total { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--sp-2) var(--sp-5); margin: var(--sp-4) 0; color: var(--txt-2); }
+.wst-total strong { font-size: var(--fs-xl); color: var(--txt); font-variant-numeric: tabular-nums; }
+.wst-check { display: flex; align-items: center; gap: var(--sp-4); min-height: var(--tap, 44px); cursor: pointer; }
+.wst-check input { width: 18px; height: 18px; flex: none; }
+.wst-history { margin-top: var(--sp-6); font-size: var(--fs-xs); }
+.wst-history summary, .wst-more summary { cursor: pointer; line-height: 32px; color: var(--txt-2); }
+.wst-history ul { margin: 0; padding-left: var(--sp-7); display: grid; gap: var(--sp-3); }
+.wst-more > .rpt-deco { margin-top: var(--sp-5); }
+
+/* ---------- rows on a job and in the approval list ---------- */
+.wst-list { display: grid; }
+.wst-row { display: flex; align-items: center; gap: var(--sp-5); padding: var(--sp-5) 0; border-top: 1px solid var(--line); min-width: 0; }
+.wst-row:first-child { border-top: 0; padding-top: 0; }
+.wst-row:last-child { padding-bottom: 0; }
+.wst-row > div:first-of-type { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: var(--fs-sm); line-height: 1.5; }
+.wst-row > .wst-row-end { flex: none; display: flex; align-items: center; gap: var(--sp-5); }
+.wst-est { font-size: var(--fs-sm); font-weight: 600; font-variant-numeric: tabular-nums; }
+.wst-thumb { flex: none; }
+.wst-thumb img { display: block; width: 52px; height: 52px; object-fit: cover; border-radius: var(--r-sm); }
+.wst-pending { border-color: color-mix(in srgb, var(--amber) 45%, var(--line)); }
+
+/* Floor Mode: used with a thumb, so it is full width like the advance button above it. */
+.scan-damage { width: 100%; min-height: var(--tap, 44px); margin-top: var(--sp-6); }
+
+/* ---------- the tab ---------- */
+.wst .kpi .val { overflow-wrap: anywhere; }
+/* Four tiles fall 3 + 1 on a tablet. */
+@media (min-width: 440px) and (max-width: 1120px) { .wst .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.wst-split { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-6); align-items: start; }
+.wst .rpt-deco-t span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.wst .rpt-deco-t .num, .wst .pill, .wst-row .pill, .wst-est { white-space: nowrap; }
+/* The shared rule lays a narrow table's head and body out separately, which puts these headings
+   over the wrong columns. Eight columns fit a tablet, so the table stays whole down to the cards. */
+@media (min-width: 721px) {
+  .wst .tbl-wrap > table.wst-tbl { display: table; }
+  .wst .tbl-wrap > table.wst-tbl > thead { display: table-header-group; min-width: 0; }
+  .wst .tbl-wrap > table.wst-tbl > tbody { display: table-row-group; min-width: 0; }
+  .wst-tbl td { overflow-wrap: break-word; }
+  .wst .wst-tbl th { white-space: normal; overflow-wrap: normal; vertical-align: bottom; }
+  .wst-tbl td:nth-child(2) a { white-space: nowrap; }
+  .wst-open { min-width: 68px; }
+  /* The quantity is typed text, so a long one wraps instead of widening the table. */
+  .wst .wst-tbl td.wst-typed { white-space: normal; }
+}
+@media (min-width: 721px) and (max-width: 1240px) {
+  .wst .wst-tbl th, .wst .wst-tbl td { padding-left: var(--sp-4); padding-right: var(--sp-4); }
+}
+.rpt-chart rect.wst-bar { fill: color-mix(in srgb, var(--red) 45%, transparent); }
+.rpt-chart rect.wst-bar.now { fill: var(--red); }
+.wst-filter { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--sp-5); padding: var(--sp-6); }
+.wst-filter .field { margin: 0; min-width: 140px; }
+.wst-filter .field:first-child { flex: 1 1 220px; }
+.wst-open { background: none; border: 0; padding: var(--sp-3) 0; color: var(--accent); font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
+.wst-open:hover { text-decoration: underline; }
+.wst-pages { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--sp-5); padding: var(--sp-6); }
+
+@media (max-width: 900px) {
+  .wst-costs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .wst-split { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 720px) {
+  .wst .tbl-wrap { padding: 0 var(--sp-6) var(--sp-5); }
+  .wst-open { min-height: var(--tap, 44px); }
+}
+@media (max-width: 560px) {
+  .wst-row { flex-wrap: wrap; }
+  .wst-row > .wst-row-end { flex: 1 1 100%; justify-content: space-between; }
+  .wst-row > .wst-row-end .btn { min-height: var(--tap, 44px); }
+  .wst-filter .field { flex: 1 1 100%; }
+  /* Twelve months do not fit a phone at a readable size, so the chart scrolls inside its card. */
+  .wst-chart { overflow-x: auto; }
+  .wst-chart .rpt-chart { min-width: 560px; }
+}
