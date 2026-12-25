@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { JSDOM } from 'jsdom'
+import { readFileSync } from 'node:fs'
 
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/#/board', pretendToBeVisual: true })
 globalThis.window = dom.window
@@ -12,8 +13,8 @@ globalThis.addEventListener = dom.window.addEventListener.bind(dom.window)
 globalThis.removeEventListener = dom.window.removeEventListener.bind(dom.window)
 globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0)
 
-const { api } = await import('../public/js/core.js')
-const { jobDetailView } = await import('../public/js/views/board.js')
+const { api, closeModal } = await import('../public/js/core.js')
+const { jobDetailView, jobForm } = await import('../public/js/views/board.js')
 const { productionView, productionJobView } = await import('../public/js/views/production.js')
 const { purchasingView } = await import('../public/js/views/purchasing.js')
 const { calendarView } = await import('../public/js/views/calendar.js')
@@ -45,6 +46,7 @@ test('the purchase order and its data file are on a manager’s job page and not
   assert.ok(theirs.querySelector('#po-order'))
   assert.match(theirs.innerHTML, /\/api\/jobs\/1\/po\?download=1/)
   const mine = await openJob(staff)
+  assert.ok(document.querySelector('#page-actions #edit.job-edit'), 'the job Edit button is available to staff')
   assert.equal(mine.querySelector('#po-order'), null)
   assert.doesNotMatch(mine.textContent, /purchase order|JSON|Blank garments/i)
   assert.doesNotMatch(mine.innerHTML, /\/api\/jobs\/1\/po\b/)
@@ -106,4 +108,120 @@ test('file review keeps its status and blocking reasons for staff without the ex
   assert.doesNotMatch(mine, /Customer approval records the appearance/)
   assert.match(mine, /Not released/); assert.match(mine, /No approved proof\./)
   assert.match(artProductionContent(data, draft, true, 1), /Customer approval records the appearance/)
+})
+
+test('staff can see New job and Edit while delete and administration stay hidden', () => {
+  const style = document.createElement('style')
+  style.textContent = readFileSync(new URL('../public/css/app.css', import.meta.url), 'utf8')
+  document.head.appendChild(style)
+  document.body.className = 'role-staff'
+  document.body.innerHTML = '<button id="new-job">New job</button><button id="edit" class="job-edit">Edit job</button><button id="del">Delete</button><button id="new-trigger">Admin</button>'
+  assert.notEqual(getComputedStyle(document.querySelector('#new-job')).display, 'none')
+  assert.notEqual(getComputedStyle(document.querySelector('#edit')).display, 'none')
+  assert.equal(getComputedStyle(document.querySelector('#del')).display, 'none')
+  assert.equal(getComputedStyle(document.querySelector('#new-trigger')).display, 'none')
+  document.querySelector('#edit').className = ''
+  assert.equal(getComputedStyle(document.querySelector('#edit')).display, 'none', 'other screens keep their Edit button hidden')
+  style.remove()
+  document.body.className = ''
+  document.body.innerHTML = ''
+})
+
+const formProducts = [{ id: 7, brand: 'Shop', style: 'T7', name: 'Everyday Tee', sku: 'T7', stock: 20, selling_price: 14.5, cost: 4 }]
+const formDecorations = [{ name: 'Screen Print', active: true, subtypes: [{ name: 'Front', active: true, sizes: [{ name: 'Full', price: 2.75, setup: 50 }] }] }]
+async function openJobForm(job = null) {
+  closeModal()
+  document.body.innerHTML = '<div id="modal-root"></div><div id="announce" aria-live="polite"></div>'
+  document.body.className = 'role-staff'
+  window.__me = { ...staff, member: { name: 'Sita', email: 'sita@example.test', role: 'staff' } }
+  location.hash = '#/board'
+  api.get = async (path) => {
+    if (path === '/api/contacts' || path.startsWith('/api/contacts?')) return { contacts: [{ id: 1, name: 'Acme', shipping_address: '1 Main St' }] }
+    if (path === '/api/staff') return { members: [{ id: 2, name: 'Sita' }], known: [], me: { id: 2, name: 'Sita', email: 'sita@example.test' } }
+    if (path === '/api/products') return { garments: formProducts }
+    if (path === '/api/decorations/picker') return { decorations: formDecorations }
+    throw new Error('Not in this fixture: ' + path)
+  }
+  await jobForm(job, () => {})
+  await settle()
+  return document.querySelector('#modal-root')
+}
+
+test('staff create a job and a walk-in customer without any money controls', async () => {
+  const root = await openJobForm()
+  assert.equal(root.querySelector('#job-assigned').value, 'Sita', 'the creator is the default assignee')
+  assert.match(root.querySelector('#job-assigned-hint').textContent, /assigned to you by default/)
+  assert.equal(root.querySelector('[data-product-price]'), null)
+  assert.equal(root.querySelector('[data-decoration-price]'), null)
+  assert.equal(root.querySelector('[data-product-flat]'), null)
+  assert.doesNotMatch(root.textContent, /Selling price|Decoration \/ pc|14\.5|2\.75|1234\.5/)
+  assert.ok(root.querySelector('[name="title"]') && root.querySelector('[name="notes"]') && root.querySelector('#job-deco-qty'), 'the work details remain')
+
+  const posts = []
+  api.post = async (path, body) => {
+    posts.push({ path, body })
+    if (path === '/api/contacts') return { id: 2, ...body }
+    if (path === '/api/jobs') return { id: 9, job_number: 'JOB-9', ...body }
+    throw new Error('Unexpected POST ' + path)
+  }
+  const customer = root.querySelector('#job-customer')
+  customer.value = 'Walk-in'
+  customer.dispatchEvent(new window.Event('input', { bubbles: true }))
+  await settle()
+  root.querySelector('[data-cac-new]').click()
+  assert.equal(root.querySelector('#cac-new-form').hidden, false)
+  assert.equal(root.querySelector('#cac-new-name').value, 'Walk-in', 'the typed name is carried into the inline form')
+  root.querySelector('#cac-new-phone').value = '9812345678'
+  root.querySelector('#cac-new-email').value = 'walk@example.test'
+  await root.querySelector('#cac-new-add').onclick()
+  assert.equal(root.querySelector('[name="contact_id"]').value, '2')
+  assert.equal(customer.value, 'Walk-in')
+  assert.equal(root.querySelector('#cac-new-form').hidden, true)
+
+  root.querySelector('[name="title"]').value = 'Staff job'
+  root.querySelector('#job-deco-qty').value = '10'
+  await root.querySelector('#save').onclick()
+  const created = posts.find((p) => p.path === '/api/jobs')
+  assert.ok(created, 'the job save reached the server')
+  assert.equal(created.body.assigned_to, 'Sita')
+  assert.equal(created.body.contact_id, '2')
+  assert.equal(created.body.quantities, '10 pieces')
+  for (const key of ['unit_price', 'decoration_price', 'decoration_flat', 'product_price', 'product_cost', 'amount', 'amount_due', 'amount_paid', 'pricing'])
+    assert.equal(Object.hasOwn(created.body, key), false, key + ' is not sent')
+})
+
+test('staff edit work details and choose products while saved figures stay out of the form', async () => {
+  const root = await openJobForm({ id: 1, job_number: 'JOB-1', contact_id: 1, contact_name: 'Acme', title: 'Tees', assigned_to: 'Marco',
+    decoration: 'Screen Print', decoration_subtype: 'Front', decoration_size: 'Full', decoration_qty: 10, pieces: 10,
+    lines: [{ product_id: 7, product_name: 'Everyday Tee', description: 'Shop T7 Everyday Tee', sizes: {}, qty: 10,
+      unit_price: 987.65, decoration_price: 45.67, decoration_flat: 1234.5, price_source: 'manual' }] })
+  assert.equal(root.querySelector('#job-assigned').value, 'Marco', 'editing keeps the current assignee')
+  assert.equal(root.querySelector('#job-customer').disabled, true)
+  assert.equal(root.querySelector('#cac-new-form'), null)
+  assert.equal(root.querySelector('[data-product-price]'), null)
+  assert.equal(root.querySelector('[data-decoration-price]'), null)
+  assert.equal(root.querySelector('[data-product-flat]'), null)
+  assert.doesNotMatch(root.textContent, /987\.65|45\.67|1234\.5|Selling price|Decoration \/ pc/)
+
+  const search = root.querySelector('[data-product-search]')
+  search.dispatchEvent(new window.Event('focus'))
+  const suggestion = root.querySelector('[data-product-choice]')
+  assert.ok(suggestion)
+  assert.match(suggestion.textContent, /SKU T7/)
+  assert.doesNotMatch(suggestion.textContent, /14\.5|Selling price/)
+  suggestion.onclick()
+  assert.equal(root.querySelector('[data-product-id]').value, '7', 'product selection does not need the absent price inputs')
+
+  const puts = []
+  api.put = async (path, body) => { puts.push({ path, body }); return { id: 1, job_number: 'JOB-1', ...body } }
+  root.querySelector('[name="title"]').value = 'Edited by Sita'
+  root.querySelector('[name="notes"]').value = 'Counted twice'
+  await root.querySelector('#save').onclick()
+  assert.equal(puts.length, 1)
+  assert.equal(puts[0].path, '/api/jobs/1')
+  assert.equal(puts[0].body.title, 'Edited by Sita')
+  assert.equal(puts[0].body.notes, 'Counted twice')
+  const line = puts[0].body.line_sizes[0]
+  for (const key of ['unit_price', 'decoration_price', 'decoration_flat', 'product_price', 'product_cost', 'price_source'])
+    assert.equal(Object.hasOwn(line, key), false, key + ' is not sent by the staff form')
 })

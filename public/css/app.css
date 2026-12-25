@@ -2213,8 +2213,9 @@ th[aria-sort] .th-sort-dir { opacity: 1; }
   .product-lookup-controls .btn { width: 100%; flex: none; }
 }
 
-/* Employees: the server refuses these, so do not offer them. Names stay readable, not clickable. */
-body.role-staff :is(#new-trigger, #search-trigger, #asst-trigger, #new-job, #edit, #del) { display: none !important; }
+/* Employees may add and edit jobs, but administration, deletion and other screens' Edit buttons stay hidden. */
+body.role-staff :is(#new-trigger, #search-trigger, #asst-trigger, #del, #edit:not(.job-edit)) { display: none !important; }
+/* Names stay readable, not clickable. */
 body.role-staff #view a:is([href^="#/contacts"], [href^="#/estimates"], [href^="#/invoices"]) { pointer-events: none; color: inherit; text-decoration: none; }
 
 /* The shop's QR codes: large on the tab, small in Settings. */

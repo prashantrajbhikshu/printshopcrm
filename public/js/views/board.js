@@ -527,6 +527,10 @@ export async function jobForm(job, after, opts) {
   // Suggestions combine active staff logins with assignees already used on the board. The field
   // remains free text as well, so a shop with no logins or a new name can still assign a job.
   const namesOnOffer = members.length > 0 || knownNames.length > 0
+  // Staff add and edit jobs without money controls: price inputs are not rendered or used, the
+  // server strips any figure from the write, and a new job is theirs by default.
+  const staffView = window.__me?.can_manage === false
+  const defaultAssignee = staffView && !job ? (staff?.me?.name || window.__me?.member?.name || window.__me?.name || '') : ''
   /* Coming back from Customers → New.
    *
    * A shop that had no customer on file was sent there mid-job, and the job it was writing has to
@@ -597,15 +601,15 @@ export async function jobForm(job, after, opts) {
       </div><button class="linkbtn job-product-remove" type="button" data-product-remove aria-label="Remove product">Remove</button></div>
       <div class="job-product-rates">
         <label>Qty<input class="input" type="number" min="1" max="1000000" step="1" inputmode="numeric" data-product-qty data-manual="${lineQty(line) > 0 && initialJobQuantity > 0 && lineQty(line) !== initialJobQuantity ? '1' : '0'}" value="${q > 0 ? esc(q) : ''}" placeholder="${initialJobQuantity || 'Job qty'}"></label>
-        <label>Selling price / pc<input class="input" type="number" min="0" step="0.01" data-product-price data-manual="${line.price_source === 'manual' ? '1' : '0'}" value="${esc(price)}" placeholder="Catalog price"></label>
-        <label>Decoration / pc<input class="input" type="number" min="0" step="0.01" data-decoration-price data-manual="0" value="${esc(decorationRate)}" placeholder="${currentDecorationRate() ?? '0.00'}"></label>
+        ${staffView ? '' : `<label>Selling price / pc<input class="input" type="number" min="0" step="0.01" data-product-price data-manual="${line.price_source === 'manual' ? '1' : '0'}" value="${esc(price)}" placeholder="Catalog price"></label>
+        <label>Decoration / pc<input class="input" type="number" min="0" step="0.01" data-decoration-price data-manual="0" value="${esc(decorationRate)}" placeholder="${currentDecorationRate() ?? '0.00'}"></label>`}
       </div>
-      <input type="hidden" data-product-flat value="${esc(line.decoration_flat ?? 0)}">
-      <p class="dim job-product-meta" data-product-meta>${product ? `${esc(product.sku || '')}${product.stock != null ? ` · ${Number(product.stock) || 0} on hand` : ''}` : (line.product_id ? 'Saved product snapshot' : 'Quantity follows the job unless changed. Prices start from the catalog and decoration selected above.')}</p>
+      ${staffView ? '' : `<input type="hidden" data-product-flat value="${esc(line.decoration_flat ?? 0)}">`}
+      <p class="dim job-product-meta" data-product-meta>${product ? `${esc(product.sku || '')}${product.stock != null ? ` · ${Number(product.stock) || 0} on hand` : ''}` : (line.product_id ? 'Saved product snapshot' : staffView ? 'Quantity follows the job unless changed.' : 'Quantity follows the job unless changed. Prices start from the catalog and decoration selected above.')}</p>
     </article>`
   }
   const productFields = `<section class="field job-products" id="job-product-field" aria-label="Catalog products">
-    <div class="job-products-heading"><div><label>Catalog product</label><p class="dim">Optional. Add one or more products; quantity starts at the job quantity, with editable catalog and decoration rates.</p></div></div>
+    <div class="job-products-heading"><div><label>Catalog product</label><p class="dim">Optional. Add one or more products; quantity starts at the job quantity${staffView ? '' : ', with editable catalog and decoration rates'}.</p></div></div>
     <div id="job-product-rows">${initialProductRows.map(productRowMarkup).join('')}</div>
     <button class="btn ghost sm" id="job-product-add" type="button">＋ Add another product</button>
   </section>`
@@ -623,9 +627,18 @@ export async function jobForm(job, after, opts) {
           <input type="hidden" name="contact_id" value="${job?.contact_id ?? pre?.id ?? ''}">
           <div class="cac-list" id="cac-list" role="listbox" hidden></div>
         </div>
+        ${staffView && !job ? `<div id="cac-new-form" hidden>
+          <div class="grid2">
+            <div class="field"><label for="cac-new-name">New customer name *</label><input class="input" id="cac-new-name" autocomplete="off" placeholder="Walk-in name" value="${esc(typedName)}"></div>
+            <div class="field"><label for="cac-new-phone">Phone</label><input class="input" id="cac-new-phone" autocomplete="off" placeholder="98…"></div>
+          </div>
+          <div class="field"><label for="cac-new-email">Email</label><input class="input" id="cac-new-email" type="email" autocomplete="off"></div>
+          <div class="row" style="gap:8px"><button type="button" class="btn sm" id="cac-new-add">Add customer</button><button type="button" class="btn ghost sm" id="cac-new-cancel">Cancel</button></div>
+        </div>` : ''}
         <span id="cac-hint" class="sr-only">${job
           ? 'The customer is fixed once a job exists.'
-          : 'Type to search customers. The last suggestion creates a new one and returns to this job.'}</span></div>
+          : staffView ? 'Type to search customers. Choose New customer to add one without leaving this job.'
+            : 'Type to search customers. The last suggestion creates a new one and returns to this job.'}</span></div>
       <div class="field"><label>Job title *</label><input class="input" name="title" value="${esc(job?.title || draft?.title || '')}" placeholder="200 tees — 2 color front"></div>
       <div class="field"><label for="job-deco">Decoration</label>
         <select class="input" name="decoration" id="job-deco">
@@ -654,9 +667,9 @@ export async function jobForm(job, after, opts) {
       <div class="grid2">
         <div class="field"><label for="job-due">Due date</label><input class="input" id="job-due" name="due_date" type="date" value="${esc(job?.due_date || draft?.due_date || '')}">${quickDates('job-due', job?.due_date || draft?.due_date || '')}</div>
         <div class="field"><label for="job-assigned">Assigned to <span class="dim" style="font-weight:400">(optional)</span></label>
-          <div class="product-suggest-box"><input class="input" id="job-assigned" name="assigned_to" maxlength="80" autocomplete="off" role="combobox" aria-autocomplete="list" aria-controls="job-assigned-suggestions" aria-expanded="false" aria-describedby="job-assigned-hint" value="${esc(job?.assigned_to || draft?.assigned_to || '')}" placeholder="Type an employee name">
+          <div class="product-suggest-box"><input class="input" id="job-assigned" name="assigned_to" maxlength="80" autocomplete="off" role="combobox" aria-autocomplete="list" aria-controls="job-assigned-suggestions" aria-expanded="false" aria-describedby="job-assigned-hint" value="${esc(job?.assigned_to || draft?.assigned_to || defaultAssignee)}" placeholder="Type an employee name">
             <div class="staff-suggestions" id="job-assigned-suggestions" role="listbox" hidden></div></div>
-          <span id="job-assigned-hint" class="dim" style="font-size:11px;margin-top:3px">${namesOnOffer ? 'Choose a team name from suggestions. Assigned work is highlighted on their board and in “My jobs”.' : 'Add staff logins in Settings to see team suggestions; a typed name can still be assigned.'}</span>
+          <span id="job-assigned-hint" class="dim" style="font-size:11px;margin-top:3px">${staffView && !job ? 'This job is assigned to you by default — change it if someone else is doing it.' : namesOnOffer ? 'Choose a team name from suggestions. Assigned work is highlighted on their board and in “My jobs”.' : 'Add staff logins in Settings to see team suggestions; a typed name can still be assigned.'}</span>
         </div>
       </div>
       <div class="field"><label>Notes</label><textarea class="input" name="notes" placeholder="Ink colors, placement, packing…">${esc(job?.notes || '')}</textarea></div>
@@ -736,7 +749,7 @@ export async function jobForm(job, after, opts) {
           if (!search || !suggestions) return
           const q = query.trim().toLowerCase()
           const matches = garments.filter((g) => !q || [initialProductName(g), g.sku, g.style].some((v) => String(v || '').toLowerCase().includes(q))).slice(0, 8)
-          suggestions.innerHTML = matches.map((g) => `<button type="button" class="product-suggestion" role="option" aria-selected="false" data-product-choice="${Number(g.id)}"><strong>${esc(initialProductName(g))}</strong><span>${g.sku ? `SKU ${esc(g.sku)} · ` : ''}${g.selling_price == null ? 'Selling price not set' : `${money(g.selling_price)} / pc`}</span></button>`).join('')
+          suggestions.innerHTML = matches.map((g) => `<button type="button" class="product-suggestion" role="option" aria-selected="false" data-product-choice="${Number(g.id)}"><strong>${esc(initialProductName(g))}</strong><span>${g.sku ? `SKU ${esc(g.sku)}` : ''}${staffView ? '' : `${g.sku ? ' · ' : ''}${g.selling_price == null ? 'Selling price not set' : `${money(g.selling_price)} / pc`}`}</span></button>`).join('')
           suggestions.hidden = !matches.length
           search.setAttribute('aria-expanded', String(matches.length > 0))
           suggestions.querySelectorAll('[data-product-choice]').forEach((button) => {
@@ -752,13 +765,13 @@ export async function jobForm(job, after, opts) {
               search.value = initialProductName(g)
               suggestions.hidden = true
               search.setAttribute('aria-expanded', 'false')
-              if (price?.dataset.manual !== '1') {
+              if (price && price.dataset.manual !== '1') {
                 price.value = g.selling_price == null ? '' : String(g.selling_price)
                 price.dataset.manual = '0'
               }
               if (qty && qty.dataset.manual !== '1') qty.value = currentJobQuantity() > 0 ? String(currentJobQuantity()) : ''
               const rate = decorationRateNow()
-              if (decoration?.dataset.manual !== '1' && rate != null) decoration.value = String(rate)
+              if (decoration && decoration.dataset.manual !== '1' && rate != null) decoration.value = String(rate)
               paintMeta()
             }
           })
@@ -769,7 +782,7 @@ export async function jobForm(job, after, opts) {
         }, 120))
         search?.addEventListener('input', () => {
           idInput.value = ''
-          if (price?.dataset.manual !== '1') price.value = ''
+          if (price && price.dataset.manual !== '1') price.value = ''
           render(search.value)
           paintMeta()
         })
@@ -805,9 +818,10 @@ export async function jobForm(job, after, opts) {
           row.querySelector('[data-product-search]').value = ''
           row.querySelector('[data-product-qty]').value = currentJobQuantity() > 0 ? String(currentJobQuantity()) : ''
           row.querySelector('[data-product-qty]').dataset.manual = '0'
-          row.querySelector('[data-product-price]').value = ''
-          row.querySelector('[data-product-price]').dataset.manual = '0'
-          row.querySelector('[data-decoration-price]').value = decorationRateNow() ?? ''
+          const priceInput = row.querySelector('[data-product-price]')
+          if (priceInput) { priceInput.value = ''; priceInput.dataset.manual = '0' }
+          const decorationInput = row.querySelector('[data-decoration-price]')
+          if (decorationInput) decorationInput.value = decorationRateNow() ?? ''
           row.dataset.productSource = ''
           row.dataset.lastProductId = ''
           row.querySelector('[data-product-meta]').textContent = 'Quantity follows the job unless changed.'
@@ -1029,6 +1043,16 @@ export async function jobForm(job, after, opts) {
         accept(matches.findIndex((c) => c.id === id))
       })
       on(list, '[data-cac-new]', () => {
+        // Staff cannot open the Customers screen, so a walk-in is added right here in the form.
+        if (staffView) {
+          list.hidden = true
+          const form = $('#cac-new-form', bg)
+          const name = $('#cac-new-name', bg)
+          if (name && !name.value) name.value = box.value.trim()
+          if (form) { form.hidden = false; name?.focus() }
+          closeList()
+          return
+        }
         // The job is not saved yet, so "new customer" has to remember what was typed into it —
         // title, garment, quantities, due date — and put it all back once the customer exists.
         // The customer form closes this modal, so the draft has to survive that.
@@ -1040,6 +1064,28 @@ export async function jobForm(job, after, opts) {
         session.set(JOB_DRAFT_KEY, JSON.stringify({ ...formData(bg), new_customer_name: box.value.trim() }))
         go('/contacts?new=1&after=job')
       })
+      // The staff walk-in form: add the customer and pick them, without leaving the job form.
+      const newForm = $('#cac-new-form', bg)
+      if (newForm) {
+        $('#cac-new-cancel', bg).onclick = () => { newForm.hidden = true; box.focus() }
+        $('#cac-new-add', bg).onclick = async () => {
+          const name = $('#cac-new-name', bg).value.trim()
+          if (!name) { toast('Give the customer a name', true); $('#cac-new-name', bg).focus(); return }
+          const btn = $('#cac-new-add', bg); btn.disabled = true
+          try {
+            const c = await api.post('/api/contacts', { name, email: $('#cac-new-email', bg).value.trim(), phone: $('#cac-new-phone', bg).value.trim() })
+            contacts.push(c)
+            hidden.value = c.id
+            box.value = labelOf(c)
+            const ship = $('#job-shipping-address', bg)
+            if (ship) ship.value = c.shipping_address || c.billing_address || ''
+            newForm.hidden = true
+            closeList()
+            toast(`Customer ${name} added`)
+          } catch (e) { toast(e.message, true) }
+          btn.disabled = false
+        }
+      }
       onceClick($('#save', bg), job ? 'Saving…' : 'Creating…', async () => {
         const d = formData(bg)
         if (!d.title?.trim()) return toast('Job title is required', true)
@@ -1080,12 +1126,14 @@ export async function jobForm(job, after, opts) {
           const manualPrice = priceInput?.dataset.manual === '1'
           const priceRaw = String(priceInput?.value ?? '').trim()
           const sellingPrice = priceRaw === '' ? (g?.selling_price ?? prior.product_price ?? prior.unit_price) : Number(priceRaw)
-          if (sellingPrice == null || !Number.isFinite(Number(sellingPrice)) || Number(sellingPrice) < 0)
+          // Staff never see or set a price: the server prices the line from the catalog, so a
+          // missing figure is not an error here — and the fields are dropped from the line below.
+          if (!staffView && (sellingPrice == null || !Number.isFinite(Number(sellingPrice)) || Number(sellingPrice) < 0))
             return toast('Set a catalog selling price or enter a manual price for each product.', true)
           const decorationInput = row.querySelector('[data-decoration-price]')
           const decorationRaw = String(decorationInput?.value ?? '').trim()
           const decorationRate = decorationRaw === '' ? (decorationRateNow() ?? 0) : Number(decorationRaw)
-          if (!Number.isFinite(decorationRate) || decorationRate < 0) return toast('Enter a valid decoration price.', true)
+          if (!staffView && (!Number.isFinite(decorationRate) || decorationRate < 0)) return toast('Enter a valid decoration price.', true)
           const priorSizes = prior.sizes && typeof prior.sizes === 'object' ? prior.sizes : {}
           const keepSizedSplit = sizeTotal(priorSizes) > 0 && lineQty(prior) === qty
           const description = g ? initialProductName(g) : (prior.description || prior.garment || prior.product_snapshot?.name || 'Saved catalog product')
@@ -1106,6 +1154,9 @@ export async function jobForm(job, after, opts) {
             product_vendor_name: g.preferred_vendor?.vendor_name || null, product_vendor_sku: g.preferred_vendor?.vendor_sku || null,
             product_images: catalogImages(g), product_price: g.selling_price, mockup_picture: g.mockup_picture,
             ...(!manualPrice && g.selling_price != null ? { apply_product_price: true } : {}) })
+          // Staff do not use the price controls. The server removes any remaining money fields,
+          // prices new lines from the catalog and keeps saved prices on existing lines.
+          if (staffView) for (const f of ['unit_price', 'decoration_price', 'decoration_flat', 'price_source', 'apply_product_price', 'refresh_product_price', 'product_price', 'product_cost']) delete line[f]
           selectedRows.push(line)
         }
         const savedCatalogExists = catalogProductLines.length > 0
@@ -1305,7 +1356,7 @@ export async function jobDetailView(id) {
       : `<div class="schednote ok"><div><strong>Art approved ${fmtDate(sc.approvedOn)}</strong></div>
         <div class="dim">${j.turnaround_days} working days from approval → due ${fmtDate(sc.due)}.</div></div>`
 
-  setPage(j.title, `<a class="btn ghost" href="#/production/jobs/${id}">Production tasks</a>${window.__me?.can_manage===false?'':`<a class="btn ghost" href="#/costing/jobs/${id}">Job margin</a>`}<button class="btn ghost" id="report-damage">Report damage</button><button class="btn ghost" id="edit">Edit</button><button class="btn" id="upload-btn">+ Upload art</button>`,
+  setPage(j.title, `<a class="btn ghost" href="#/production/jobs/${id}">Production tasks</a>${window.__me?.can_manage===false?'':`<a class="btn ghost" href="#/costing/jobs/${id}">Job margin</a>`}<button class="btn ghost" id="report-damage">Report damage</button><button class="btn ghost job-edit" id="edit">Edit</button><button class="btn" id="upload-btn">+ Upload art</button>`,
     `<a href="#/board">Board</a> /`)
 
   $('#view').innerHTML = `<div class="cols">

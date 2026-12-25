@@ -116,7 +116,7 @@ import { resolveBook, serviceMatrix, serviceNames, STOCK_SERVICES, QTY_BANDS, AX
 import * as matrices from './lib/matrices.mjs'
 import { runNurtureDrip } from './lib/nurture.mjs'
 import { initRealtime, closeRealtime, broadcast, roomSize } from './lib/realtime.mjs'
-import { staffMayUse, redactForStaff } from './lib/staff-access.mjs'
+import { staffMayUse, redactForStaff, sanitizeStaffJobWrite, sanitizeStaffContactWrite } from './lib/staff-access.mjs'
 import { DEFAULT_DECORATION } from './public/js/shared/decorations.js'
 import { registerQrCodeRoutes, invoiceQrCodes } from './lib/qr-codes.mjs'
 import { createServer } from 'node:http'
@@ -2857,7 +2857,7 @@ const contactAddressError = (b) => (
 )
 
 app.post('/api/contacts', wrap((req, res) => {
-  const b = req.body || {}
+  const b = req.role === 'staff' ? sanitizeStaffContactWrite(req.body) : (req.body || {})
   const payment_term = paymentTerm(Object.hasOwn(b, 'payment_term') ? b.payment_term : 'net_15')
   const postal = postalPatch(b)
   const billing = billingDefaults(b)
@@ -4889,7 +4889,11 @@ const withFlatRunQuantity = (lines, qty) => lines.length === 1 && catalogFlatLin
   ? [{ ...lines[0], sizes: {}, qty, quantity: undefined }] : lines
 
 app.post('/api/jobs', wrap((req, res) => {
-  const b = req.body || {}
+  // Staff may add a job, but never a figure: every money field is dropped and the lines are
+  // priced from the catalog, quotes and invoices cannot be linked, and the job is theirs by
+  // default unless they named someone else.
+  const b = req.role === 'staff' ? sanitizeStaffJobWrite(req.body) : (req.body || {})
+  if (req.role === 'staff' && !String(b.assigned_to || '').trim()) b.assigned_to = req.member?.name || ''
   const contactId = resolveContactId(b.contact_id, res, 'book a job')
   if (contactId == null) return
   const addresses = postalPatch(b, {}, ['shipping_address'])
@@ -4974,7 +4978,9 @@ app.put('/api/jobs/:id', wrap((req, res) => {
   const id = +req.params.id
   const j = get('SELECT * FROM jobs WHERE id = ?', id)
   if (!j) return res.status(404).json({ error: 'Job not found' })
-  const b = req.body || {}
+  // Staff may edit a job, but never a figure: lines for a product already on the job keep their
+  // saved prices, and a new product is priced from the catalog.
+  const b = req.role === 'staff' ? sanitizeStaffJobWrite(req.body, jobLines(j)) : (req.body || {})
   const addresses = postalPatch(b, j, ['shipping_address'])
   if (badDate(b.due_date)) return res.status(400).json(BAD_DATE)
   // The one door out of a closed ring. A two-garment job that has been invoiced and part-paid had
