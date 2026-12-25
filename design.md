@@ -57,3 +57,4 @@ One column on phones; min-width:0 and minmax(0,1fr) on flexible grids. Tables sc
 - pricing: existing pricing workflow.
 - agent: existing agent workflow.
 - pipeline: existing pipeline workflow.
+- waste: Waste & Damage — reports to check, then the loss for the range by month, machine, reason, product and decoration, then every entry. Managers and the owner only; staff report from the job, its work sheet or Floor Mode, and never see a cost.

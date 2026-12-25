@@ -59,10 +59,16 @@ test('a signed-in employee gets job work and no money', { timeout: 120000 }, asy
 
     for (const path of ['/api/estimates', `/api/estimates/${estimate.id}`, `/api/estimates/${estimate.id}/pdf`, '/api/contacts', `/api/contacts/${contact.id}`, '/api/pipeline', '/api/search?q=Mug', '/api/activities', '/api/pricebook', '/api/matrices', '/api/dashboard', '/api/orders', '/api/v1/estimates'])
       assert.equal((await call(staff, path)).status, 403, path)
+    // The purchase order and its JSON download are for managers; staff only count what arrives.
+    for (const path of [`/api/jobs/${job.id}/po`, `/api/jobs/${job.id}/po?download=1`]) {
+      assert.equal((await call(staff, path)).status, 403, path)
+      assert.equal((await call(owner, path)).status, 200, `the owner still gets ${path}`)
+    }
+    assert.equal((await call(staff, `/api/jobs/${job.id}/purchase-orders`)).status, 200)
     assert.equal((await call(staff, `/api/jobs/${job.id}`, { notes: 'x' }, 'PUT')).status, 403)
     assert.equal((await call(staff, '/api/jobs', { title: 'x', contact_id: contact.id })).status, 403)
 
-    for (const path of ['/api/board', '/api/jobs', `/api/jobs/${job.id}`, '/api/today', '/api/settings', '/api/tv', `/api/production/jobs/${job.id}`, '/api/production?group=decoration', '/api/chrome/badges', `/api/jobs/${job.id}/po`]) {
+    for (const path of ['/api/board', '/api/jobs', `/api/jobs/${job.id}`, '/api/today', '/api/settings', '/api/tv', `/api/production/jobs/${job.id}`, '/api/production?group=decoration', '/api/chrome/badges']) {
       const r = await call(staff, path)
       assert.equal(r.status, 200, `${path}: ${r.text}`)
       assert.doesNotMatch(r.text, /987\.65|11,?851|unit_price|default_garment_cost|shop_hourly_rate/, path)

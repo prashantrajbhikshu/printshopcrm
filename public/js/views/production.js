@@ -2,6 +2,7 @@
 import { api, $, $$, esc, setPage, toast, modal, closeModal, go, fmtDate, onOnce } from '../core.js'
 import { mountShipments } from '../shared/shipments.js'
 import { mountLabels } from '../shared/shipping-labels.js'
+import { reportDamage } from '../shared/waste-form.js'
 /**
  * Every decoration on the job, with the subtype and the pieces it covers.
  *
@@ -68,8 +69,8 @@ export async function productionView() {
   )
   $('#view').innerHTML =
     `<div class="stack production-page"><form id="prod-filter" class="prod-toolbar">${field('Department', `<select class="input" name="department"><option value="">All departments</option>${options(d.departments, d.department)}</select>`)}${field('View', `<select class="input" name="view"><option value="">By decoration and sub-type</option><option value="tasks" ${byTask ? 'selected' : ''}>Task list</option></select>`)}<label><input type="checkbox" name="mine" ${new URLSearchParams(query).get('mine') === '1' ? 'checked' : ''}> Assigned to me</label><button class="btn">Show queue</button><button class="btn ghost" type="button" id="prod-default">Make my start page</button></form>
-    ${byTask ? `<p class="dim">${d.ready} ready · ${d.waiting} waiting. Open a job to see counts, artwork, instructions and its next task.</p>
-    <div class="prod-queue">${d.rows.length ? d.rows.map((r) => `<a class="prod-queue-row" href="#/production/jobs/${r.job_id}"><div><span class="mono">${esc(r.job_number)}</span>${r.rush ? ' · RUSH' : ''}<h3>${esc(r.task.title)}</h3><span>${esc(r.title)}</span></div><div><strong>${esc(r.task.department)}</strong><div class="dim">${esc(d.members.find((m) => m.id === r.task.assigned_id)?.name || 'Unassigned')}${r.task.planned_due_date ? ` · task due ${esc(fmtDate(r.task.planned_due_date))}` : r.due_date ? ` · job due ${esc(fmtDate(r.due_date))}` : ''}</div><div class="${r.blocked ? 'dim' : 'prod-ready'}">${esc(r.blocked || 'Ready to work')}</div></div></a>`).join('') : '<div class="card card-b">No open tasks in this queue. Add a workflow from a job’s Production tasks screen.</div>'}</div>
+    ${byTask ? `<p class="dim">${d.ready} ready · ${d.waiting} waiting${d.manager ? '. Open a job to see counts, artwork, instructions and its next task.' : ''}</p>
+    <div class="prod-queue">${d.rows.length ? d.rows.map((r) => `<a class="prod-queue-row" href="#/production/jobs/${r.job_id}"><div><span class="mono">${esc(r.job_number)}</span>${r.rush ? ' · RUSH' : ''}<h3>${esc(r.task.title)}</h3><span>${esc(r.title)}</span></div><div><strong>${esc(r.task.department)}</strong><div class="dim">${esc(d.members.find((m) => m.id === r.task.assigned_id)?.name || 'Unassigned')}${r.task.planned_due_date ? ` · task due ${esc(fmtDate(r.task.planned_due_date))}` : r.due_date ? ` · job due ${esc(fmtDate(r.due_date))}` : ''}</div><div class="${r.blocked ? 'dim' : 'prod-ready'}">${esc(r.blocked || 'Ready to work')}</div></div></a>`).join('') : '<div class="card card-b">No open tasks in this queue.' + (d.manager ? ' Add a workflow from a job’s Production tasks screen.' : '') + '</div>'}</div>
     ${queuePages(d, query)}` : decorationGroups(d)}
     ${d.manager ? `<details class="card card-b"><summary>Automatic tasks for new jobs</summary><p>Match a workflow by decoration text. Existing jobs keep their current process. For recurring combinations, save a combined template once. For one-off combinations, select multiple workflows on the job.</p><label><input id="prod-auto" type="checkbox" ${d.auto ? 'checked' : ''}> Apply matching workflows automatically</label></details>` : ''}</div>`
   $('#prod-focus').onclick = focus
@@ -102,10 +103,10 @@ export async function productionJobView(id) {
   const sizedCountFields = Object.entries(expectation.sizes || {}).filter(([, n]) => Number(n) > 0)
     .map(([size, n]) => field(size + ' / ' + n + ' expected', input(size, d.counts[size] || 0, 'number'))).join('')
   const flatCountField = expectation.hasFlat ? field(`Flat quantity / ${expectation.flatQty} expected — no size breakdown`, input('qty', d.counts.qty || 0, 'number')) : ''
-  const manualCountForm = `<form id="prod-counts"><p>${expectation.hasFlat ? 'Enter total received so far. Flat quantities have no size breakdown; no size has been inferred.' : 'Customer-supplied or manually purchased garments. Count by size.'}</p><div class="prod-fields">${sizedCountFields}${flatCountField}</div>${expectation.total > 0 ? '<button class="btn">Save received totals</button>' : '<p class="dim">No production quantity is recorded on this job.</p>'}</form>`
+  const manualCountForm = `<form id="prod-counts">${!d.manager ? '' : `<p>${expectation.hasFlat ? 'Enter total received so far. Flat quantities have no size breakdown; no size has been inferred.' : 'Customer-supplied or manually purchased garments. Count by size.'}</p>`}<div class="prod-fields">${sizedCountFields}${flatCountField}</div>${expectation.total > 0 ? '<button class="btn">Save received totals</button>' : '<p class="dim">No production quantity is recorded on this job.</p>'}</form>`
   setPage(
     j.job_number,
-    buttons() + `<a class="btn ghost" href="#/jobs/${id}">Full job</a>`,
+    buttons() + `<button class="btn ghost" id="prod-damage">Report damage</button><a class="btn ghost" href="#/jobs/${id}">Full job</a>`,
     `<a href="#/production">Production</a> /`
   )
   const next = d.tasks.find((t) => t.status === 'pending')
@@ -119,7 +120,7 @@ export async function productionJobView(id) {
     ${next ? `<section class="card card-b prod-next"><span class="dim">NEXT TASK · ${esc(next.department)}</span><h2>${esc(next.title)}</h2><p>${esc(d.members.find((m) => m.id === next.assigned_id)?.name || 'Available to any team member')}</p>${next.can_complete === true ? `<button class="btn primary" data-task-action="complete" data-task-id="${next.id}">Complete task</button>` : `<p role="status">${esc(next.completion_blocked || next.blocked || 'This task is not available to complete. Refresh the job to check its current assignment and status.')}</p>`}</section>` : d.tasks.length ? '<p class="prod-ready">All tasks resolved.</p>' : '<p>No task workflow on this job yet.</p>'}
     ${!d.tasks.length && d.manager ? '<button class="btn" id="prod-apply">Choose workflow</button>' : ''}
     <section class="card"><div class="card-h"><h3>Task sequence</h3>${d.manager ? '<button class="btn ghost" id="prod-add-task">Add task</button>' : ''}</div><div class="card-b">${d.tasks.map((t) => `<div class="prod-task"><div><strong>${esc(t.title)}</strong><div class="dim">${esc(t.department)} · ${esc(d.members.find((m) => m.id === t.assigned_id)?.name || 'Unassigned')} · ${esc(t.status)}${t.planned_due_date ? ' · task due ' + esc(fmtDate(t.planned_due_date)) : ''}${t.completed_by ? ` by ${esc(t.completed_by)}` : ''}</div>${t.note ? `<p>${esc(t.note)}</p>` : ''}</div>${d.manager ? `<div class="prod-actions">${t.status === 'pending' ? `<button class="btn ghost" data-edit-task="${t.id}">Edit</button><button class="btn ghost" data-task-action="skip" data-task-id="${t.id}">Skip</button>` : `<button class="btn ghost" data-task-action="reopen" data-task-id="${t.id}">Reopen</button>`}</div>` : ''}</div>`).join('')}</div></section>
-    <details class="card card-b" ${next?.gate === 'receiving' || /[?&]receiving=1(?:&|$)/.test(location.hash) ? 'open' : ''}><summary>Receiving & garment counts</summary><p>Enter total received so far for each size or flat quantity. Shortages stay open until received or resolved by a manager.</p>${
+    <details class="card card-b" ${next?.gate === 'receiving' || /[?&]receiving=1(?:&|$)/.test(location.hash) ? 'open' : ''}><summary>Receiving & garment counts</summary><p>${d.manager ? 'Enter total received so far for each size or flat quantity. Shortages stay open until received or resolved by a manager.' : 'Enter the total received so far, not just today’s delivery.'}</p>${
       d.pos.length
         ? d.pos
             .map(
@@ -138,6 +139,7 @@ export async function productionJobView(id) {
     <details class="card card-b"><summary>Task history</summary>${d.events.map((e) => `<p>${esc(e.created_at)} · ${esc(e.actor)} · ${esc(e.action)}<br><small>${esc(e.detail)}</small></p>`).join('') || '<p>No task activity yet.</p>'}</details></div>`
   $('#prod-focus').onclick = focus
   if ($('#prod-timing')) $('#prod-timing').onclick = () => editTiming(id, d)
+  $('#prod-damage').onclick = () => reportDamage({ jobId: id })
   $('#prod-label').onclick = () =>
     modal({
       title: 'Job label',
@@ -405,7 +407,7 @@ function decorationGroups(d) {
     return `<a class="prod-queue-row" href="#/production/jobs/${r.job_id}"><div><span class="mono">${esc(r.job_number)}</span>${r.rush ? ' · RUSH' : ''}<h4>${esc(r.title)}</h4><span class="dim">${r.qty ? `${esc(r.qty)} pc` : 'Quantity not set'}${r.due_date ? ` · due ${esc(fmtDate(r.due_date))}` : ''}</span></div><div>${status}</div></a>`
   }
   if (!d.groups.length) return '<div class="card card-b">No active jobs match this view.</div>'
-  return `<p class="dim">${count(d.job_count)}. A job with more than one decoration appears under each.</p>${d.groups
+  return `<p class="dim">${count(d.job_count)}${d.manager ? '. A job with more than one decoration appears under each.' : ''}</p>${d.groups
     .map(
       (g) =>
         `<section class="card card-b prod-deco"><h2>${esc(g.decoration || 'No decoration set')}</h2>${g.subtypes
@@ -437,7 +439,9 @@ function readTiming(form, job = false) {
 }
 function timingPanel(d) {
   const t = d.timing
-  return `<section class="card card-b"><div class="prod-toolbar"><div><h3>Timeline ${t.enabled ? '' : '· off'}</h3><p>${t.enabled ? `Production: ${t.planned_production_date ? esc(fmtDate(t.planned_production_date)) : 'Set a date'} · ${t.turnaround_days} ${t.day_basis === 'business' ? 'working' : 'calendar'} days from start` : 'Use the task sequence without date targets, or add an optional plan.'}</p></div>${d.manager ? '<button class="btn ghost" id="prod-timing">Edit timeline</button>' : ''}</div>${t.enabled && t.planned_production_date && d.job.due_date && t.planned_production_date > d.job.due_date ? '<p role="status">Production is planned after the customer due date. Review the rush plan or delivery promise.</p>' : ''}<p class="dim">Changing production shifts relative task dates. Explicit task date overrides stay fixed. Customer due dates are edited on the full job.</p></section>`
+  // Only a manager can turn the timeline on, so a card saying it is off tells staff nothing.
+  if (!d.manager && !t.enabled) return ''
+  return `<section class="card card-b"><div class="prod-toolbar"><div><h3>Timeline ${t.enabled ? '' : '· off'}</h3><p>${t.enabled ? `Production: ${t.planned_production_date ? esc(fmtDate(t.planned_production_date)) : 'Set a date'} · ${t.turnaround_days} ${t.day_basis === 'business' ? 'working' : 'calendar'} days from start` : 'Use the task sequence without date targets, or add an optional plan.'}</p></div>${d.manager ? '<button class="btn ghost" id="prod-timing">Edit timeline</button>' : ''}</div>${t.enabled && t.planned_production_date && d.job.due_date && t.planned_production_date > d.job.due_date ? '<p role="status">Production is planned after the customer due date. Review the rush plan or delivery promise.</p>' : ''}${d.manager ? '<p class="dim">Changing production shifts relative task dates. Explicit task date overrides stay fixed. Customer due dates are edited on the full job.</p>' : ''}</section>`
 }
 function editTiming(id, d) {
   modal({ title: 'Job timeline', wide: true,

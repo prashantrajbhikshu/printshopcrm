@@ -98,7 +98,7 @@ export async function mountLabels(element, { jobId, onChange } = {}) {
     const s = data.setup
     if (!s.connected || !s.ship_from_ready) {
       element.innerHTML = `<div class="shipment-panel label-panel"><h3>Shipping labels</h3>
-        <p class="dim">${!s.connected ? 'Buy postage and print labels here with your own EasyPost account. The tracking number is saved to this job for you.' : 'Add the address your parcels ship from before rating a box.'}</p>
+        ${!s.manager ? '' : `<p class="dim">${!s.connected ? 'Buy postage and print labels here with your own EasyPost account. The tracking number is saved to this job for you.' : 'Add the address your parcels ship from before rating a box.'}</p>`}
         ${s.manager ? `<a class="btn ghost" href="#/shipping-labels">${s.connected ? 'Add ship-from address' : 'Set up shipping labels'}</a>` : '<p class="dim">Ask a manager to set this up.</p>'}</div>`
       return
     }
@@ -106,7 +106,7 @@ export async function mountLabels(element, { jobId, onChange } = {}) {
     const boxes = st.boxes || [{ weight_lb: d.weight_lb || '', weight_oz: d.weight_oz || '', length: d.length || '', width: d.width || '', height: d.height || '' }]
     const busy = !!st.busy
     element.innerHTML = `<div class="shipment-panel label-panel"><h3>Shipping labels ${s.key_mode === 'test' ? TEST_TAG : ''}</h3>
-      ${s.key_mode === 'test' ? '<p class="dim">Connected with a test key: labels are samples and cost nothing. Switch to your live key under Shipping labels setup when you are ready.</p>' : ''}
+      ${s.key_mode === 'test' ? '<p class="dim">' + (s.manager ? 'Connected with a test key: labels are samples and cost nothing. Switch to your live key under Shipping labels setup when you are ready.' : 'Labels are samples. Do not ship with them.') + '</p>' : ''}
       ${data.labels.length ? `<div class="shipment-list">${data.labels.map(labelCard).join('')}</div>` : ''}
       ${!data.can_buy ? `<p role="status" class="dim">${esc(data.blocked || 'You cannot buy labels on this job.')}</p>` : ''}
       <p class="shipment-feedback ${st.error ? 'shipment-error' : ''}" role="${st.error ? 'alert' : 'status'}">${esc(st.message)}</p>
@@ -120,7 +120,7 @@ export async function mountLabels(element, { jobId, onChange } = {}) {
           ${field('ZIP / postal code', 'zip', to.zip, 'maxlength="12" required autocomplete="off"')}${field('Country', 'country', to.country || 'US', 'maxlength="2" required autocomplete="off"')}
           ${field('Phone (some carriers need it)', 'phone', to.phone, 'maxlength="30" autocomplete="off"')}${field('Email (optional)', 'email', to.email, 'maxlength="120" autocomplete="off"')}
         </div>
-        <h3>Boxes</h3><p class="dim">One label per box. Weigh the packed box; dimensions are optional but give truer prices.</p>
+        <h3>Boxes</h3><p class="dim">One label per box. Weigh the packed box${s.manager ? '; dimensions are optional but give truer prices' : ''}.</p>
         <div class="label-boxes">${boxes.map((b, i) => boxRow(b, i, boxes.length)).join('')}</div>
         <button class="btn ghost" type="button" data-add-box ${boxes.length >= 10 ? 'disabled' : ''}>Add another box</button></fieldset>
         <div class="shipment-actions"><button class="btn ghost" type="submit" ${busy ? 'disabled' : ''}>${st.busy === 'rates' ? 'Getting rates…' : st.request ? 'Retry getting rates' : 'Get rates'}</button>

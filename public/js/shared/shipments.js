@@ -3,6 +3,7 @@ import { api, esc } from '../core.js'
 
 const kinds = { parcel:'Parcel',pickup:'Customer pickup',local_delivery:'Local delivery',legacy_unspecified:'Legacy record — method unconfirmed' }
 let owner, states = new Map(), sequence = 0
+const staffView = () => window.__me?.can_manage === false
 const emptyDraft = () => ({kind:'parcel',carrier:'',tracking_number:'',note:'',dispatched_on:'',reason:''})
 const field = (label,name,value='',extra='') => `<label class="field">${esc(label)}<input class="input" name="${name}" value="${esc(value)}" ${extra}></label>`
 const summary = r => `${kinds[r.kind] || 'Shipment'} · ${r.carrier || 'Method not recorded'} · ${r.tracking_number || 'No reference'}`
@@ -23,7 +24,7 @@ export function shipmentRows(data) {
     ${r.shipping_address ? `<details><summary>Dispatch address</summary><p class="shipment-address">${esc(r.shipping_address)}</p></details>` : ''}
     ${r.history?.length ? `<details><summary>Record history (${r.history.length})</summary>${r.history.map(h => `<p>${esc(h.created_at)} · ${esc(h.actor)} · ${esc(h.action)}${h.reason ? ' · '+esc(h.reason) : ''}${h.before ? `<br>Before: ${esc(summary(h.before))}` : ''}<br>After: ${esc(summary(h.after))}${h.after.status === 'void' ? ' · voided' : ''}</p>`).join('')}</details>` : ''}
     ${r.can_correct && r.status !== 'void' ? `<button class="btn ghost" type="button" data-correct-shipment="${r.id}">Correct record</button>` : ''}
-  </article>`).join('')}</div>` : '<p class="dim">No shipment recorded. Add each parcel, pickup or local delivery below.</p>'
+  </article>`).join('')}</div>` : `<p class="dim">No shipment recorded.${staffView() ? '' : ' Add each parcel, pickup or local delivery below.'}</p>`
 }
 
 // Drafts and ambiguous retries stay with their order/job for this signed-in browser session.
@@ -67,7 +68,7 @@ export async function mountShipments(element, options) {
     const showForm=!!editing || editable.length>0 || !!state.pending
     const disabled=state.busy || !!state.pending
     element.innerHTML=`<div class="shipment-panel">${shipmentRows(data)}
-      <p class="dim">Recording tracking does not move the order, complete tasks or confirm delivery. Use the carrier’s service for delivery updates.</p>
+      ${staffView() ? '' : '<p class="dim">Recording tracking does not move the order, complete tasks or confirm delivery. Use the carrier’s service for delivery updates.</p>'}
       ${showForm ? `<form data-shipment-form>
         <h3>${editing ? 'Correct shipment record' : 'Add shipment or pickup'}</h3>
         <fieldset ${disabled?'disabled':''}><div class="shipment-fields">

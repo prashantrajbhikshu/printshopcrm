@@ -141,8 +141,8 @@ export async function jobsView() {
     $('#sum').innerHTML = total ? `<span class="dim">${total} ${noun}${total === 1 ? '' : 's'}</span>` : ''
     $('#list').innerHTML = !rows.length
       ? (tab === 'complete'
-        ? empty('board', 'Nothing completed yet', 'Jobs move here when their stage is set to complete. The board keeps everything still in progress.', '<a class="btn" href="#/board">Go to the board</a>')
-        : empty('board', 'No jobs', 'Create one from the board, or import a job list.', '<a class="btn" href="#/board">Go to the board</a>'))
+        ? empty('board', 'Nothing completed yet', showsMoney() ? 'Jobs move here when their stage is set to complete. The board keeps everything still in progress.' : '', '<a class="btn" href="#/board">Go to the board</a>')
+        : empty('board', 'No jobs', showsMoney() ? 'Create one from the board, or import a job list.' : '', '<a class="btn" href="#/board">Go to the board</a>'))
       : !r.matched
         ? empty('board', 'Nothing matches', `No job matches “${esc(ls.q)}”. Try a job number, a title or a customer.`)
         : `<div class="tbl-wrap jobswrap"><table class="tbl stack jobs-list">
