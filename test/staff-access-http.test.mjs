@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { staffMayUse, redactForStaff } from '../lib/staff-access.mjs'
+import { staffMayUse, redactForStaff, sanitizeStaffJobWrite } from '../lib/staff-access.mjs'
 
 test('staff redaction removes prices, including those inside JSON columns', () => {
   const out = redactForStaff('/api/jobs/1', {
@@ -22,6 +22,25 @@ test('staff redaction removes prices, including those inside JSON columns', () =
     activities: [{ type: 'stage', message: 'Moved' }]
   })
   assert.equal(staffMayUse('GET', '/api/some-new-report'), false)
+})
+
+test('staff job writes keep each saved line price and strip nested figures from new lines', () => {
+  const previous = [
+    { product_id: 7, description: 'First', unit_price: 10, decoration_price: 1, product_snapshot: { id: 7, name: 'First', selling_price: 10, cost: 4 } },
+    { product_id: 7, description: 'Second', unit_price: 20, decoration_price: 2, product_snapshot: { id: 7, name: 'Second', selling_price: 20, cost: 5 } },
+  ]
+  const edited = sanitizeStaffJobWrite({ line_sizes: [
+    { product_id: 7, description: 'First', qty: 2, unit_price: 999 },
+    { product_id: 7, description: 'Second', qty: 3, unit_price: 999 },
+  ] }, previous)
+  assert.deepEqual(edited.line_sizes.map((l) => l.unit_price), [10, 20], 'two lines for one product keep their own prices')
+  assert.deepEqual(edited.line_sizes.map((l) => l.decoration_price), [1, 2])
+  assert.equal(edited.line_sizes[1].product_snapshot.name, 'Second')
+
+  const created = sanitizeStaffJobWrite({ line_sizes: [{ product_id: 8, qty: 2, total: 500,
+    product_snapshot: { id: 8, name: 'New product', selling_price: 1, cost: 1 },
+    decoration_pricing: { garment_price: 999 }, apply_product_price: true }] })
+  assert.deepEqual(created.line_sizes[0], { product_id: 8, qty: 2, product_snapshot: { id: 8, name: 'New product' } })
 })
 
 test('a signed-in employee gets job work and no money', { timeout: 120000 }, async () => {
@@ -57,7 +76,7 @@ test('a signed-in employee gets job work and no money', { timeout: 120000 }, asy
     assert.ok(job.id, converted.text)
     const staff = (await call('', '/api/auth/login', { email: 'floor@example.test', password: 'fixture-pass-2' })).cookie
 
-    for (const path of ['/api/estimates', `/api/estimates/${estimate.id}`, `/api/estimates/${estimate.id}/pdf`, '/api/contacts', `/api/contacts/${contact.id}`, '/api/pipeline', '/api/search?q=Mug', '/api/activities', '/api/pricebook', '/api/matrices', '/api/dashboard', '/api/orders', '/api/v1/estimates'])
+    for (const path of ['/api/estimates', `/api/estimates/${estimate.id}`, `/api/estimates/${estimate.id}/pdf`, `/api/contacts/${contact.id}`, '/api/pipeline', '/api/search?q=Mug', '/api/activities', '/api/pricebook', '/api/matrices', '/api/dashboard', '/api/orders', '/api/v1/estimates'])
       assert.equal((await call(staff, path)).status, 403, path)
     // The purchase order and its JSON download are for managers; staff only count what arrives.
     for (const path of [`/api/jobs/${job.id}/po`, `/api/jobs/${job.id}/po?download=1`]) {
@@ -65,10 +84,13 @@ test('a signed-in employee gets job work and no money', { timeout: 120000 }, asy
       assert.equal((await call(owner, path)).status, 200, `the owner still gets ${path}`)
     }
     assert.equal((await call(staff, `/api/jobs/${job.id}/purchase-orders`)).status, 200)
-    assert.equal((await call(staff, `/api/jobs/${job.id}`, { notes: 'x' }, 'PUT')).status, 403)
-    assert.equal((await call(staff, '/api/jobs', { title: 'x', contact_id: contact.id })).status, 403)
+    // Staff may add and edit a job, but never a figure: the write routes strip every money field.
+    assert.equal((await call(staff, `/api/jobs/${job.id}`, { notes: 'x' }, 'PUT')).status, 200)
+    assert.equal((await call(staff, '/api/jobs', { title: 'x', contact_id: contact.id })).status, 200)
+    // Deleting a job stays manager-only.
+    assert.equal((await call(staff, `/api/jobs/${job.id}`, null, 'DELETE')).status, 403)
 
-    for (const path of ['/api/board', '/api/jobs', `/api/jobs/${job.id}`, '/api/today', '/api/settings', '/api/tv', `/api/production/jobs/${job.id}`, '/api/production?group=decoration', '/api/chrome/badges']) {
+    for (const path of ['/api/board', '/api/jobs', `/api/jobs/${job.id}`, '/api/today', '/api/settings', '/api/tv', `/api/production/jobs/${job.id}`, '/api/production?group=decoration', '/api/chrome/badges', '/api/contacts', '/api/products', '/api/decorations/picker']) {
       const r = await call(staff, path)
       assert.equal(r.status, 200, `${path}: ${r.text}`)
       assert.doesNotMatch(r.text, /987\.65|11,?851|unit_price|default_garment_cost|shop_hourly_rate/, path)
