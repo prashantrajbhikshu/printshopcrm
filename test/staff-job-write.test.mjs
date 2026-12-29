@@ -69,13 +69,15 @@ test('staff may add and edit jobs, but never a figure', { timeout: 120000 }, asy
     assert.equal(r.status, 200, r.text)
     assert.equal(r.json.contact_id, walkInId)
 
-    // The pickers staff need for the job form carry no money.
+    // The pickers staff need for the job form carry no purchase money. The Products screen shows
+    // staff stock + selling price only — costs and vendor pricing stay manager-only.
     r = await call(staff, '/api/contacts')
     assert.equal(r.status, 200, r.text)
     assert.doesNotMatch(r.text, /lifetime_value|"balance"|payment_term|tax_exempt|billing_mode/, 'the customer list shows no money or financial settings')
     r = await call(staff, '/api/products')
     assert.equal(r.status, 200, r.text)
-    assert.doesNotMatch(r.text, /selling_price|"cost"/, 'the product list shows no money')
+    assert.match(r.text, /"selling_price":12/, 'staff see the selling price on the Products screen')
+    assert.doesNotMatch(r.text, /"cost"|cost_price|fallback_cost|cost_source/, 'the product list shows no purchase cost')
     r = await call(staff, '/api/decorations/picker')
     assert.equal(r.status, 200, r.text)
     assert.doesNotMatch(r.text, /"(?:price|setup)"\s*:/, 'the decoration picker shows no unit or setup charge')

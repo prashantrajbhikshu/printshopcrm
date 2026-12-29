@@ -445,3 +445,34 @@ test('lookup results keep their field labels when the table becomes mobile cards
   assert.ok(lookup.classList.contains('stack'))
   assert.deepEqual([...lookup.querySelectorAll('tbody tr:first-child td')].map((cell) => cell.dataset.label), ['SKU/Style', 'Name', 'Type', 'Cost'])
 })
+
+test('staff products screen shows stock + selling price only, with a stock-count editor', async () => {
+  screen('#/products')
+  window.__me = { role: 'staff', can_manage: false }
+  // Cost is included in the fixture on purpose: the staff screen must never render it.
+  const product = { id: 7, sku: 'FIX-P1', brand: 'Fixture', style: 'P1', name: 'Catalog tee', cost: 987.65, selling_price: 12, stock: 5, supplier: 'shop', vendors: [], preferred_vendor: null }
+  const writes = []
+  api.get = async (path) => {
+    if (path === '/api/products') return { garments: [product], byBrand: { Fixture: [product] }, count: 1, suppliers: {}, removable: {} }
+    throw new Error(`Unexpected GET ${path}`)
+  }
+  api.put = async (path, body) => { writes.push({ path, body }); return { garment: { ...product, stock: body.stock } } }
+  await productsView()
+  const view = document.querySelector('#view')
+  assert.equal(view.querySelector('.product-cost'), null, 'no cost column for staff')
+  assert.equal(view.querySelector('[data-edit]'), null, 'no full edit button for staff')
+  assert.equal(view.querySelector('#g-add'), null, 'no add-product button for staff')
+  assert.equal(view.querySelector('#lookup'), null, 'no supplier style lookup for staff')
+  assert.equal(view.querySelector('[data-stock]'), null, 'no stock history button for staff')
+  assert.doesNotMatch(view.textContent, /987\.65/, 'the purchase cost never renders')
+  assert.match(view.textContent, /12/, 'the selling price is shown')
+  assert.deepEqual([...view.querySelectorAll('thead th')].map((th) => th.textContent.trim()), ['Product', 'On hand', 'Selling'])
+
+  const inputEl = view.querySelector('[data-stock-input="7"]')
+  assert.ok(inputEl, 'the stock count is editable inline')
+  input(inputEl, '9')
+  await view.querySelector('[data-stock-save="7"]').onclick()
+  await tick()
+  assert.deepEqual(writes, [{ path: '/api/garments/7/stock', body: { stock: 9 } }],
+    'saving sends only the stock count to the stock-only endpoint')
+})

@@ -41,6 +41,7 @@ export async function productsView() {
   const data = await api.get('/api/products')
   const sup = data.suppliers || {}
   const canManage = window.__me?.can_manage !== false
+  const staffLimited = window.__me?.role === 'staff' && !canManage
   const mine = data.garments.filter((g) => g.supplier === 'shop').length
   const connected = sup.connected
     ? `<span class="pill green">${sup.count} distributor${sup.count === 1 ? '' : 's'} live</span>`
@@ -49,7 +50,7 @@ export async function productsView() {
   const brands = Object.keys(grouped).sort()
 
   $('#view').innerHTML = `<div class="stack products-page" style="max-width:1100px">
-    <div class="card">
+    ${staffLimited ? '' : `<div class="card">
       <div class="card-h"><h3>Style lookup</h3><div class="spacer"></div>${connected}</div>
       <div class="card-b">
         <p class="dim" style="font-size:12.5px;line-height:1.6;margin-bottom:12px">Type a style number (<code>G500</code>, <code>3001C</code>, <code>PC61</code>), a product name, or a brand. Connect S&amp;S Activewear in Settings for live cost + inventory across S&amp;S and AlphaBroder; otherwise the built-in ${data.count}-style catalog answers instantly.</p>
@@ -59,28 +60,54 @@ export async function productsView() {
         </div>
         <div id="results" style="margin-top:14px"></div>
       </div>
-    </div>
+    </div>`}
 
     <div class="card">
       <div class="card-h"><h3>Product &amp; blank catalog</h3><div class="spacer"></div><span class="pill">${data.count} styles${mine ? ` · ${mine} yours` : ''}</span>${canManage ? '<button class="btn sm secondary" id="g-add" type="button">Add a product</button>' : ''}</div>
       <div class="card-b">
-        <p class="dim" style="font-size:12.5px;line-height:1.6;margin-bottom:12px"><strong>Current stock</strong> is what your shop has on hand; distributor stock above is separate and advisory. <strong>Selling price</strong> is the product/garment component on a new estimate or job—decoration is added separately. The preferred vendor supplies the cost on new orders; the fallback cost remains available for older rows. Cost, vendor and gallery details are snapshotted on the order, so later catalog edits do not reprice old work.</p>
+        ${staffLimited
+          ? '<p class="dim" style="font-size:12.5px;line-height:1.6;margin-bottom:12px"><strong>On hand</strong> is the current stock count — type the correct count and save it here. <strong>Selling price</strong> is the product component used on new estimates and jobs. Costs, vendors and other product settings are managed by owners and managers.</p>'
+          : '<p class="dim" style="font-size:12.5px;line-height:1.6;margin-bottom:12px"><strong>Current stock</strong> is what your shop has on hand; distributor stock above is separate and advisory. <strong>Selling price</strong> is the product/garment component on a new estimate or job—decoration is added separately. The preferred vendor supplies the cost on new orders; the fallback cost remains available for older rows. Cost, vendor and gallery details are snapshotted on the order, so later catalog edits do not reprice old work.</p>'}
         ${brands.length ? brands.map((b) => `<div class="brandblock">
           <div class="brandname">${esc(b)}</div>
-          <div class="tbl-wrap"><table class="tbl stack products-table"><thead><tr><th>Product</th><th class="num">On hand</th><th class="num">Cost</th><th class="num">Selling</th><th>Source / basis</th>${canManage ? '<th></th>' : ''}</tr></thead><tbody>
+          <div class="tbl-wrap"><table class="tbl stack products-table"><thead><tr><th>Product</th><th class="num">On hand</th>${staffLimited ? '' : '<th class="num">Cost</th>'}<th class="num">Selling</th>${staffLimited ? '' : '<th>Source / basis</th>'}${canManage && !staffLimited ? '<th></th>' : ''}</tr></thead><tbody>
             ${grouped[b].map((g) => `<tr>
               <td class="product-identity" data-label="Product"><div class="product-identity-row"><div class="product-thumb">${g.mockup_picture_url || g.images?.[0] ? `<img src="${esc(g.mockup_picture_url || imageUrl(g.images[0]))}" alt="${esc(productLabel(g))} mockup" style="width:44px;height:44px;object-fit:contain;border-radius:6px;background:var(--bg)">` : '<span class="dim">—</span>'}</div><div class="product-identity-copy"><span class="tag">${esc(g.style || g.sku || 'Custom')}</span><br><strong>${esc(productLabel(g))}</strong> <span class="dim" style="font-size:12px">${esc(g.type || '')}</span>${g.images?.length ? `<br><span class="dim" style="font-size:11px">${g.images.length} image${g.images.length === 1 ? '' : 's'}</span>` : ''}</div></div></td>
-              <td class="num product-stock" data-label="On hand" style="font-weight:600">${Number(g.stock) || 0}${canManage ? `<br><button class="linkbtn" type="button" data-stock="${g.id}">History</button>` : ''}</td>
-              <td class="num product-cost" data-label="Cost">${money(g.cost)}${g.preferred_vendor ? `<br><span class="dim" style="font-size:11px">${esc(g.preferred_vendor.vendor_name)}</span>` : '<br><span class="dim" style="font-size:11px">Fallback</span>'}</td>
+              ${staffLimited ? `<td class="num product-stock" data-label="On hand"><input class="input product-stock-input" type="number" step="1" min="0" inputmode="numeric" aria-label="On hand for ${esc(productLabel(g))}" value="${Number(g.stock) || 0}" data-stock-input="${g.id}"><button class="btn sm ghost product-stock-save" type="button" data-stock-save="${g.id}" aria-label="Save stock for ${esc(productLabel(g))}">Save</button></td>` : `<td class="num product-stock" data-label="On hand" style="font-weight:600">${Number(g.stock) || 0}${canManage ? `<br><button class="linkbtn" type="button" data-stock="${g.id}">History</button>` : ''}</td>`}
+              ${staffLimited ? '' : `<td class="num product-cost" data-label="Cost">${money(g.cost)}${g.preferred_vendor ? `<br><span class="dim" style="font-size:11px">${esc(g.preferred_vendor.vendor_name)}</span>` : '<br><span class="dim" style="font-size:11px">Fallback</span>'}</td>`}
               <td class="num product-selling" data-label="Selling" style="font-weight:600">${g.selling_price == null ? '<span class="dim">Not set</span>' : money(g.selling_price)}</td>
-              <td class="product-source" data-label="Source / basis"><span class="pill ${g.supplier === 'shop' ? 'green' : ''}">${g.supplier === 'shop' ? 'Your price' : 'Catalog estimate'}</span></td>
-              ${canManage ? `<td class="num product-actions" data-label="Actions"><button class="btn sm ghost" type="button" data-edit="${g.id}" aria-label="Edit ${esc(productLabel(g))}">Edit</button></td>` : ''}
+              ${staffLimited ? '' : `<td class="product-source" data-label="Source / basis"><span class="pill ${g.supplier === 'shop' ? 'green' : ''}">${g.supplier === 'shop' ? 'Your price' : 'Catalog estimate'}</span></td>`}
+              ${canManage && !staffLimited ? `<td class="num product-actions" data-label="Actions"><button class="btn sm ghost" type="button" data-edit="${g.id}" aria-label="Edit ${esc(productLabel(g))}">Edit</button></td>` : ''}
             </tr>`).join('')}
           </tbody></table></div>
         </div>`).join('') : '<p class="dim">No products yet. Add the first product your shop buys.</p>'}
       </div>
     </div>
   </div>`
+
+  if (staffLimited) {
+    const names = new Map(data.garments.map((g) => [String(g.id), productLabel(g)]))
+    $$('[data-stock-save]').forEach((button) => {
+      button.onclick = async () => {
+        const id = button.dataset.stockSave
+        const input = $(`[data-stock-input="${id}"]`)
+        const raw = String(input?.value ?? '').trim()
+        const n = Number(raw)
+        if (!raw || !Number.isInteger(n) || n < 0 || n > 10000000) return toast('Enter a whole-number stock count.', true)
+        button.disabled = true
+        try {
+          await api.put(`/api/garments/${id}/stock`, { stock: n })
+          toast(`Stock saved for ${names.get(String(id)) || 'product'}.`)
+          await productsView()
+        } catch (e) {
+          button.disabled = false
+          toast(e.message, true)
+          await productsView()
+        }
+      }
+    })
+    return
+  }
 
   const runLookup = async () => {
     const style = $('#lookup').value.trim()
