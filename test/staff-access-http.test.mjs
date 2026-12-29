@@ -95,6 +95,32 @@ test('a signed-in employee gets job work and no money', { timeout: 120000 }, asy
       assert.equal(r.status, 200, `${path}: ${r.text}`)
       assert.doesNotMatch(r.text, /987\.65|11,?851|unit_price|default_garment_cost|shop_hourly_rate/, path)
     }
+    // Staff Products access: selling price + stock visible, purchase cost and vendor pricing hidden.
+    const probe = (await call(owner, '/api/garments', { brand: 'Probe', style: 'P1', name: 'Probe Tee', cost: 4.25, selling_price: 6.5, type: 'tee', stock: 40 })).json.garment
+    assert.ok(probe?.id, 'owner created the probe product')
+    let r = await call(staff, '/api/products')
+    assert.equal(r.status, 200)
+    assert.match(r.text, /"selling_price":6\.5|"stock":40/, 'staff see selling price and stock count')
+    assert.doesNotMatch(r.text, /4\.25|"cost"|cost_price|fallback_cost|cost_source/, 'no purchase cost reaches staff')
+    // Staff can correct the stock count through the stock-only endpoint…
+    r = await call(staff, `/api/garments/${probe.id}/stock`, { stock: 33 }, 'PUT')
+    assert.equal(r.status, 200, r.text)
+    assert.equal(r.json.garment.stock, 33)
+    assert.equal(r.json.garment.selling_price, 6.5)
+    assert.equal(r.json.garment.cost, undefined, 'the stock response carries no cost either')
+    // …but smuggled product options are ignored: only the count changes.
+    r = await call(staff, `/api/garments/${probe.id}/stock`, { stock: 34, selling_price: 999, cost: 3, name: 'Hacked' }, 'PUT')
+    assert.equal(r.status, 200, r.text)
+    const after = (await call(owner, `/api/garments/${probe.id}`)).json.garment
+    assert.equal(after.stock, 34)
+    assert.equal(after.selling_price, 6.5, 'staff cannot change the selling price')
+    assert.equal(after.cost, 4.25, 'staff cannot change the cost')
+    assert.equal(after.name, 'Probe Tee', 'staff cannot rename the product')
+    // Full product edits stay manager-only, and DTF/Gang Sheet settings ride along for staff tools.
+    assert.equal((await call(staff, `/api/garments/${probe.id}`, { stock: 5 }, 'PUT')).status, 403)
+    r = await call(staff, '/api/settings')
+    assert.equal(r.status, 200)
+    assert.match(r.text, /dtf_price_per_inch/, 'staff DTF tools read the shop rate')
     const full = (await call(owner, `/api/jobs/${job.id}`)).json
     assert.ok(full.amount_due > 11000, 'the owner still sees money')
     const ticket = await call(staff, (await call(staff, `/api/jobs/${job.id}`)).json.ticket_url)

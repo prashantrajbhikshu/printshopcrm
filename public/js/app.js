@@ -135,12 +135,15 @@ const STAFF_NAV = [
   { href: '/calendar', ico: 'today', name: 'Calendar' },
   { href: '/scan', ico: 'scan', name: 'Floor Mode' },
   { href: '/art', ico: 'art', name: 'Art & proofs', badge: 'art_pending' },
+  { href: '/dtf', ico: 'dtf', name: 'DTF Resize' },
+  { href: '/gangsheet', ico: 'gangsheet', name: 'Gang Sheet Builder' },
+  { href: '/products', ico: 'products', name: 'Products' },
   { href: '/purchasing', ico: 'cart', name: 'Purchasing' },
   { href: '/jobs', ico: 'board', name: 'Job history' },
   { href: '/qr-codes', ico: 'qr', name: 'QR codes' },
   { href: '/tv', ico: 'tv', name: 'Shop TV' },
 ]
-const STAFF_ROUTE = /^\/(board|jobs(\/\d+(\/mockup)?)?|production(\/jobs\/\d+)?|calendar|scan|art|tv|purchasing|qr-codes)$/
+const STAFF_ROUTE = /^\/(board|jobs(\/\d+(\/mockup)?)?|production(\/jobs\/\d+)?|calendar|scan|art|dtf|gangsheet|products|tv|purchasing|qr-codes)$/
 const isStaff = () => window.__me?.role === 'staff'
 
 function visibleNav(list = NAV) {
