@@ -21,7 +21,7 @@ let priceSeq = 0
 
 const blankOrder = () => ({
   garment: '', product_id: null, sizes: {}, total_pieces: 0, decoration: '',
-  subtype: '', size: '', include_setup: false, print_instructions: '', notes: '',
+  subtype: '', size: '', sheets: 1, include_setup: false, print_instructions: '', notes: '',
   // The legacy price book needs a placement for its service calculation. Placement details are
   // captured in the print instructions below rather than an obsolete garment-color/size grid.
   locations: [{ name: 'Front', colors: 1 }],
@@ -132,9 +132,12 @@ function drawWhat() {
       <div class="grid2" id="g-shape">
         <div class="field"><label for="g-subtype">Subtype</label>
           <select class="input" id="g-subtype" aria-label="Decoration subtype"></select></div>
-        <div class="field"><label for="g-size">Decoration size</label>
+        <div class="field"><label for="g-size" id="g-size-label">Decoration size</label>
           <select class="input" id="g-size" aria-label="Decoration size"></select></div>
       </div>
+      <div class="field" id="g-sheets-wrap" hidden><label for="g-sheets">Sheets</label>
+        <input class="input" id="g-sheets" type="number" min="1" step="1" inputmode="numeric" value="1">
+        <p class="guide-hint">This subtype is priced per sheet. Tell us how many sheets the job needs — pieces are on the garment above.</p></div>
       <label class="guide-check"><input type="checkbox" id="g-include-setup"${o.include_setup ? ' checked' : ''}> Include setup / design fee <span class="dim">(optional)</span></label>
       <div class="field"><label for="g-instructions">Print instructions</label>
         <textarea class="input" id="g-instructions" rows="3" maxlength="4000" placeholder="Placement, artwork, colors, thread, finish, or any special production direction">${esc(o.print_instructions)}</textarea></div>
@@ -196,25 +199,39 @@ function drawWhat() {
   const shape = () => {
     const sizes = sizesFor(state.decorations, o.decoration, o.subtype)
     state.subtypeSizes = sizes
+    const d0 = state.decorations.find((x) => x.name === o.decoration)
+    const activeSub = d0?.subtypes?.find((x) => x.name === o.subtype && x.active !== false)
+    // How the subtype is sold changes the third box: a matrix column, a sheet size (with a sheets
+    // count), or a per-piece size. A matrix price depends on the quantity, so the option carries
+    // no price suffix — the priced total on the right is where it shows.
+    const mode = activeSub?.pricing === 'matrix' ? 'matrix' : activeSub?.pricing === 'sheet' ? 'sheet' : 'item'
     if (dsel) {
-      const d = state.decorations.find((x) => x.name === o.decoration)
-      const subs = (d?.subtypes || []).filter((s) => s.active !== false)
+      const subs = (d0?.subtypes || []).filter((s) => s.active !== false)
       dsel.innerHTML = `<option value="">${subs.length ? 'Any subtype' : 'No subtypes set up'}</option>`
         + subs.map((s) => `<option ${s.name === o.subtype ? 'selected' : ''}>${esc(s.name)}</option>`).join('')
       dsel.disabled = !subs.length
     }
     if (ssel) {
-      const d = state.decorations.find((x) => x.name === o.decoration)
-      const sub = d?.subtypes?.find((x) => x.name === o.subtype)
-      const sizeRows = sub?.sizes || []
-      ssel.innerHTML = `<option value="">${sizes.length ? 'Choose a size…' : 'No sizes set up'}</option>`
-        + sizes.map((n) => { const row = sizeRows.find((r) => r.name === n); const price = row?.price == null ? ' · price not set' : ` · ${money(row.price)}/pc`; return `<option value="${esc(n)}" ${n === o.size ? 'selected' : ''}>${esc(n)}${price}</option>` }).join('')
+      const sizeRows = activeSub?.sizes || []
+      const label = $('#g-size-label')
+      if (label) label.textContent = mode === 'matrix' ? (activeSub?.matrix?.colLabel || 'Option') : mode === 'sheet' ? 'Sheet size' : 'Decoration size'
+      const emptyText = mode === 'matrix' && !activeSub?.matrix ? 'No price matrix linked' : sizes.length ? 'Choose a size…' : 'No sizes set up'
+      ssel.innerHTML = `<option value="">${emptyText}</option>`
+        + sizes.map((n) => {
+          const row = sizeRows.find((r) => r.name === n)
+          const price = mode === 'matrix' ? '' : row?.price == null ? ' · price not set' : mode === 'sheet' ? ` · ${money(row.price)}/sheet` : ` · ${money(row.price)}/pc`
+          return `<option value="${esc(n)}" ${n === o.size ? 'selected' : ''}>${esc(n)}${price}</option>`
+        }).join('')
       ssel.disabled = !sizes.length
     }
+    const sheetsWrap = $('#g-sheets-wrap'), sheetsInput = $('#g-sheets')
+    if (sheetsWrap) sheetsWrap.hidden = mode !== 'sheet'
+    if (sheetsInput && mode === 'sheet') sheetsInput.value = String(Math.max(1, Math.floor(Number(o.sheets) || 1)))
   }
   shape()
-  dsel?.addEventListener('change', () => { o.subtype = dsel.value; o.size = ''; shape(); reprice() })
+  dsel?.addEventListener('change', () => { o.subtype = dsel.value; o.size = ''; o.sheets = 1; shape(); reprice() })
   ssel?.addEventListener('change', () => { o.size = ssel.value; reprice() })
+  $('#g-sheets')?.addEventListener('input', (e) => { o.sheets = Math.max(1, Math.floor(Number(e.target.value) || 1)); reprice() })
   $('#g-paste-go').onclick = () => fillFromText($('#g-paste-text').value)
   $('#g-create').onclick = create
   $('#g-dock-go').onclick = create
@@ -265,7 +282,13 @@ function reprice(now = false) {
     return
   }
   const subtype = subtypes.find((s) => s.name === state.order.subtype)
-  if (subtype?.sizes?.length && !state.order.size) {
+  if (subtype?.pricing === 'matrix' && !subtype.matrix) {
+    state.priced = null
+    box.innerHTML = '<p class="price-empty">This subtype is priced from a price matrix that is not linked. Choose its matrix in Decorations &amp; pricing.</p>'
+    createBtn.disabled = true
+    return
+  }
+  if ((subtype?.sizes?.length || subtype?.pricing === 'matrix') && !state.order.size) {
     state.priced = null
     box.innerHTML = '<p class="price-empty">Choose a decoration size to price this line.</p>'
     createBtn.disabled = true
