@@ -190,6 +190,19 @@ subtype, pick the size, and the line is priced from the sheet. A size that is no
 can be typed as a **custom size** with its own price on that quote — it is priced and printed exactly
 like any other line, and a manager can add it to the sheet afterwards so the next quote offers it.
 
+Each subtype is priced one of three ways, chosen on its card:
+
+- **Per item** (the default) — the size rows above, charged per piece.
+- **Per sheet** — the same rows become sheet sizes with a price per sheet. On a quote the quantity
+  is how many sheets, not pieces, which is how gang-sheet and transfer work is actually sold.
+- **Price matrix** — the subtype is linked to one of your [price matrices](#price-matrices). The
+  matrix's quantity-band rows pick the price for the run and its columns are the options offered as
+  sizes, so a DTF transfer priced by size and quantity break lives in one grid instead of twenty
+  size rows. Edit the matrix and every subtype linked to it reprices.
+
+A decoration can mix all three across its subtypes — DTF from a matrix, say, and a plain
+per-transfer subtype beside it.
+
 ## Price matrices
 
 **Pricing → Your matrices.**

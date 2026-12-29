@@ -18,6 +18,7 @@
  * Everything here is shared by the browser and the server, so a picker and the price it shows
  * cannot drift apart.
  */
+import { quantityBands } from './location-pricing.js'
 
 /**
  * The decorations this shop offers out of the box. Prices are not set here: they are entered on
@@ -39,6 +40,25 @@ export const UNITS = { mm: 1, cm: 10, in: 25.4, ft: 304.8 }
 
 /** How a unit price is read. Only these two bases are asked for in the simple editor. */
 export const PRICE_BASES = { piece: 'Per piece', setup: 'One-time (setup)', flat: 'Flat, whole order' }
+
+/**
+ * How a subtype is sold. One mode per subtype, because the subtypes of one decoration are not
+ * priced the same way in a real shop: DTF transfers are read off a quantity-by-size price sheet,
+ * a gang sheet is sold by the sheet, and embroidery is a price for every piece.
+ *
+ *   item    — the default. Each size row carries a per-piece price (and optional setup).
+ *   sheet   — each size row is a SHEET size; its price is charged once per sheet, so a quote
+ *             asks how many sheets, not how many pieces. Same rows, same setup fee.
+ *   matrix  — prices come from a linked price matrix (see lib/matrices.mjs): rows are the
+ *             quantity bands, columns are the options the quote offers as "sizes", and the
+ *             cell decides. The subtype stores only `matrixId`; the grid itself stays in the
+ *             one place every other matrix lives, so editing it re-prices every subtype on it.
+ */
+export const PRICING_MODES = { item: 'Per item', sheet: 'Per sheet', matrix: 'Price matrix' }
+
+/** The pricing mode of a subtype. Absent or unrecognised means 'item' — every subtype written
+ * before modes existed is per-piece, and must keep pricing exactly as it did. */
+export const pricingModeOf = (subtype) => (PRICING_MODES[subtype?.pricing] ? subtype.pricing : 'item')
 
 export const FIELD_TYPES = {
   select: 'Dropdown', multi: 'Multiple choice', number: 'Number', checkbox: 'Checkbox', text: 'Short text', textarea: 'Instructions',
@@ -64,7 +84,7 @@ export const COMPONENTS = {
 export const newSizeRow = (name = '', price = 0, setup = null) => ({ name, price, setup })
 
 /** A blank subtype: the kinds of job this decoration covers, each with its sizes. */
-export const newSubtype = (id, name = '') => ({ id, name, active: true, sizes: [] })
+export const newSubtype = (id, name = '') => ({ id, name, active: true, sizes: [], pricing: 'item', matrixId: null })
 
 /** Legacy shape, kept because stored catalogs and the advanced preview still use it. */
 export const newRule = (charges = {}) => ({ subtype: '', material: '', grade: '', charges })
@@ -102,9 +122,51 @@ export function findSize(subtype, name) {
  * per piece; everything else is per piece. The result says where the price came from, so the
  * estimate can show "ABC1 · 4 inch, $2.50/pc" and the PDF prints the same words.
  */
-export function priceDecoration(method, subtypeId, size, qty, { customPrice = null, setup = null } = {}) {
+export function priceDecoration(method, subtypeId, size, qty, { customPrice = null, setup = null, matrix = null } = {}) {
   const pieces = Math.max(0, Math.trunc(Number(qty) || 0))
   const sub = (method?.subtypes || []).find((s) => s.id === subtypeId) || null
+  const mode = pricingModeOf(sub)
+
+  /* Price-matrix subtype: the "size" is a matrix column, the quantity picks the row, and the cell
+   * is the price. Works off the matrix the caller hands in (the picker attaches it to the subtype;
+   * the editor passes its loaded copy) — a stored subtype alone carries only the matrix id, and
+   * guessing at a grid would price from whatever happened to be cached. */
+  if (mode === 'matrix') {
+    const grid = matrix || sub?.matrix || null
+    if (!grid) throw Object.assign(new Error('This subtype is priced from a price matrix that is not loaded. Choose the matrix again.'), { status: 400, expose: true })
+    const wanted = String(size ?? '').trim()
+    const colIndex = (grid.cols || []).findIndex((c) => String(c).trim().toLowerCase() === wanted.toLowerCase())
+    if (colIndex < 0) throw Object.assign(new Error(`Choose a ${grid.colLabel || 'option'} from ${grid.name}.`), { status: 400, expose: true })
+    const bands = quantityBands(grid.rows || [])
+    let rowIndex = -1
+    if (bands) rowIndex = bands.findIndex((b) => pieces >= b.min && (b.max === null || pieces <= b.max))
+    else if ((grid.rows || []).length === 1) rowIndex = 0
+    if (rowIndex < 0) throw Object.assign(new Error(bands
+      ? `No quantity band for ${pieces} in ${grid.name}.`
+      : `${grid.name} is not priced by quantity — pick its row on the matrix itself.`), { status: 400, expose: true })
+    const cell = grid.cells?.[rowIndex]?.[colIndex]
+    if (cell === null || cell === undefined || !Number.isFinite(Number(cell)) || Number(cell) < 0) {
+      throw Object.assign(new Error(`No price set for ${grid.rows[rowIndex]} / ${grid.cols[colIndex]} in ${grid.name}.`), { status: 400, expose: true })
+    }
+    const unit = round2(Number(cell))
+    const setupFee = Math.max(0, finish(setup) ?? 0)
+    const flat = grid.unit === 'flat'
+    return {
+      subtype: sub ? sub.name : '',
+      size: String(grid.cols[colIndex]),
+      custom: false,
+      mode,
+      billing: flat ? 'flat' : 'piece',
+      unit,
+      setup: setupFee,
+      pieces,
+      perPiece: flat ? (pieces ? round2(unit / pieces) : unit) : unit,
+      total: round2((flat ? unit : unit * pieces) + setupFee),
+      label: [sub ? sub.name : '', String(grid.cols[colIndex])].filter(Boolean).join(' · '),
+      matrix: { id: grid.id ?? null, name: grid.name, row: grid.rows[rowIndex], col: grid.cols[colIndex], unit: flat ? 'flat' : 'piece' },
+    }
+  }
+
   const row = sub ? findSize(sub, size) : null
   const unit = row ? finish(row.price) : finish(customPrice)
   if (!row && (customPrice === null || customPrice === undefined || String(customPrice).trim() === '')) {
@@ -114,13 +176,17 @@ export function priceDecoration(method, subtypeId, size, qty, { customPrice = nu
   // Setup: the saved one-time fee for this size, unless the line carries its own.
   const savedSetup = finish(row?.setup)
   const setupFee = Math.max(0, finish(setup) ?? savedSetup ?? 0)
-  // `unit` is the per-piece price the sheet says. `total` is what the line bills: the pieces at
-  // that price plus the one-time setup, which is what a shop means by "48 pieces at $2.50 plus
-  // $60 setup" — so `perPiece` stays the sheet's number and never hides the fee inside it.
+  // `unit` is the price the sheet says, per piece for `item` and per sheet for `sheet`. `total`
+  // is what the line bills: the quantity at that price plus the one-time setup, which is what a
+  // shop means by "48 pieces at $2.50 plus $60 setup" — so `perPiece` stays the sheet's number
+  // and never hides the fee inside it. For a sheet subtype the caller passes the SHEET count as
+  // `qty`; the arithmetic is identical, only what is being counted differs.
   return {
     subtype: sub ? sub.name : '',
     size: String(size ?? '').trim(),
     custom: !row,
+    mode,
+    billing: mode === 'sheet' ? 'sheet' : 'piece',
     unit,
     setup: setupFee,
     pieces,
@@ -147,9 +213,11 @@ export const subtypesOf = (method) => (method?.subtypes || []).filter((s) => s.a
  * The size names a subtype offers, plus any a line already uses so an older saved size stays
  * visible on an existing quote instead of silently reading as custom.
  */
-export function sizeOptions(method, subtypeId, keep = []) {
+export function sizeOptions(method, subtypeId, keep = [], matrix = null) {
   const sub = (method?.subtypes || []).find((s) => s.id === subtypeId)
-  const saved = (sub?.sizes || []).map((s) => String(s.name))
+  // A price-matrix subtype has no size rows of its own: the matrix columns are the choices.
+  const grid = pricingModeOf(sub) === 'matrix' ? (matrix || sub?.matrix) : null
+  const saved = grid ? (grid.cols || []).map((s) => String(s)) : (sub?.sizes || []).map((s) => String(s.name))
   return [...new Set([...saved, ...keep.map((s) => String(s)).filter(Boolean)])]
 }
 

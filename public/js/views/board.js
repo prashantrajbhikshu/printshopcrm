@@ -75,6 +75,8 @@ export function subtypeOptions(decorations, methodName, current = '') {
 export function sizesFor(decorations, methodName, subtypeName) {
   const d = (decorations || []).find((x) => x.name === methodName)
   const s = (d?.subtypes || []).find((x) => x.name === subtypeName && x.active !== false)
+  // A price-matrix subtype has no size rows: its matrix columns are the choices a job offers.
+  if (s?.pricing === 'matrix') return (s.matrix?.cols || []).map(String)
   return (s?.sizes || []).map((r) => r.name)
 }
 

@@ -6568,6 +6568,9 @@ app.post('/api/quick-price', wrap(async (req, res) => {
     garment: text(b.garment) || 'Garment', garment_color: text(b.garment_color, 40),
     sizes, total_pieces: count(b.total_pieces), decoration: text(b.decoration, 40) || DEFAULT_DECORATION,
     subtype: text(b.subtype, 80), decoration_size: text(b.size, 60),
+    // Per-sheet subtypes bill by the sheet count, not the garment count; the guided screen asks
+    // for it only when the chosen subtype is sold that way. Clamped like every other count here.
+    sheets: Math.min(count(b.sheets) || 1, 100000) || 1,
     locations: locations.length ? locations : [{ name: 'Front', colors: 1 }],
     dark_garment: b.dark_garment === true,
     // Embroidery bills by stitch count and DTF by printed area. Neither was read here, so every
@@ -6594,24 +6597,65 @@ app.post('/api/quick-price', wrap(async (req, res) => {
   if (!priced) return res.json({ priced: null, reason: 'no_quantity' })
   // The newer decoration sheet is the source of truth when a subtype and size are selected. The
   // legacy price book remains the fallback for shops that have not priced that exact size yet.
+  // How a subtype is sold decides where its price lands: per item it rides on the garment line's
+  // per-piece price; per sheet and flat matrix cells are their own fee lines (the garment line
+  // keeps only the garment price); a per-piece matrix cell rides the garment line like a size.
   if (order.subtype && order.decoration_size) {
     const method = decorationPicker().find((d) => d.name.toLowerCase() === order.decoration.toLowerCase())
     const subtype = method?.subtypes.find((s) => s.name.toLowerCase() === order.subtype.toLowerCase())
-    const size = subtype?.sizes.find((s) => s.name.toLowerCase() === order.decoration_size.toLowerCase())
-    if (!method || !subtype || !size) return res.status(400).json({ error: 'That decoration, subtype, or size is no longer available. Refresh and choose again.', code: 'decoration_pick_unavailable' })
-    if (size.price == null || !Number.isFinite(Number(size.price)) || Number(size.price) < 0) return res.status(400).json({ error: 'This decoration size has no saved price. Add a price in Decorations & pricing, or choose another size.', code: 'decoration_price_missing' })
+    const mode = subtype?.pricing === 'matrix' ? 'matrix' : subtype?.pricing === 'sheet' ? 'sheet' : 'item'
     const main = priced.items.find((i) => i.sizes)
+    if (!method || !subtype) return res.status(400).json({ error: 'That decoration or subtype is no longer available. Refresh and choose again.', code: 'decoration_pick_unavailable' })
     if (main) {
       const garmentPart = garmentPrice == null ? Number(priced.quote.blank.marked_up) : garmentPrice
-      main.unit_price = round2(garmentPart + Number(size.price))
-      main.description = `${order.garment} — ${method.name} · ${subtype.name} · ${size.name}`
-      main.decoration = method.name
-      main.decoration_subtype = subtype.name
-      main.decoration_size = size.name
-      priced.items = [main]
-      if (b.include_setup === true && Number(size.setup) > 0) priced.items.push({ description: `${method.name} setup — ${subtype.name}, ${size.name}`, detail: 'One-time setup', qty: 1, unit_price: Number(size.setup), taxable: false, decoration: method.name, decoration_subtype: subtype.name, decoration_size: size.name })
-      priced.quote.perPiece = main.unit_price
-      priced.quote.imprintPerPiece = Number(size.price)
+      const stampMain = (sizeName) => {
+        main.description = `${order.garment} — ${method.name} · ${subtype.name} · ${sizeName}`
+        main.decoration = method.name
+        main.decoration_subtype = subtype.name
+        main.decoration_size = sizeName
+      }
+      const setupLine = (sizeName, setup) => priced.items.push({ description: `${method.name} setup — ${subtype.name}, ${sizeName}`, detail: 'One-time setup', qty: 1, unit_price: Number(setup), taxable: false, decoration: method.name, decoration_subtype: subtype.name, decoration_size: sizeName })
+      if (mode === 'matrix') {
+        // The cell is decided server-side from the shop's own matrix — never from client-sent
+        // prices. The guided screen only picks the column; the band follows the piece count.
+        const grid = subtype.matrixId ? matrices.getMatrix(subtype.matrixId) : subtype.matrix
+        if (!grid) return res.status(400).json({ error: 'This subtype is priced from a price matrix that is not linked. Choose its matrix in Decorations & pricing.', code: 'decoration_matrix_missing' })
+        const found = matrices.lookupPrice(grid, { col: order.decoration_size, qty: priced.pieces })
+        if (!found) return res.status(400).json({ error: `No price for ${order.decoration_size} at ${priced.pieces} pieces in ${grid.name}. Choose another option or fill that cell in.`, code: 'decoration_matrix_price_missing' })
+        const ref = { id: grid.id, name: grid.name, row: found.row, col: found.col }
+        if (grid.unit === 'flat') {
+          main.unit_price = round2(garmentPart)
+          stampMain(found.col)
+          priced.items = [main, { description: `${method.name} — ${subtype.name}, ${found.col}`, detail: `${grid.name} · ${found.row} · ${found.col} · flat`, qty: 1, unit_price: found.price, taxable: false, decoration: method.name, decoration_subtype: subtype.name, decoration_size: found.col, matrix: ref }]
+          priced.quote.imprintPerPiece = 0
+        } else {
+          main.unit_price = round2(garmentPart + found.price)
+          stampMain(found.col)
+          main.matrix = ref
+          priced.items = [main]
+          priced.quote.imprintPerPiece = found.price
+        }
+        priced.quote.perPiece = main.unit_price
+      } else {
+        const size = subtype.sizes.find((s) => s.name.toLowerCase() === order.decoration_size.toLowerCase())
+        if (!size) return res.status(400).json({ error: 'That decoration, subtype, or size is no longer available. Refresh and choose again.', code: 'decoration_pick_unavailable' })
+        if (size.price == null || !Number.isFinite(Number(size.price)) || Number(size.price) < 0) return res.status(400).json({ error: 'This decoration size has no saved price. Add a price in Decorations & pricing, or choose another size.', code: 'decoration_price_missing' })
+        if (mode === 'sheet') {
+          main.unit_price = round2(garmentPart)
+          stampMain(size.name)
+          priced.items = [main, { description: `${method.name} — ${subtype.name}, ${size.name} (per sheet)`, detail: `Per sheet × ${order.sheets}`, qty: order.sheets, unit_price: Number(size.price), taxable: false, decoration: method.name, decoration_subtype: subtype.name, decoration_size: size.name }]
+          if (b.include_setup === true && Number(size.setup) > 0) setupLine(size.name, size.setup)
+          priced.quote.perPiece = main.unit_price
+          priced.quote.imprintPerPiece = 0
+        } else {
+          main.unit_price = round2(garmentPart + Number(size.price))
+          stampMain(size.name)
+          priced.items = [main]
+          if (b.include_setup === true && Number(size.setup) > 0) setupLine(size.name, size.setup)
+          priced.quote.perPiece = main.unit_price
+          priced.quote.imprintPerPiece = Number(size.price)
+        }
+      }
       priced.totals = computeTotals(priced.items, priced.taxRate, getUpcharges())
     }
   }

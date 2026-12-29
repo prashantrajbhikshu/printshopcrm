@@ -5,7 +5,7 @@ import { unsupportedScreenPrintMethods } from '../shared/capacity-scope.js'
 import { recipientsPanel, bindRecipientEditor } from '../shared/billing-recipients.js'
 import { api, $, $$, el, esc, money, money0, moneyShort, undoable, fmtDate, pill, setPage, empty, toast, go, on, formData, modal, closeModal, confirmModal, today , localDay, copyText, guardLeave, onOnce, onceClick, routeToken, routeIsCurrent, shopSymbol } from '../core.js'
 import { COMMON_SIZES, SIZES, sizeTotal, sizeSummary, lineUpcharges, lineAmount, lineQty, lineUpcharge, computeTotals, jobCost, margin, marginVerdict, lineBlankCost, lineBlankCostKnown, guessColors, priceForMargin, raiseToSubtotal, valuePerHour } from '../shared/pricing.js'
-import { activeMethods, subtypesOf, sizeOptions, findSize } from '../shared/decorations.js'
+import { activeMethods, subtypesOf, sizeOptions, findSize, priceDecoration, pricingModeOf } from '../shared/decorations.js'
 import { quoteModal } from './quote.js'
 import { fetchStock, knownStock, paintStock, stampSkus, stockLineText } from '../shared/stock.js'
 import { PAGE, listState, applyList, sortTh, toggleSort, listFoot } from '../shared/list-tools.js'
@@ -821,13 +821,22 @@ export async function estimateEditor(id) {
    * A size that is not on the saved list is a CUSTOM size: the employee types the name and the
    * price, the line is priced exactly like that, and nothing is written back to the sheet — a
    * manager adds it to the list (so the next quote offers it) from Decorations & pricing. */
-  const decoState = { method: '', subtype: '', size: '', custom: false }
+  const decoState = { method: '', subtype: '', size: '', custom: false, sheets: 1 }
   const decoMethod = () => decorations.find((d) => d.id === decoState.method) || null
   const decoSubtype = () => (decoMethod()?.subtypes || []).find((s) => s.id === decoState.subtype) || null
   const decoPanel = () => {
     const m = decoMethod()
     const subs = m ? subtypesOf(m) : []
+    const sub = decoSubtype()
+    // How this subtype is sold decides what the third box is: a size with a per-piece price, a
+    // sheet size (plus how many sheets), or a price-matrix column priced by the quantity band.
+    const mode = pricingModeOf(sub)
     const sizes = m && decoState.subtype ? sizeOptions(m, decoState.subtype) : []
+    const sizeLabel = mode === 'matrix' ? (sub?.matrix?.colLabel || 'Option') : mode === 'sheet' ? 'Sheet size' : 'Size'
+    const sizeEmpty = !decoState.subtype ? 'Pick a subtype first'
+      : sizes.length ? 'Choose a size…'
+      : mode === 'matrix' ? 'No price matrix linked — set one up in Decorations &amp; pricing'
+      : 'No saved sizes'
     return `<div class="deco-pick" id="deco-pick" aria-label="Add a decoration">
     <div class="field"><label for="deco-method">Decoration</label>
       <select class="input" id="deco-method" ${decorations.length ? '' : 'disabled'}>
@@ -839,16 +848,18 @@ export async function estimateEditor(id) {
         <option value="">${!m ? 'Pick a decoration first' : subs.length ? 'Choose a subtype…' : 'This decoration has no subtypes'}</option>
         ${subs.map((s) => `<option value="${esc(s.id)}" ${s.id === decoState.subtype ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}
       </select></div>
-    <div class="field"><label for="deco-size">Size</label>
+    <div class="field"><label for="deco-size">${esc(sizeLabel)}</label>
       <select class="input" id="deco-size" ${decoState.subtype ? '' : 'disabled'}>
-        <option value="">${!decoState.subtype ? 'Pick a subtype first' : sizes.length ? 'Choose a size…' : 'No saved sizes'}</option>
+        <option value="">${sizeEmpty}</option>
         ${sizes.map((name) => `<option value="${esc(name)}" ${name === decoState.size && !decoState.custom ? 'selected' : ''}>${esc(name)}</option>`).join('')}
-        <option value="__custom" ${decoState.custom ? 'selected' : ''}>Custom size…</option>
+        ${mode === 'matrix' ? '' : `<option value="__custom" ${decoState.custom ? 'selected' : ''}>Custom size…</option>`}
       </select></div>
     <div class="field deco-custom" ${decoState.custom ? '' : 'hidden'}><label for="deco-custom-name">Custom size</label>
       <input class="input" id="deco-custom-name" maxlength="40" placeholder="e.g. 7.5 inch" value="${decoState.custom ? esc(decoState.size) : ''}"></div>
-    <div class="field deco-custom" ${decoState.custom ? '' : 'hidden'}><label for="deco-custom-price">Unit price (${esc(shopSymbol())})</label>
+    <div class="field deco-custom" ${decoState.custom ? '' : 'hidden'}><label for="deco-custom-price">${mode === 'sheet' ? 'Price per sheet' : 'Unit price'} (${esc(shopSymbol())})</label>
       <input class="input" id="deco-custom-price" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0.00"></div>
+    <div class="field deco-sheets" ${mode === 'sheet' ? '' : 'hidden'}><label for="deco-sheets">Sheets</label>
+      <input class="input" id="deco-sheets" type="number" min="1" step="1" inputmode="numeric" value="${Math.max(1, Math.floor(Number(decoState.sheets) || 1))}"></div>
     <div class="field deco-add">
       <button type="button" class="btn sm" id="deco-add" ${decoState.subtype && (decoState.size || decoState.custom) ? '' : 'disabled'}>Add to quote</button></div>
   </div>`
@@ -868,6 +879,58 @@ export async function estimateEditor(id) {
     if (!m || !sub) return toast('Choose a decoration and a subtype first.', true)
     const size = decoState.size.trim()
     if (!size) return toast('Choose a size, or pick Custom size.', true)
+    const mode = pricingModeOf(sub)
+    // A decoration is priced on the run, so its quantity is the pieces already on the quote rather
+    // than a second size grid that would double-count them. The qty box stays editable. A
+    // per-sheet subtype is the exception: there the quantity that matters is sheets, typed above.
+    const pieces = Math.max(1, items.reduce((n, it) => n + (it.sizes ? sizeTotal(it.sizes) : 0), 0))
+    const line = blankFee()
+    line.decoration = m.name
+    line.decoration_subtype = sub.name
+    // An untouched blank first row is the editor's default, not a line the shop asked for.
+    const place = (l) => {
+      const empty = items.length === 1 && !String(items[0].description || '').trim() && !lineQty(items[0])
+      if (empty) items[0] = l; else items.push(l)
+    }
+    const addSetup = (setup, sizeName) => {
+      if (!(setup > 0)) return
+      const fee = blankFee()
+      fee.description = `${m.name} setup — ${sub.name}, ${sizeName}`
+      fee.decoration = m.name
+      fee.qty = 1
+      fee.unit_price = setup
+      items.push(fee)
+    }
+    const finish = (msg) => {
+      markEditorDirty(); draw()
+      decoState.size = ''; decoState.custom = false; decoState.sheets = 1
+      redrawPicker('#deco-method')
+      toast(msg)
+    }
+
+    /* Price-matrix subtype: the quantity band for the pieces on this quote picks the row and the
+     * chosen column the cell. Priced through the shared engine so this screen and the server can
+     * never disagree about which cell a quantity lands in; a blank cell refuses the line with the
+     * reason instead of stamping a $0 decoration on the quote. */
+    if (mode === 'matrix') {
+      let priced
+      try { priced = priceDecoration(m, sub.id, size, pieces) } catch (e) { return toast(e.message, true) }
+      line.description = `${m.name} — ${sub.name}, ${priced.size}`
+      line.decoration_size = priced.size
+      line.matrix = priced.matrix
+      if (priced.billing === 'flat') {
+        line.detail = `${priced.matrix.name} · ${priced.matrix.row} · ${priced.matrix.col} · flat`
+        line.qty = 1
+        line.unit_price = priced.unit
+      } else {
+        line.detail = `${priced.matrix.name} · ${priced.matrix.row} · ${priced.matrix.col} · per piece, ${pieces} pc${pieces === 1 ? '' : 's'}`
+        line.qty = pieces
+        line.unit_price = priced.unit
+      }
+      place(line)
+      return finish(`Added ${m.name} · ${sub.name} · ${priced.size} from ${priced.matrix.name} at ${money(priced.unit)}${priced.billing === 'flat' ? ' flat' : ' each'}`)
+    }
+
     const row = findSize(sub, size)
     let customPrice = null
     if (!row) {
@@ -875,37 +938,28 @@ export async function estimateEditor(id) {
       if (typed === '' || typed == null) return toast('Type the price for this custom size.', true)
       customPrice = Number(typed)
     }
-    // A decoration is priced on the run, so its quantity is the pieces already on the quote rather
-    // than a second size grid that would double-count them. The qty box stays editable.
-    const pieces = Math.max(1, items.reduce((n, it) => n + (it.sizes ? sizeTotal(it.sizes) : 0), 0))
-    const line = blankFee()
-    line.description = `${m.name} — ${sub.name}, ${size}`
-    line.detail = `Per piece, ${pieces} pc${pieces === 1 ? '' : 's'}`
-    line.decoration = m.name
-    line.decoration_subtype = sub.name
+    line.description = `${m.name} — ${sub.name}, ${size}${mode === 'sheet' ? ' (per sheet)' : ''}`
     line.decoration_size = size
     line.decoration_custom_size = !row
     line.sizes = undefined
-    line.qty = pieces
-    line.unit_price = row ? Number(row.price) : customPrice
     // A saved one-time fee travels with the size, as a separate fee line — the same shape the
     // price book hands over, so nothing downstream needs a second code path.
     const setup = row && row.setup != null ? Number(row.setup) : 0
-    // An untouched blank first row is the editor's default, not a line the shop asked for.
-    const empty = items.length === 1 && !String(items[0].description || '').trim() && !lineQty(items[0])
-    if (empty) items[0] = line; else items.push(line)
-    if (setup > 0) {
-      const fee = blankFee()
-      fee.description = `${m.name} setup — ${sub.name}, ${size}`
-      fee.decoration = m.name
-      fee.qty = 1
-      fee.unit_price = setup
-      items.push(fee)
+    if (mode === 'sheet') {
+      const sheets = Math.max(1, Math.floor(Number($('#deco-sheets')?.value) || 1))
+      line.detail = `Per sheet × ${sheets} sheet${sheets === 1 ? '' : 's'}`
+      line.qty = sheets
+      line.unit_price = row ? Number(row.price) : customPrice
+      place(line); addSetup(setup, size)
+      return finish(row
+        ? `Added ${sheets} sheet${sheets === 1 ? '' : 's'} of ${m.name} · ${sub.name} · ${size} at ${money(line.unit_price)} per sheet${setup > 0 ? `, plus ${money(setup)} setup` : ''}`
+        : `Added ${sheets} sheet${sheets === 1 ? '' : 's'} of ${m.name} · ${sub.name} · ${size} at your custom ${money(line.unit_price)} per sheet — add it to your sheet in Decorations & pricing to reuse it`)
     }
-    markEditorDirty(); draw()
-    decoState.size = ''; decoState.custom = false
-    redrawPicker('#deco-method')
-    toast(row
+    line.detail = `Per piece, ${pieces} pc${pieces === 1 ? '' : 's'}`
+    line.qty = pieces
+    line.unit_price = row ? Number(row.price) : customPrice
+    place(line); addSetup(setup, size)
+    finish(row
       ? `Added ${m.name} · ${sub.name} · ${size} at ${money(line.unit_price)} each${setup > 0 ? `, plus ${money(setup)} setup` : ''}`
       : `Added ${m.name} · ${sub.name} · ${size} at your custom ${money(line.unit_price)} each — add it to your sheet in Decorations & pricing to reuse it`)
   }
@@ -918,9 +972,11 @@ export async function estimateEditor(id) {
       redrawPicker('#deco-subtype')
     }
     if (subSel) subSel.onchange = () => {
-      decoState.subtype = subSel.value; decoState.size = ''; decoState.custom = false
+      decoState.subtype = subSel.value; decoState.size = ''; decoState.custom = false; decoState.sheets = 1
       redrawPicker('#deco-size')
     }
+    const sheetsBox = $('#deco-sheets')
+    if (sheetsBox) sheetsBox.oninput = () => { decoState.sheets = Math.max(1, Math.floor(Number(sheetsBox.value) || 1)) }
     if (sizeSel) sizeSel.onchange = () => {
       decoState.custom = sizeSel.value === '__custom'
       decoState.size = decoState.custom ? (decoState.size || '') : sizeSel.value

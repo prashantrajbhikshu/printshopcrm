@@ -1,5 +1,5 @@
 import { api, $, esc, money, setPage, toast, onOnce, confirmModal, guardLeave, shopSymbol, announce } from '../core.js'
-import { newMethod, newSubtype, newSizeRow } from '../shared/decorations.js'
+import { newMethod, newSubtype, newSizeRow, PRICING_MODES, pricingModeOf } from '../shared/decorations.js'
 
 /**
  * Decorations & pricing — one screen, one idea.
@@ -7,7 +7,9 @@ import { newMethod, newSubtype, newSizeRow } from '../shared/decorations.js'
  *   Decoration → subtype → sizes, each with a unit price (and an optional one-time setup fee).
  *
  * "Embroidery" is a decoration. "ABC1" and "ABC2" are its subtypes. ABC1 is sold in 4-inch and
- * 12-inch sizes at $2.50 and $4.00 a piece. That is the whole model, and the screen is a list of
+ * 12-inch sizes at $2.50 and $4.00 a piece. A subtype can instead be priced per sheet (the same
+ * rows, charged per sheet) or from a linked price matrix (quantity bands × options), which is how
+ * DTF work is actually sold. That is the whole model, and the screen is a list of
  * those three things with an input on every line — no tabs, no material classification, no rule
  * trees. Everything here is record keeping, so Save is the only commit point and an unsaved change
  * is never lost silently.
@@ -44,38 +46,74 @@ export async function decorationsView() {
 
 /* ── rendering ────────────────────────────────────────────────────────────── */
 
-const sizeRow = (subId, row, i) => `<div class="dc-size-row">
-  <div class="field"><label>Size</label>
-    <input class="input" data-size-field="name" data-sub="${val(subId)}" data-i="${i}" value="${val(row.name)}" placeholder="4 inch" maxlength="40" aria-label="Size ${i + 1} name"></div>
-  <div class="field"><label>Unit price (${val(shopSymbol())})</label>
+const sizeRow = (subId, row, i, mode = 'item') => `<div class="dc-size-row">
+  <div class="field"><label>${mode === 'sheet' ? 'Sheet size' : 'Size'}</label>
+    <input class="input" data-size-field="name" data-sub="${val(subId)}" data-i="${i}" value="${val(row.name)}" placeholder="${mode === 'sheet' ? '22″ × 24″' : '4 inch'}" maxlength="40" aria-label="Size ${i + 1} name"></div>
+  <div class="field"><label>${mode === 'sheet' ? 'Price per sheet' : 'Unit price'} (${val(shopSymbol())})</label>
     <input class="input" type="number" min="0" step="0.01" inputmode="decimal" data-size-field="price" data-sub="${val(subId)}" data-i="${i}" value="${row.price === 0 ? '' : val(row.price)}" placeholder="0.00" aria-label="Size ${i + 1} unit price"></div>
   <div class="field"><label>Setup, once (${val(shopSymbol())}) <span class="dim dc-optional">optional</span></label>
     <input class="input" type="number" min="0" step="0.01" inputmode="decimal" data-size-field="setup" data-sub="${val(subId)}" data-i="${i}" value="${row.setup == null ? '' : val(row.setup)}" placeholder="—" aria-label="Size ${i + 1} one-time setup fee"></div>
   <button type="button" class="btn ghost sm dc-icon-btn" data-size-remove="${val(subId)}:${i}" aria-label="Remove size ${i + 1}" title="Remove this size">&times;</button>
 </div>`
 
-const subtypeCard = (m, s, n) => `<div class="dc-subtype" data-subcard="${val(s.id)}">
+/** The matrix picker shown instead of size rows on a price-matrix subtype. The grid itself lives
+ * on the Price matrices screen; this doctor only chooses WHICH sheet prices the subtype, and its
+ * columns are what a quote offers as the subtype's sizes. */
+function matrixPicker(s) {
+  const mats = state.matrices || []
+  if (!mats.length) return `<p class="dim dc-hint">No price matrices yet — <a href="#/matrices">create one</a> first, then link it here.</p>`
+  const chosen = mats.find((x) => x.id === s.matrixId) || null
+  const missing = s.matrixId && !chosen
+  return `<div class="field"><label>Price matrix</label>
+    <select class="input" data-sub-field="matrixId" data-sub="${val(s.id)}" aria-label="Price matrix for this subtype">
+      ${missing ? `<option value="${val(s.matrixId)}" selected>Missing matrix #${val(s.matrixId)} — pick another</option>` : ''}
+      ${mats.map((x) => `<option value="${val(x.id)}" ${x.id === s.matrixId ? 'selected' : ''}>${val(x.name)}${x.isDefault ? ' — default' : ''}</option>`).join('')}
+    </select>
+    ${chosen ? `<p class="dim dc-hint">Rows are quantity bands; the ${val(chosen.cols?.length || 0)} ${val(chosen.cols ? 'columns' : '')} are the options offered on quotes (${chosen.unit === 'flat' ? 'flat charge per line' : 'per piece'}). <a href="#/matrices/${val(chosen.id)}">Edit the matrix</a></p>` : ''}
+  </div>`
+}
+
+const subtypeCard = (m, s, n) => {
+  const mode = pricingModeOf(s)
+  const bySheet = mode === 'sheet'
+  return `<div class="dc-subtype" data-subcard="${val(s.id)}">
   <div class="dc-subtype-head">
     <div class="field"><label>Subtype ${n + 1}</label>
       <input class="input" data-sub-field="name" data-sub="${val(s.id)}" value="${val(s.name)}" placeholder="ABC1" maxlength="60" aria-label="Subtype name"></div>
     <label class="dc-check"><input type="checkbox" data-sub-field="active" data-sub="${val(s.id)}" ${s.active ? 'checked' : ''}> Available</label>
     <button type="button" class="btn ghost sm" data-sub-remove="${val(s.id)}">Remove subtype</button>
   </div>
-  <div class="dc-sizes">
-    ${s.sizes.length ? s.sizes.map((row, i) => sizeRow(s.id, row, i)).join('') : `<p class="dim dc-hint">${NO_SIZES}</p>`}
+  <div class="dc-pricing-row">
+    <div class="field"><label>Priced</label>
+      <select class="input" data-sub-field="pricing" data-sub="${val(s.id)}" aria-label="How this subtype is priced">
+        ${Object.entries(PRICING_MODES).map(([k, v]) => `<option value="${val(k)}" ${k === mode ? 'selected' : ''}>${val(v)}</option>`).join('')}
+      </select></div>
+    ${mode === 'matrix'
+      ? matrixPicker(s)
+      : `<p class="dim dc-hint">${bySheet
+          ? 'Each row is a sheet size with a price per sheet. On a quote the quantity is how many sheets, not pieces.'
+          : 'Each size row carries a per-piece price, with an optional one-time setup fee.'}</p>`}
   </div>
-  <button type="button" class="btn ghost sm" data-size-add="${val(s.id)}">＋ Add a size</button>
+  ${mode === 'matrix' ? '' : `<div class="dc-sizes">
+    ${s.sizes.length ? s.sizes.map((row, i) => sizeRow(s.id, row, i, mode)).join('') : `<p class="dim dc-hint">${bySheet ? 'Add a sheet size and its price per sheet.' : NO_SIZES}</p>`}
+  </div>
+  <button type="button" class="btn ghost sm" data-size-add="${val(s.id)}">＋ Add a ${bySheet ? 'sheet size' : 'size'}</button>`}
 </div>`
+}
 
 /** One decoration: its name, then its subtypes, each with its sizes. */
 function methodCard(m) {
   const open = state.open === m.id
   const subCount = m.subtypes.length
   const sizeCount = m.subtypes.reduce((n, s) => n + s.sizes.length, 0)
+  // Per-item is the unmarked default everywhere else in the app; only the other two ways of
+  // selling a subtype are worth naming on the card, and they explain most "why is there no size
+  // price here" questions before the card is even opened.
+  const modes = [...new Set(m.subtypes.map((s) => pricingModeOf(s)))].filter((x) => x !== 'item')
   return `<section class="card dc-method-card${open ? ' open' : ''}">
     <button type="button" class="dc-method-head" data-open="${val(m.id)}" aria-expanded="${open}">
       <span class="dc-method-title">${val(m.name || 'Untitled decoration')}</span>
-      <span class="dim">${subCount} subtype${subCount === 1 ? '' : 's'}${sizeCount ? ` · ${sizeCount} size${sizeCount === 1 ? '' : 's'}` : ''}${m.active ? '' : ' · hidden from quotes'}</span>
+      <span class="dim">${subCount} subtype${subCount === 1 ? '' : 's'}${sizeCount ? ` · ${sizeCount} size${sizeCount === 1 ? '' : 's'}` : ''}${modes.length ? ` · ${modes.map((x) => PRICING_MODES[x].toLowerCase()).join(' · ')}` : ''}${m.active ? '' : ' · hidden from quotes'}</span>
       <span class="dc-caret" aria-hidden="true">${open ? '▾' : '▸'}</span>
     </button>
     ${open ? `<div class="card-b dc-method-body">
@@ -105,8 +143,9 @@ function render() {
     <div class="card">
       <div class="card-h">
         <div><h2 style="margin:0">Decorations &amp; pricing</h2>
-          <p class="dim" style="margin:5px 0 0">Each decoration has subtypes, and each subtype is sold in sizes with a unit price. Estimates and jobs read this list directly.</p></div>
+          <p class="dim" style="margin:5px 0 0">Each decoration has subtypes. A subtype is priced <strong>per item</strong> (a unit price for each size), <strong>per sheet</strong> (a price for each sheet size), or from a <strong>price matrix</strong> linked from Price matrices — quantity bands down the side, options across the top. Estimates and jobs read this list directly.</p></div>
         <div class="spacer"></div>
+        <a class="btn ghost sm" href="#/matrices">Price matrices</a>
         <button class="btn sm" id="dc-save" ${dirty && !busy ? '' : 'disabled'}>${busy ? 'Saving…' : dirty ? 'Save changes' : 'Saved'}</button>
       </div>
     </div>
@@ -136,6 +175,22 @@ function editMethod(id, field, value) {
 function editSubtype(id, field, value) {
   const s = subtypeById(id); if (!s) return
   s[field] = value
+}
+/** A subtype field's model value: a matrix pick is an id (or no matrix), never its label text. */
+const subValue = (el) => (el.dataset.subField === 'matrixId'
+  ? (el.value ? Number(el.value) : null)
+  : el.type === 'checkbox' ? el.checked : el.value)
+/** The sensible first matrix for a subtype switched to price-matrix pricing: the sheet written for
+ * this decoration if there is one, else the shop's default, else the first matrix on the list. */
+function suggestMatrixId(methodId) {
+  const mats = state.matrices || []
+  if (!mats.length) return null
+  const name = String(methodById(methodId)?.name || '').trim().toLowerCase()
+  const hit = mats.find((x) => String(x.decoration || '').trim().toLowerCase() === name)
+    || mats.find((x) => name && (String(x.name).toLowerCase().includes(name) || name.includes(String(x.name).toLowerCase())))
+    || mats.find((x) => x.isDefault)
+    || mats[0]
+  return hit ? hit.id : null
 }
 function editSize(subId, i, field, value) {
   const s = subtypeById(subId); const row = s?.sizes[i]; if (!row) return
@@ -191,13 +246,24 @@ function bind() {
     if (el.type === 'checkbox') render()
   }, 'change')
   onOnce(root, '[data-sub-field]', (_e, el) => {
-    editSubtype(el.dataset.sub, el.dataset.subField, el.type === 'checkbox' ? el.checked : el.value)
+    editSubtype(el.dataset.sub, el.dataset.subField, subValue(el))
     mark()
   }, 'input')
   onOnce(root, '[data-sub-field]', (_e, el) => {
-    editSubtype(el.dataset.sub, el.dataset.subField, el.type === 'checkbox' ? el.checked : el.value)
+    editSubtype(el.dataset.sub, el.dataset.subField, subValue(el))
+    // Switching a subtype to price-matrix pricing with no matrix linked yet would leave it
+    // unquotable; link the obvious sheet now and let the shop change it if wrong.
+    if (el.dataset.subField === 'pricing' && el.value === 'matrix') {
+      const s = subtypeById(el.dataset.sub)
+      if (s && !s.matrixId) {
+        const owner = state.methods.find((m) => m.subtypes.includes(s))
+        s.matrixId = suggestMatrixId(owner?.id)
+      }
+    }
     mark()
-    if (el.type === 'checkbox') render()
+    // A mode switch swaps the whole size editor for the matrix picker (or back), so it redraws;
+    // a checkbox redraws so the method header count stays honest.
+    if (el.type === 'checkbox' || el.dataset.subField === 'pricing' || el.dataset.subField === 'matrixId') render()
   }, 'change')
   onOnce(root, '[data-size-field]', (_e, el) => {
     editSize(el.dataset.sub, Number(el.dataset.i), el.dataset.sizeField, el.value)
@@ -260,6 +326,12 @@ function bind() {
         state.open = m.id; render()
         $view().querySelector(`[data-sub-field="name"][data-sub="${CSS.escape(nameless.id)}"]`)?.focus()
         return toast(`Name the subtype under ${m.name} before saving.`, true)
+      }
+      const matrixless = m.subtypes.find((s) => pricingModeOf(s) === 'matrix' && !s.matrixId)
+      if (matrixless) {
+        state.open = m.id; render()
+        $view().querySelector(`[data-sub-field="matrixId"][data-sub="${CSS.escape(matrixless.id)}"]`)?.focus()
+        return toast(`Choose the price matrix for ${m.name} · ${matrixless.name} before saving.`, true)
       }
       for (const s of m.subtypes) {
         if (s.sizes.some((r) => String(r.name).trim()) && s.sizes.some((r) => !String(r.name || '').trim())) {
